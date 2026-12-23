@@ -6,12 +6,12 @@ import type { Link } from './room';
 
 const PREFIX = 'tabletop-titans-';
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // none that look alike
-export const CODE_LENGTH = 5;
+export const CODE_LENGTH = 6;
 export const cleanCode = (raw: string) => raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LENGTH);
 const newCode = () => Array.from(crypto.getRandomValues(new Uint32Array(CODE_LENGTH)), (n) => LETTERS[n % LETTERS.length]).join('');
 
-/** For automated tests: ?broker=9000 uses an introduction server on this computer. */
-const localPort = Number(new URLSearchParams(location.search).get('broker'));
+/** For automated tests: ?broker=9000 uses an introduction server on this computer. Only for a page that is served from it. */
+const localPort = location.hostname === 'localhost' && Number(new URLSearchParams(location.search).get('broker'));
 const OPTIONS: PeerOptions = localPort ? { host: 'localhost', port: localPort, path: '/', secure: false, debug: 0 } : { debug: 0 };
 
 function linkOf(conn: DataConnection): Link {

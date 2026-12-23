@@ -10,6 +10,7 @@ export interface MenuActions {
   join(code: string, name: string): void;
   leave(): void;
   seat(seat: number): void;
+  remove(seat: number): void;
   set(options: { fill?: boolean; skill?: Skill }): void;
   start(): void;
 }
@@ -72,7 +73,7 @@ export class Menu {
   room(lobby: Lobby, mySeat: number, host: boolean, problem: string | null) {
     const seat = (i: number) => {
       const s = lobby.seats[i];
-      if (s) return `<div class="seat">${esc(s.name)}${i === mySeat ? ' (you)' : ''}</div>`;
+      if (s) return `<div class="seat">${esc(s.name)}${i === mySeat ? ' (you)' : ''}${host && i !== mySeat ? `<button data-remove="${i}" aria-label="Remove ${esc(s.name)}">Remove</button>` : ''}</div>`;
       return `<button class="seat" data-seat="${i}">${lobby.fill ? 'Computer' : 'Empty'}<span>Move here</span></button>`;
     };
     const side = (team: 'good' | 'evil') => `<div class="side ${team}"><h2>${team === 'good' ? 'Good' : 'Evil'}</h2>
@@ -93,6 +94,7 @@ export class Menu {
     this.show(html);
     this.lobbyHtml = html;
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-seat]')) b.addEventListener('click', () => this.act.seat(Number(b.dataset.seat)));
+    for (const b of this.el.querySelectorAll<HTMLElement>('[data-remove]')) b.addEventListener('click', () => this.act.remove(Number(b.dataset.remove)));
     this.on('#copy', () => {
       const b = this.el.querySelector('#copy')!;
       navigator.clipboard.writeText(link).then(() => { b.textContent = 'Copied'; }, () => { b.textContent = link; });

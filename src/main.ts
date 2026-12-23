@@ -73,7 +73,7 @@ function begin(next: GameState, me: number, names: string[] | null) {
 // ---------------------------------------------------------------- playing with friends
 
 /** Lets a friend whose page reloads take their own seat again. */
-const token = sessionStorage.getItem('token') ?? crypto.randomUUID?.() ?? String(Math.random());
+const token = sessionStorage.getItem('token') ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
 sessionStorage.setItem('token', token);
 /** Goes up when we leave, so late answers to old attempts are ignored. */
 let attempt = 0;
@@ -138,6 +138,7 @@ const menu = new Menu({
   join: (code, name) => void join(code, name),
   leave: () => leave(),
   seat(seat) { if (session && session.kind !== 'solo') session.room.takeSeat(seat); },
+  remove(seat) { if (session?.kind === 'host') session.room.remove(seat); },
   set(options) { if (session?.kind === 'host') session.room.set(options); },
   start() {
     if (session?.kind !== 'host') return;

@@ -123,6 +123,7 @@ i.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; fl
 #cover .side.evil h2 { border-color: #b8323a; }
 #cover .seat { display: flex; justify-content: space-between; width: 100%; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--edge); border-radius: 6px; }
 #cover button.seat { color: var(--soft); }
+#cover [data-remove] { padding: 0 8px; font-size: 12px; }
 #cover .seat span { color: var(--gold); }
 #cover > div { max-height: calc(100vh - 24px); overflow-y: auto; }
 #cover .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

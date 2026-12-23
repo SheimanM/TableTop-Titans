@@ -788,6 +788,7 @@ function landBlows(s: GameState) {
     target.hp -= damage;
     if (!isBuilding(target)) target.recall = 0;
     if (target.hp <= 0) kill(s, target, by);
+    else if (!isBuilding(target) && isMonster(target) && !isBuilding(by) && by.kind === 'hero') rouse(s, target, by);
   }
   blows = [];
 }
@@ -1001,6 +1002,12 @@ function gather(s: GameState, u: Unit, node: number | null) {
   if (n.amount < 1e-6) { n.amount = 0; n.regrow = NODE[spot.res].regrow; }
   u.carry = { res: spot.res, amount: have + take };
   if (u.carry.amount >= st.carry - 1e-6) u.carry.amount = st.carry;
+}
+
+/** A struck camp turns on the hero, so nobody can wear it down from out of its sight. */
+function rouse(s: GameState, struck: Unit, by: Unit) {
+  if (struck.order.kind !== 'idle') return;
+  for (const g of s.units) if (g.camp === struck.camp && isAlive(g) && g.order.kind === 'idle') setOrder(g, { kind: 'attack', target: by.id });
 }
 
 /** Camp monsters only care about heroes, and give up if led too far from home. */

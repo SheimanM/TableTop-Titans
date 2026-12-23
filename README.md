@@ -12,11 +12,13 @@ Open the published page, or double-click a built `index.html`. Nothing needs ins
 
 1. Everyone opens the game page.
 2. One person chooses **Create a room** and shares the code or the invite link. The others type the code and join.
-3. Pick sides. The host can turn off **Fill empty places with computer players** to leave them empty.
+3. Pick sides. The host can turn off **Fill empty places with computer players** to leave them empty, or **Remove** someone who shouldn't be there.
 
 The host's browser runs the match, so the match ends if the host closes the page. Friends who lose their connection can
 join again with the same code. Browsers connect to each other directly, which means players in a room can see each
 other's network address. The free [PeerJS](https://peerjs.com) service is only used to find a room by its code.
+Nothing a player's browser sends is trusted: the host checks every order and limits how much anyone can send. The host's own
+copy decides what happens, though, so only join rooms of people you know.
 
 ## Change the game
 
@@ -36,6 +38,6 @@ With [Node.js](https://nodejs.org) 22.12 or newer:
   - `nav.ts`: path finding
   - `game.ts`: what happens each tick
   - `bot.ts`: the computer players. They give the same orders a person can
-- `src/net/` connects friends: `room.ts` (seats, and keeping every copy of a match the same) and `peer.ts` (finding and reaching each other)
+- `src/net/` connects friends: `room.ts` (seats, and keeping every copy of a match the same), `check.ts` (what is let in from other browsers) and `peer.ts` (finding and reaching each other)
 - `src/view/` draws the game: `models.ts` (shapes), `terrain.ts` (the board), `scene.ts` (3D view), `hud.ts` (panels and minimap), `menu.ts` (start and room screens)
 - `src/main.ts` handles mouse, keyboard and the game loop

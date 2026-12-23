@@ -3,12 +3,13 @@
 // runs the same tick with the same list, so only commands cross the network. The host also
 // sends a checksum now and then, and a guest that has drifted asks for the whole state.
 //
-// Nothing here knows how messages travel. peer.ts connects the links.
+// Nothing here knows how messages travel. peer.ts connects the links. check.ts decides what is
+// let in: either side may be a stranger with a changed copy of the game.
 
-import { BUILDABLE, RESOURCES, SOLDIERS, SPELLS, UPGRADES } from '../sim/balance';
 import { botCommands, type Skill } from '../sim/bot';
 import { createGame, step, type Command, type GameState } from '../sim/game';
-import { NODES, type Team } from '../sim/map';
+import type { Team } from '../sim/map';
+import { cleanCommand, cleanName, isGameState } from './check';
 
 export interface Link {
   send(text: string): void;
@@ -45,35 +46,14 @@ type ToGuest =
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest
-
-export const cleanName = (raw: unknown) => String(raw ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 16) || 'Player';
-
-/** Guests can send anything, so rebuild each command from checked parts. */
-export function cleanCommand(raw: unknown, player: number): Command | null {
-  if (typeof raw !== 'object' || raw === null) return null;
-  const c = raw as Record<string, unknown>;
-  const num = (k: string) => (typeof c[k] === 'number' && Number.isFinite(c[k]) ? (c[k] as number) : null);
-  const one = <T extends string>(k: string, list: readonly T[]) => list.find((v) => v === c[k]) ?? null;
-  const [x, z] = [num('x'), num('z')];
-  switch (c.type) {
-    case 'stop': case 'recall': case 'trainWorker': return { player, type: c.type };
-    case 'move': return x === null || z === null ? null : { player, type: 'move', x, z };
-    case 'attack': { const target = num('target'); return target === null ? null : { player, type: 'attack', target }; }
-    case 'gather': { const node = num('node'); return node === null || !Number.isInteger(node) || !NODES[node] ? null : { player, type: 'gather', node }; }
-    case 'assignWorker': { const job = one('job', RESOURCES); return job && { player, type: 'assignWorker', job }; }
-    case 'build': { const kind = one('kind', BUILDABLE); return !kind || x === null || z === null ? null : { player, type: 'build', kind, x, z }; }
-    case 'upgrade': { const kind = one('kind', Object.keys(UPGRADES) as Array<keyof typeof UPGRADES>); return kind && { player, type: 'upgrade', kind }; }
-    case 'learn': { const spell = one('spell', Object.keys(SPELLS) as Array<keyof typeof SPELLS>); return spell && { player, type: 'learn', spell }; }
-    case 'cast': { const spell = one('spell', Object.keys(SPELLS) as Array<keyof typeof SPELLS>); return !spell || x === null || z === null ? null : { player, type: 'cast', spell, x, z }; }
-  }
-  const building = num('building');
-  if (building === null) return null;
-  const unit = one('unit', Object.keys(SOLDIERS) as Array<keyof typeof SOLDIERS>);
-  if (c.type === 'train') return unit && { player, type: 'train', building, unit };
-  if (c.type === 'repeat') return { player, type: 'repeat', building, unit };
-  if (c.type === 'setLane') { const lane = one('lane', ['top', 'bottom'] as const); return lane && { player, type: 'setLane', building, lane }; }
-  return null;
-}
+const MAX_STATE_TEXT = 4_000_000; // characters in one message from the host
+/** Messages a guest may send per second, and how many may arrive at once after a pause. Playing takes about five. */
+const RATE = 40;
+const BURST = 240;
+const RESYNC_EVERY = 40; // ticks between whole states sent to one guest
+const MAX_LINKS = 12; // connections to one room, seated or not
+const HELLO_SECONDS = 10; // to say who you are
+const TOKEN = /^[\w-]{16,64}$/;
 
 /** A short number that differs when two copies of a match have drifted apart. */
 export function checksum(s: GameState): number {
@@ -87,12 +67,8 @@ export function checksum(s: GameState): number {
   return h >>> 0;
 }
 
-/** The page puts names from the state into its text, so a state from a stranger may only hold plain words. */
-export function plainWords(v: unknown): boolean {
-  if (typeof v === 'string') return /^[a-zA-Z]{0,24}$/.test(v);
-  if (typeof v !== 'object' || v === null) return true;
-  return Object.entries(v).every(([k, x]) => /^\w{1,24}$/.test(k) && plainWords(x));
-}
+/** A state without the last tick's events, which have already been shown. */
+const quiet = (s: GameState): GameState => ({ ...s, events: [] });
 
 const parse = (text: string): Record<string, unknown> | null => {
   try {
@@ -103,7 +79,11 @@ const parse = (text: string): Record<string, unknown> | null => {
   }
 };
 
-interface Guest { link: Link; token: string; seat: number; heard: number; sent: Command[] }
+interface Guest {
+  link: Link; token: string; seat: number; heard: number; sent: Command[];
+  /** They asked for the whole state, and the tick they last got it. */
+  wantsState: boolean; stateAt: number;
+}
 
 export class HostRoom {
   readonly lobby: Lobby;
@@ -112,6 +92,9 @@ export class HostRoom {
   onChange = () => {};
   private guests: Guest[] = [];
   private tokens: Array<string | null> = [null, null, null, null];
+  /** Every open connection, with when it opened. Those that never say hello are dropped. */
+  private links = new Map<Link, number>();
+  private banned = new Set<string>();
   private hostSeat = 0;
   private seatOfPlayer: number[] = [];
 
@@ -122,31 +105,54 @@ export class HostRoom {
   get mySeat() { return this.hostSeat; }
 
   addLink(link: Link, now = Date.now()) {
+    if (this.links.size >= MAX_LINKS) return link.close();
+    this.links.set(link, now);
     let guest: Guest | null = null;
+    let allowance = BURST;
+    let last = now;
     link.onMessage = (text) => {
+      if (!this.links.has(link)) return;
+      const time = Date.now();
+      allowance = Math.min(BURST, allowance + Math.max(0, time - last) / 1000 * RATE) - 1;
+      last = time;
+      if (allowance < 0) return this.drop(link);
       const m = text.length > MAX_TEXT ? null : (parse(text) as ToHost | null);
       if (!m) return;
-      if (guest) guest.heard = Date.now();
-      if (m.t === 'hello' && !guest) guest = this.welcome(link, m, now);
+      if (guest) guest.heard = time;
+      if (m.t === 'hello' && !guest) guest = this.welcome(link, m, time);
       else if (m.t === 'seat' && guest) this.move(guest, m.seat);
-      else if (m.t === 'resync' && guest && this.match) this.tell(guest, { t: 'state', state: this.match.state });
-      else if (m.t === 'cmd' && guest && this.match && Array.isArray(m.list)) {
-        const player = this.seatOfPlayer.indexOf(guest.seat);
-        for (const raw of m.list) {
-          const c = guest.sent.length < MAX_COMMANDS && player >= 0 ? cleanCommand(raw, player) : null;
-          if (c) guest.sent.push(c);
-        }
-      }
+      else if (m.t === 'resync' && guest) guest.wantsState = true;
+      else if (m.t === 'cmd' && guest && this.match && Array.isArray(m.list)) this.queue(guest, m.list);
     };
-    link.onClose = () => { if (guest) this.leave(guest); };
+    link.onClose = () => { this.links.delete(link); if (guest) this.leave(guest); };
+  }
+
+  private queue(guest: Guest, list: unknown[]) {
+    const player = this.seatOfPlayer.indexOf(guest.seat);
+    if (player < 0) return;
+    for (const raw of list.slice(0, MAX_COMMANDS)) {
+      const c = cleanCommand(raw, player);
+      if (!c) continue;
+      // Only the last walk of a tick counts, and finding a way is slow, so forget the earlier ones.
+      if (c.type === 'move') guest.sent = guest.sent.filter((o) => o.type !== 'move');
+      if (guest.sent.length < MAX_COMMANDS) guest.sent.push(c);
+    }
+  }
+
+  private drop(link: Link) {
+    link.close();
+    // Closing may not report back, so do it here. Doing it twice is harmless.
+    link.onClose();
+    this.links.delete(link);
   }
 
   private welcome(link: Link, m: { name: string; token: string }, now: number): Guest | null {
-    const token = String(m.token).slice(0, 64);
-    const known = token ? this.tokens.indexOf(token) : -1;
+    const { token } = m;
     const seats = this.lobby.seats;
     const refuse = (why: string) => { link.send(JSON.stringify({ t: 'no', why } satisfies ToGuest)); return null; };
-    let seat = known;
+    if (typeof token !== 'string' || !TOKEN.test(token)) return refuse('Reload the page to join this room');
+    if (this.banned.has(token)) return refuse('The host removed you from this room');
+    let seat = this.tokens.indexOf(token);
     if (seat < 0) {
       if (this.lobby.playing) return refuse('That match has already started');
       // Sit on the side with fewer people, so the match can always start.
@@ -158,8 +164,8 @@ export class HostRoom {
     }
     // The same person coming back replaces their old connection.
     const old = this.guests.find((g) => g.token === token);
-    if (old) { this.guests = this.guests.filter((g) => g !== old); old.link.onClose = () => {}; old.link.close(); }
-    const guest = { link, token, seat, heard: now, sent: [] };
+    if (old) { this.guests = this.guests.filter((g) => g !== old); this.drop(old.link); }
+    const guest: Guest = { link, token, seat, heard: now, sent: [], wantsState: false, stateAt: -RESYNC_EVERY };
     this.guests.push(guest);
     this.tokens[seat] = token;
     seats[seat] = { name: cleanName(m.name), here: true };
@@ -177,14 +183,26 @@ export class HostRoom {
     this.changed();
   }
 
-  /** Drop guests that have gone quiet. Guests ping once a second. */
+  /** Drop guests that have gone quiet, and connections that never became guests. Guests ping once a second. */
   sweep(now = Date.now(), limit = 10_000) {
-    for (const g of [...this.guests]) if (now - g.heard > limit) { this.leave(g); g.link.close(); }
+    for (const g of [...this.guests]) if (now - g.heard > limit) this.drop(g.link);
+    for (const [link, since] of [...this.links]) {
+      if (now - since > HELLO_SECONDS * 1000 && !this.guests.some((g) => g.link === link)) this.drop(link);
+    }
+  }
+
+  /** The host sends someone out of the room and doesn't let them back in. */
+  remove(seat: number) {
+    const g = this.guests.find((x) => x.seat === seat);
+    if (!g || this.lobby.playing) return;
+    this.banned.add(g.token);
+    this.tell(g, { t: 'no', why: 'The host removed you from this room' });
+    this.leave(g);
   }
 
   private move(g: Guest | null, seat: number) {
     const from = g ? g.seat : this.hostSeat;
-    if (this.lobby.playing || !Number.isInteger(seat) || seat < 0 || seat > 3 || this.lobby.seats[seat]) return;
+    if (this.lobby.playing || (g && !this.guests.includes(g)) || !Number.isInteger(seat) || seat < 0 || seat > 3 || this.lobby.seats[seat]) return;
     this.lobby.seats[seat] = this.lobby.seats[from];
     this.lobby.seats[from] = null;
     this.tokens[seat] = this.tokens[from];
@@ -228,11 +246,18 @@ export class HostRoom {
         if (!this.lobby.seats[seat]?.here) c.push(...botCommands(m.state, player, this.lobby.skill));
       });
     }
-    step(m.state, c);
+    // Guests clean what they are sent, so everyone must run the cleaned list to stay the same.
+    const clean = c.flatMap((raw) => cleanCommand(raw, raw.player) ?? []);
+    step(m.state, clean);
     const n = m.state.tick;
     for (const g of this.guests) {
-      this.tell(g, { t: 'tick', n, c });
+      this.tell(g, { t: 'tick', n, c: clean });
       if (n % CHECK_EVERY === 0) this.tell(g, { t: 'sum', n, h: checksum(m.state) });
+      if (g.wantsState && n - g.stateAt >= RESYNC_EVERY) {
+        g.wantsState = false;
+        g.stateAt = n;
+        this.tell(g, { t: 'state', state: quiet(m.state) });
+      }
     }
   }
 
@@ -244,12 +269,12 @@ export class HostRoom {
     this.changed();
   }
 
-  close() { for (const g of this.guests) g.link.close(); this.guests = []; }
+  close() { const all = [...this.links.keys()]; this.guests = []; this.links.clear(); for (const l of all) l.close(); }
 
   private tell(g: Guest, m: ToGuest) { g.link.send(JSON.stringify(m)); }
   private tellStart(g: Guest) {
     const m = this.match!;
-    this.tell(g, { t: 'start', state: m.state, me: this.seatOfPlayer.indexOf(g.seat), names: m.names });
+    this.tell(g, { t: 'start', state: quiet(m.state), me: this.seatOfPlayer.indexOf(g.seat), names: m.names });
   }
   private changed() {
     for (const g of this.guests) this.tell(g, { t: 'lobby', lobby: this.lobby, you: g.seat });
@@ -257,6 +282,9 @@ export class HostRoom {
   }
 }
 
+/** A guest this far behind is hopeless, or is being flooded. Five minutes of ticks. */
+const MAX_QUEUE = 6000;
+const MAX_TICK_COMMANDS = 400;
 /** Ticks a guest keeps in hand, so small network hiccups don't show. */
 const CUSHION = 2;
 
@@ -281,7 +309,7 @@ export class GuestRoom {
 
   private receive(text: string) {
     this.heard = Date.now();
-    const m = parse(text) as ToGuest | null;
+    const m = text.length > MAX_STATE_TEXT ? null : (parse(text) as ToGuest | null);
     if (!m) return;
     if (m.t === 'lobby') {
       const { lobby } = m;
@@ -290,17 +318,24 @@ export class GuestRoom {
         code: cleanName(lobby.code), fill: !!lobby.fill, skill: lobby.skill === 'normal' ? 'normal' : 'easy', playing: !!lobby.playing,
         seats: [0, 1, 2, 3].map((i) => { const s = lobby.seats[i]; return s ? { name: cleanName(s.name), here: !!s.here } : null; }),
       };
-      this.mySeat = Number(m.you);
+      this.mySeat = [0, 1, 2, 3].indexOf(m.you);
       if (!lobby.playing) { this.match = null; this.queue = []; }
       this.onChange();
     } else if (m.t === 'start') {
-      if (!plainWords(m.state) || !Array.isArray(m.names)) return;
+      if (!isGameState(m.state) || !m.state.players[m.me] || !Array.isArray(m.names)) return;
       this.queue = [];
       this.asked = false;
-      this.match = { state: m.state, me: Number(m.me), names: m.names.map(cleanName) };
+      this.match = { state: m.state, me: m.state.players[m.me].id, names: m.state.players.map((p) => cleanName(m.names[p.id])) };
       this.onStart();
     } else if (m.t === 'no') this.onRefused(cleanName(m.why) === 'Player' ? 'The room said no' : String(m.why).slice(0, 80));
-    else if (m.t === 'tick' || m.t === 'sum' || (m.t === 'state' && plainWords(m.state))) this.queue.push(m);
+    else if (this.queue.length >= MAX_QUEUE) return;
+    else if (m.t === 'sum') this.queue.push(m);
+    // The same number of players, or this page's own player could vanish.
+    else if (m.t === 'state' && isGameState(m.state) && m.state.players.length === this.match?.state.players.length) this.queue.push(m);
+    else if (m.t === 'tick' && Number.isSafeInteger(m.n) && Array.isArray(m.c)) {
+      const c = m.c.slice(0, MAX_TICK_COMMANDS).flatMap((raw) => (Number.isInteger(raw?.player) ? cleanCommand(raw, raw.player) ?? [] : []));
+      this.queue.push({ t: 'tick', n: m.n, c });
+    }
   }
 
   /** Call once per tick. Runs what has arrived, calling `after` for each tick it ran. */
