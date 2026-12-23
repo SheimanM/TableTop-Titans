@@ -9,6 +9,7 @@ import {
   armyOf, armySize, canAfford, enemyOf, executeTarget, heroOf, isAlive, isMonster, isSoldier, learnProblem, placementProblem,
   radiusOf, spellHits, workersOf, type Building, type Command, type GameState, type Lane, type Unit,
 } from './game';
+import { canSee, seesPoint } from './sight';
 import { BASES, CAMPS, FOUNTAINS, LANES, NODES, TOWER_SITES, dist, type Point } from './map';
 
 const THINK_EVERY = TICK_RATE / 2;
@@ -74,7 +75,7 @@ function nextBuilding(s: GameState, player: number, mine: Building[]): { kind: B
     .sort((a, b) => dist(a, base) - dist(b, base))
     .filter((p) => !placementProblem(s, team, 'tower', p))
     // Building under attack only wastes the wood.
-    .filter((p) => !s.units.some((u) => u.team === enemyOf(team) && isAlive(u) && u.kind !== 'worker' && dist(u, p) < 45));
+    .filter((p) => !s.units.some((u) => u.team === enemyOf(team) && isAlive(u) && u.kind !== 'worker' && dist(u, p) < 45 && canSee(s, team, u)));
 
   if (!count('barracks')) return { kind: 'barracks', near: byGate };
   if (!count('storehouse')) {
@@ -91,7 +92,7 @@ function nextBuilding(s: GameState, player: number, mine: Building[]): { kind: B
 /** Soldiers in order of how well they do against what the enemy has now. Easy bots just take turns. */
 function bestAnswers(s: GameState, player: number, trains: SoldierKind[], army: Unit[], skill: Skill): SoldierKind[] {
   const mine = (k: SoldierKind) => army.filter((u) => u.kind === k).length;
-  const foes = s.units.filter((u) => u.team !== s.players[player].team && isSoldier(u) && u.kind !== 'ram');
+  const foes = s.units.filter((u) => u.team !== s.players[player].team && isSoldier(u) && u.kind !== 'ram' && canSee(s, s.players[player].team, u));
   const score = (k: SoldierKind) => {
     // Too many of one kind are easy to answer.
     const crowd = mine(k) / (army.length + 1);
@@ -173,7 +174,7 @@ function pickSpell(s: GameState, player: number, retreat: Point | null): Command
   const at = (spell: SpellKind, aim: Point): Command => ({ player, type: 'cast', spell, x: aim.x, z: aim.z });
   if (retreat) return ready('dash') && dist(h, retreat) > 20 && h.path.length ? at('dash', h.path[0]) : null;
 
-  const foes = s.units.filter((u) => u.team !== h.team && isAlive(u) && dist(u, h) < 20 && (u.team !== 'neutral' || h.order.kind === 'attack'))
+  const foes = s.units.filter((u) => u.team !== h.team && isAlive(u) && dist(u, h) < 20 && (u.team !== 'neutral' || h.order.kind === 'attack') && canSee(s, h.team, u))
     .sort((a, b) => dist(a, h) - dist(b, h));
   if (ready('execute')) {
     const prize = foes.find((u) => (u.kind === 'hero' || u.kind === 'ogre') && u.hp < u.maxHp * SPELLS.execute.below && executeTarget(s, h, u) === u);
@@ -221,7 +222,7 @@ function leadHero(s: GameState, player: number, skill: Skill): Command[] {
   const resting = dist(h, fountain) < FOUNTAIN.range && health < 0.9;
   if (health < 0.35 || resting) {
     if (resting) return move(fountain);
-    const chased = s.units.some((u) => u.team !== team && isAlive(u) && u.kind !== 'worker' && dist(u, h) < 24)
+    const chased = s.units.some((u) => u.team !== team && isAlive(u) && u.kind !== 'worker' && dist(u, h) < 24 && canSee(s, team, u))
       || s.buildings.some((b) => b.team === foe && b.built >= 1 && BUILDINGS[b.kind].range > 0 && dist(b, h) < BUILDINGS[b.kind].range + 4);
     if (!chased && dist(h, fountain) > 90) return h.recall > 0 ? [] : [{ player, type: 'recall' }];
     const flee = quick && chased ? pickSpell(s, player, fountain) : null;
@@ -231,7 +232,7 @@ function leadHero(s: GameState, player: number, skill: Skill): Command[] {
   const spell = quick ? pickSpell(s, player, null) : null;
   if (spell) return [spell];
 
-  const foes = s.units.filter((u) => u.team === foe && isAlive(u));
+  const foes = s.units.filter((u) => u.team === foe && isAlive(u) && canSee(s, team, u));
   const friends = s.units.filter((u) => u.team === team && isSoldier(u));
   const near = <T extends Point>(list: T[], at: Point, range: number) =>
     list.filter((t) => dist(t, at) < range).sort((a, b) => dist(a, at) - dist(b, at));
@@ -274,7 +275,9 @@ function leadHero(s: GameState, player: number, skill: Skill): Command[] {
       && (lane === 'top' ? c.x + c.z < 10 : c.x + c.z > -10)).sort((a, b) => dist(a, h) - dist(b, h));
     for (const c of camps) {
       const m = s.units.find((u) => u.camp === c.id && isAlive(u));
-      if (m) return attack(m);
+      if (!m) continue;
+      // Walk over first when nobody on the team can see the camp.
+      return canSee(s, team, m) ? attack(m) : move(c, seesPoint(s, team, c) ? 2 : 6);
     }
   }
   if (o.kind === 'gather') return [];

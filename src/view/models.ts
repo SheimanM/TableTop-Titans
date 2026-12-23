@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BUILDINGS, HERO, OGRE, type BuildingKind, type Resource } from '../sim/balance';
 import type { Unit } from '../sim/game';
 import type { NodeSpot, Team } from '../sim/map';
+import { fogged } from './sight';
 
 export const TEAM_COLOR: Record<Team, number> = { good: 0x3f78d8, evil: 0xb8323a };
 export const RES_COLOR: Record<Resource, number> = { food: 0xe0506a, wood: 0xa8743c, gold: 0xf4c542 };
@@ -13,7 +14,7 @@ const materials = new Map<string, THREE.MeshStandardMaterial>();
 export function mat(color: number, extra: THREE.MeshStandardMaterialParameters = {}) {
   const key = color + JSON.stringify(extra);
   let m = materials.get(key);
-  if (!m) materials.set(key, (m = new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true, ...extra })));
+  if (!m) materials.set(key, (m = fogged(new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true, ...extra }))));
   return m;
 }
 

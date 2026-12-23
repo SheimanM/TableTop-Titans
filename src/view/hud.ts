@@ -8,7 +8,9 @@ import {
   armySize, buildingById, enemyOf, heroOf, isAlive, isMonster, keepOf, learnProblem, maxHpOf, workersOf, type Building, type Command, type GameState,
 } from '../sim/game';
 import { BASES, FOUNTAINS, HALF, NODES, type Point } from '../sim/map';
+import { isHidden } from '../sim/sight';
 import { RES_COLOR, TEAM_COLOR } from './models';
+import type { TeamSight } from './sight';
 
 const css = (hex: number) => '#' + hex.toString(16).padStart(6, '0');
 const title = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -41,7 +43,7 @@ export class Hud {
   /** What to call each player, in player order. Null in a match against the computer. */
   private names: string[] | null = null;
 
-  constructor(board: HTMLCanvasElement, private act: HudActions) {
+  constructor(board: HTMLCanvasElement, private sight: TeamSight, private act: HudActions) {
     this.el = document.getElementById('hud')!;
     this.el.innerHTML = `
       <div id="score" class="panel"></div>
@@ -94,6 +96,7 @@ export class Hud {
           <dt><kbd>Z</kbd> to <kbd>V</kbd></dt><dd>Place a building on your half. Towers go in stone circles</dd>
           <dt><kbd>4</kbd> to <kbd>7</kbd></dt><dd>Upgrade your hero</dd>
           <dt>Counters</dt><dd>Footmen beat archers, archers beat spearmen, spearmen beat footmen. Cavalry beats all three, but heroes and towers beat cavalry</dd>
+          <dt>Sight</dt><dd>You see what your team sees. The rest is gray. Heroes in tall bushes are hidden from enemies outside them, until they strike</dd>
           <dt><kbd>S</kbd></dt><dd>Stop</dd>
           <dt><kbd>Arrows</kbd></dt><dd>Look around. <kbd>Space</kbd> returns to your hero</dd>
           <dt><kbd>Wheel</kbd></dt><dd>Zoom</dd>
@@ -208,6 +211,7 @@ export class Hud {
       doing = hero.working ? `Gathering ${Math.floor(hero.carry?.amount ?? 0)} / ${HERO.carry}` : `Going to gather ${res}`;
     } else if (hero.order.kind === 'attack') doing = 'Fighting';
     else if (hero.order.kind === 'move') doing = 'Walking';
+    if (isAlive(hero) && isHidden(s, hero)) doing = doing === 'Ready' ? 'Hidden' : `${doing}, hidden`;
     this.set('#doing', doing);
     const wait = p.training.length ? ` (${Math.ceil(p.training[0])}s)` : '';
     this.set('#crew', `Workers ${crew.length} / ${WORKER.max}${wait}`);
@@ -344,9 +348,10 @@ export class Hud {
       c.stroke();
     };
     c.drawImage(this.ground, 0, 0, size, size);
-    NODES.forEach((n, i) => { if (s.nodes[i].amount > 0) dot(n, n.rich ? 6 : n.res === 'wood' ? 2.5 : 4, css(RES_COLOR[n.res])); });
+    NODES.forEach((n, i) => { if (this.sight.nodes[i] > 0) dot(n, n.rich ? 6 : n.res === 'wood' ? 2.5 : 4, css(RES_COLOR[n.res])); });
     for (const t of ['good', 'evil'] as const) dot(FOUNTAINS[t], 9, t === 'good' ? '#7fe6ff' : '#ff8aa4');
-    for (const b of s.buildings) {
+    c.drawImage(this.sight.shade, 0, 0, size, size);
+    for (const b of this.sight.known.values()) {
       const half = b.kind === 'keep' ? 13 : b.kind === 'tower' || b.kind === 'wizard' ? 5 : 7;
       c.globalAlpha = b.built < 1 ? 0.5 : 1;
       c.fillStyle = css(TEAM_COLOR[b.team]);
@@ -357,20 +362,20 @@ export class Hud {
     }
     c.globalAlpha = 1;
     for (const u of s.units) {
-      if (!isAlive(u) || u.kind === 'hero') continue;
+      if (!isAlive(u) || u.kind === 'hero' || !this.sight.sees(u)) continue;
       if (isMonster(u)) dot(u, u.kind === 'ogre' ? 9 : 3, u.kind === 'ogre' ? '#e8853a' : '#9bd04a');
       else dot(u, u.kind === 'worker' ? 3 : 4, u.team === 'good' ? (u.kind === 'worker' ? '#bcd3ff' : '#5f9bff') : u.kind === 'worker' ? '#ffc4bd' : '#ff5a4c');
     }
     for (const p of s.players) {
       const h = heroOf(s, p.id);
-      if (isAlive(h)) dot(h, 9, css(TEAM_COLOR[p.team]), p.id === this.player ? '#fff' : '#000');
+      if (isAlive(h) && this.sight.sees(h)) dot(h, 9, css(TEAM_COLOR[p.team]), p.id === this.player ? '#fff' : '#000');
     }
     c.strokeStyle = '#fffc';
     c.lineWidth = 2;
     const tall = (zoom * 0.83 * size) / (HALF * 2);
     const wide = (zoom * 0.69 * (innerWidth / innerHeight) * size) / (HALF * 2);
     c.strokeRect(at(focus.x) - wide / 2, at(focus.z) - tall / 2, wide, tall);
-    for (const m of s.meteors) dot(m, 7, '#0000', '#ff3a2a');
+    for (const m of s.meteors) if (this.sight.seesAt(m)) dot(m, 7, '#0000', '#ff3a2a');
     // Mark a keep that is in danger.
     for (const team of ['good', 'evil'] as const) {
       const k = keepOf(s, team);

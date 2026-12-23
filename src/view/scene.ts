@@ -5,12 +5,13 @@ import { BUFFS, BUILDINGS, HERO, METEOR, OGRE, RECALL_SECONDS, SPELLS, type Buff
 import { FOUNTAINS, HALF, NODES, TOWER_SPOTS, towerSpot, type Point, type Team } from '../sim/map';
 import { buildingById, isAlive, maxHpOf, placementProblem, statsOf, unitById, type GameEvent, type GameState, type Unit } from '../sim/game';
 import { RES_COLOR, buildingModel, fountainModel, mat, nodeModel, unitModel, type BuildingModel, type UnitModel } from './models';
+import type { TeamSight } from './sight';
 import type { Terrain } from './terrain';
 
 export type Pick = { kind: 'unit'; id: number } | { kind: 'building'; id: number } | { kind: 'node'; id: number } | { kind: 'ground'; x: number; z: number };
 
 const TILT = 0.98; // radians above the horizon
-interface Drawn extends UnitModel { from: Point; to: Point; swing: number; flash: number; aura: THREE.Mesh | null; beam: THREE.Mesh | null }
+interface Drawn extends UnitModel { from: Point; to: Point; swing: number; flash: number; aura: THREE.Mesh | null; beam: THREE.Mesh | null; seen: boolean }
 interface Shot { mesh: THREE.Mesh; from: THREE.Vector3; to: THREE.Vector3; age: number; life: number }
 interface Puff { mesh: THREE.Mesh; age: number }
 /** A short spell effect. `show` is given how far along it is, 0 to 1. */
@@ -49,7 +50,7 @@ export class SceneView {
   private team: Team = 'good';
   private ray = new THREE.Raycaster();
 
-  constructor(canvas: HTMLCanvasElement, terrain: Terrain) {
+  constructor(canvas: HTMLCanvasElement, terrain: Terrain, private sight: TeamSight) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(2, devicePixelRatio));
     this.renderer.shadowMap.enabled = true;
@@ -127,18 +128,22 @@ export class SceneView {
 
   /** Call after each game step, so drawing can glide between steps. */
   sync(state: GameState) {
+    this.sight.sync(state);
     const seen = new Set<number>();
     for (const u of state.units) {
       seen.add(u.id);
       let d = this.units.get(u.id);
       if (!d) {
-        d = { ...unitModel(u), from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, aura: null, beam: null };
+        d = { ...unitModel(u), from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, aura: null, beam: null, seen: false };
         if (u.kind === 'hero') this.addAura(u, d);
         if (u.team !== this.team) d.root.userData.pick = { kind: 'unit', id: u.id } satisfies Pick;
         this.units.set(u.id, d);
         this.scene.add(d.root);
       }
-      const jumped = Math.hypot(u.x - d.to.x, u.z - d.to.z) > 8; // returning to life at base
+      const visible = this.sight.sees(u);
+      // Returning to life at base, or coming out of the fog.
+      const jumped = Math.hypot(u.x - d.to.x, u.z - d.to.z) > 8 || (visible && !d.seen);
+      d.seen = visible;
       d.from = jumped ? { x: u.x, z: u.z } : d.to;
       d.to = { x: u.x, z: u.z };
     }
@@ -147,7 +152,7 @@ export class SceneView {
       this.scene.remove(d.root);
       this.units.delete(id);
     }
-    for (const b of state.buildings) {
+    for (const b of this.sight.known.values()) {
       if (this.buildings.has(b.id)) continue;
       const m = buildingModel(b.kind, b.team);
       m.root.position.set(b.x, 0, b.z);
@@ -156,36 +161,39 @@ export class SceneView {
       this.scene.add(m.root);
     }
     for (const [id, m] of this.buildings) {
-      if (buildingById(state, id)) continue;
+      if (this.sight.known.has(id)) continue;
       this.scene.remove(m.root);
       this.buildings.delete(id);
     }
     for (const e of state.events) {
+      if ('x' in e && !this.sight.seesAt(e)) continue;
       if (e.type === 'death') this.puff(e, e.kind in BUILDINGS ? 5 : e.kind === 'hero' ? 2.4 : 1.1);
       if (e.type === 'cast') this.showCast(state, e);
       if (e.type === 'meteor') this.burst(e, METEOR.radius);
-      if (e.type === 'level') this.pillar(this.position(state.players[e.player].heroId), 0xffe27a);
-      if (e.type === 'recalled') this.pillar(unitById(state, state.players[e.player].heroId)!, 0x7fe6ff);
+      const hero = 'player' in e ? this.units.get(state.players[e.player].heroId) : undefined;
+      if (e.type === 'level' && hero?.seen) this.pillar(this.position(state.players[e.player].heroId), 0xffe27a);
+      if (e.type === 'recalled' && hero?.seen) this.pillar(unitById(state, state.players[e.player].heroId)!, 0x7fe6ff);
       if (e.type !== 'hit') continue;
       const by = this.units.get(e.by);
       if (by) by.swing = 0;
       const hurt = this.units.get(e.target);
       if (hurt) hurt.flash = 1;
-      if (e.ranged) this.shoot(e.by, e.target);
+      if (e.ranged && (hurt?.seen ?? this.sight.known.has(e.target))) this.shoot(e.by, e.target);
     }
     for (const m of state.meteors) {
       let f = this.falling.get(m.id);
       if (!f) this.falling.set(m.id, (f = this.addMeteor(m)));
       f.left = m.left;
+      f.ring.visible = f.fill.visible = f.rock.visible = this.sight.seesAt(m);
     }
     for (const [id, f] of this.falling) {
       if (state.meteors.some((m) => m.id === id)) continue;
       this.scene.remove(f.ring, f.fill, f.rock);
       this.falling.delete(id);
     }
-    state.nodes.forEach((n, i) => {
-      this.nodes[i].full.visible = n.amount > 0;
-      this.nodes[i].spent.visible = n.amount <= 0;
+    this.sight.nodes.forEach((amount, i) => {
+      this.nodes[i].full.visible = amount > 0;
+      this.nodes[i].spent.visible = amount <= 0;
     });
   }
 
@@ -391,15 +399,18 @@ export class SceneView {
 
   /** `blend` is how far we are between the last game step and the next, 0 to 1. */
   render(state: GameState, blend: number, dt: number, selected: number | null) {
+    this.sight.fade(dt);
     for (const u of state.units) if (this.units.has(u.id)) this.poseUnit(u, this.units.get(u.id)!, state.tick + blend, blend, dt);
     for (let i = 0; i < NODES.length; i++) {
       // Nodes shrink a little as they run low.
-      const share = state.nodes[i].amount / NODES[i].amount;
+      const share = this.sight.nodes[i] / NODES[i].amount;
       this.nodes[i].full.scale.setScalar(0.7 + 0.3 * share);
     }
 
-    for (const b of state.buildings) {
-      const m = this.buildings.get(b.id)!;
+    for (const [id, m] of this.buildings) {
+      const b = buildingById(state, id);
+      // Out of sight, it stays as it was, with no health bar to give anything away.
+      if (!b || !this.sight.sees(b)) { m.bar.group.visible = false; continue; }
       // Buildings rise out of the ground as they are built.
       const grow = 0.15 + 0.85 * b.built;
       m.body.scale.y = m.body.scale.x * grow;
@@ -447,7 +458,7 @@ export class SceneView {
     const x = d.from.x + (d.to.x - d.from.x) * blend;
     const z = d.from.z + (d.to.z - d.from.z) * blend;
     d.root.position.set(x, 0, z);
-    d.root.visible = isAlive(u);
+    d.root.visible = isAlive(u) && d.seen;
     let turn = u.facing - d.figure.rotation.y;
     turn = Math.atan2(Math.sin(turn), Math.cos(turn));
     d.figure.rotation.y += turn * Math.min(1, dt * 14);
@@ -492,7 +503,7 @@ export class SceneView {
       new THREE.Vector2((clientX / innerWidth) * 2 - 1, 1 - (clientY / innerHeight) * 2), this.camera);
     const things: THREE.Object3D[] = this.nodes.map((n) => n.root);
     for (const b of this.buildings.values()) things.push(b.body);
-    for (const d of this.units.values()) if (d.root.userData.pick) things.push(d.figure);
+    for (const d of this.units.values()) if (d.root.userData.pick && d.root.visible) things.push(d.figure);
     for (const hit of this.ray.intersectObjects(things, true)) {
       for (let o: THREE.Object3D | null = hit.object; o; o = o.parent) {
         if (o.userData.pick) return o.userData.pick as Pick;
@@ -502,7 +513,7 @@ export class SceneView {
     if (!at) return null;
     // Be forgiving about clicks that land just beside an enemy.
     for (const [id, d] of this.units) {
-      if (d.root.userData.pick && Math.hypot(d.to.x - at.x, d.to.z - at.z) < 1.4) return { kind: 'unit', id };
+      if (d.root.userData.pick && d.root.visible && Math.hypot(d.to.x - at.x, d.to.z - at.z) < 1.4) return { kind: 'unit', id };
     }
     return { kind: 'ground', x: at.x, z: at.z };
   }

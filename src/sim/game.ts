@@ -4,12 +4,13 @@
 
 import {
   ARMY_MAX, BUFFS, BUILDABLE, BUILDINGS, BUILD_GAP, CAMP_RESPAWN, DT, FOUNTAIN, GOBLIN, GUARD_RADIUS, HERO, LEVEL_MAX, METEOR,
-  NODE, OGRE, QUEUE_MAX, RECALL_SECONDS, RESOURCES, RICH_MULTIPLIER, SOLDIERS, SPELLS, SPELL_KINDS, SPELL_RANKS, START_STOCK,
+  NODE, OGRE, QUEUE_MAX, RECALL_SECONDS, RESOURCES, REVEAL_SECONDS, RICH_MULTIPLIER, SIGHT, SOLDIERS, SPELLS, SPELL_KINDS, SPELL_RANKS, START_STOCK,
   UPGRADES, UPGRADE_MAX, WORKER, XP, XP_ARMY_SHARE, counter, upgradeCost, xpToNext,
   type BuffKind, type BuildingKind, type Resource, type SoldierKind, type SpellKind, type Stock, type UpgradeKind,
 } from './balance';
 import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALF, LANES, NODES, dist, openness, towerSpot, type Point, type Team } from './map';
 import { findPath, isBlocked, nearestFree } from './nav';
+import { canSee, isHidden, lookAround } from './sight';
 
 export type MonsterKind = 'goblin' | 'ogre';
 export type UnitKind = 'hero' | 'worker' | SoldierKind | MonsterKind;
@@ -47,6 +48,7 @@ export interface Unit {
   buffs: Partial<Record<BuffKind, number>>; // heroes only: seconds left
   dash: { x: number; z: number; left: number } | null; // heroes only: direction and distance still to go
   recall: number; // heroes only: seconds until they are sent home, 0 when not recalling
+  revealed: number; // heroes only: seconds that tall grass won't hide them
 }
 
 export interface Building {
@@ -203,7 +205,7 @@ function addUnit(s: GameState, kind: UnitKind, team: Unit['team'], owner: number
   const u: Unit = {
     id: s.nextId++, kind, team, owner, x: at.x, z: at.z, facing: 0, hp: STATS[kind].hp, maxHp: STATS[kind].hp,
     order: { kind: 'idle' }, path: [], repath: 0, goal: null, cooldown: 0, respawn: 0,
-    carry: null, returning: false, working: false, job: null, camp: null, target: null, buffs: {}, dash: null, recall: 0,
+    carry: null, returning: false, working: false, job: null, camp: null, target: null, buffs: {}, dash: null, recall: 0, revealed: 0,
   };
   s.units.push(u);
   return u;
@@ -414,7 +416,8 @@ function apply(s: GameState, c: Command) {
     }
     case 'attack': {
       const t = targetById(s, c.target);
-      if (t && isAlive(t) && t.team !== hero.team) setOrder(hero, { kind: 'attack', target: t.id });
+      // Buildings don't move, so one seen before can be attacked again through the fog.
+      if (t && isAlive(t) && t.team !== hero.team && (isBuilding(t) || canSee(s, hero.team, t))) setOrder(hero, { kind: 'attack', target: t.id });
       return;
     }
     case 'gather':
@@ -453,7 +456,7 @@ const spellTargets = (s: GameState, hero: Unit) => s.units.filter((o) => o.team 
 export function executeTarget(s: GameState, hero: Unit, aim: Point): Unit | undefined {
   const near = (o: Unit) => dist(o, aim) - radiusOf(o);
   return spellTargets(s, hero)
-    .filter((o) => dist(o, hero) - radiusOf(o) - HERO.radius < SPELLS.execute.range && near(o) < 4)
+    .filter((o) => dist(o, hero) - radiusOf(o) - HERO.radius < SPELLS.execute.range && near(o) < 4 && canSee(s, hero.team, o))
     .sort((a, b) => near(a) - near(b))[0];
 }
 
@@ -483,6 +486,7 @@ function cast(s: GameState, p: Player, hero: Unit, spell: SpellKind, aim: Point,
   p.mana -= st.mana;
   p.cooldowns[spell] = st.cooldown[rank - 1];
   face(hero, target ?? aim);
+  if (spell !== 'dash') hero.revealed = REVEAL_SECONDS;
   const [dx, dz] = [Math.sin(hero.facing), Math.cos(hero.facing)];
   const reach = spell === 'dash' ? SPELLS.dash.distance[rank - 1] : SPELLS[spell].range;
   s.events.push({ type: 'cast', player: p.id, spell, x: hero.x, z: hero.z, facing: hero.facing, reach, to: { x: (target ?? aim).x, z: (target ?? aim).z } });
@@ -520,7 +524,7 @@ function runDash(u: Unit) {
 
 /** Wizard towers reach their own surroundings and the ground around their keep. They aim at whoever has the most company, and the spell lands a moment later. */
 function castMeteor(s: GameState, b: Building) {
-  const foes = s.units.filter((u) => u.team === enemyOf(b.team) && isAlive(u)
+  const foes = s.units.filter((u) => u.team === enemyOf(b.team) && isAlive(u) && canSee(s, b.team, u)
     && (dist(u, b) - radiusOf(u) < BUILDINGS[b.kind].range || dist(u, BASES[b.team]) < METEOR.keepRange));
   let best: Unit | undefined;
   let most = 0;
@@ -564,6 +568,7 @@ export function step(s: GameState, commands: Command[] = []) {
   s.events = [];
   if (s.winner) return;
   s.tick++;
+  lookAround(s);
   for (const c of commands) apply(s, c);
 
   for (const p of s.players) {
@@ -592,6 +597,7 @@ export function step(s: GameState, commands: Command[] = []) {
     if (!isAlive(u)) continue;
     u.cooldown = Math.max(0, u.cooldown - DT);
     u.repath = Math.max(0, u.repath - DT);
+    u.revealed = Math.max(0, u.revealed - DT);
     u.working = false;
     for (const k of Object.keys(u.buffs) as BuffKind[]) {
       u.buffs[k]! -= DT;
@@ -775,6 +781,7 @@ function fight(s: GameState, u: Unit, target: Unit | Building) {
 }
 
 function strike(s: GameState, by: Unit | Building, target: Unit | Building, damage: number, ranged: boolean) {
+  if (!isBuilding(by) && by.kind === 'hero') by.revealed = REVEAL_SECONDS;
   blows.push({ by, target, damage: damage * (isBuilding(target) ? 1 : damageTaken(s, target)) });
   s.events.push({ type: 'hit', target: target.id, by: by.id, ranged });
 }
@@ -816,6 +823,7 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
     t.buffs = {};
     t.dash = null;
     t.recall = 0;
+    t.revealed = 0;
     setOrder(t, { kind: 'idle' });
     if (by.owner !== null) {
       s.players[by.owner].kills++;
@@ -839,14 +847,14 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
   }
 }
 
-/** The closest enemy whose edge is within range. Camp monsters and lane armies ignore each other. */
+/** The closest enemy in sight whose edge is within range. Camp monsters and lane armies ignore each other. */
 function nearestEnemy(s: GameState, u: Unit | Building, range: number, wanted: (t: Unit | Building) => boolean = () => true) {
   let best: Unit | Building | undefined;
   let bestD = range;
   const consider = (o: Unit | Building) => {
     if (o.team === u.team || !isAlive(o) || !wanted(o)) return;
     const d = dist(u, o) - radiusOf(o);
-    if (d < bestD) { best = o; bestD = d; }
+    if (d < bestD && canSee(s, u.team, o)) { best = o; bestD = d; }
   };
   const neutralSeen = !isBuilding(u) && u.kind === 'hero';
   for (const o of s.units) if (neutralSeen || o.team !== 'neutral') consider(o);
@@ -861,8 +869,14 @@ function thinkHero(s: GameState, u: Unit) {
     if (!u.path.length) setOrder(u, { kind: 'idle' });
   } else if (o.kind === 'attack') {
     const t = targetById(s, o.target);
-    if (t && isAlive(t)) fight(s, u, t);
-    else setOrder(u, { kind: 'idle' });
+    if (!t || !isAlive(t)) setOrder(u, { kind: 'idle' });
+    else if (isBuilding(t) || canSee(s, u.team, t)) fight(s, u, t);
+    else if (dist(u, t) > SIGHT.hero * 1.2) setOrder(u, { kind: 'idle' }); // gone home, and nobody saw where
+    else {
+      // Lost from sight, so go and look where they were last seen.
+      setOrder(u, { kind: 'move', x: t.x, z: t.z });
+      u.path = findPath(u, t);
+    }
   } else if (o.kind === 'gather') {
     if (!u.returning && s.nodes[o.node].amount <= 0) {
       const next = pickNode(s, u, NODES[o.node].res, NODES[o.node]);
@@ -872,7 +886,9 @@ function thinkHero(s: GameState, u: Unit) {
     }
     gather(s, u, o.node);
   } else {
-    const t = nearestEnemy(s, u, HERO.aggro);
+    // Striking gives away a hero in tall grass, so they wait for an order.
+    const lurking = isHidden(s, u);
+    const t = nearestEnemy(s, u, HERO.aggro, (e) => !lurking || e.team === 'neutral');
     if (t) setOrder(u, { kind: 'attack', target: t.id });
   }
 }
@@ -883,7 +899,7 @@ function thinkSoldier(s: GameState, u: Unit) {
   const o = u.order;
   if (o.kind !== 'march') return;
   const current = u.target === null ? undefined : targetById(s, u.target);
-  let target = current && isAlive(current) && dist(u, current) - radiusOf(current) < st.aggro + 6 ? current : undefined;
+  let target = current && isAlive(current) && canSee(s, u.team, current) && dist(u, current) - radiusOf(current) < st.aggro + 6 ? current : undefined;
   // Look around a few times a second, and always prefer enemies that can fight back over walls.
   if (!target || (isBuilding(target) && u.kind !== 'ram' && (s.tick + u.id) % 8 === 0)) {
     const unit = u.kind === 'ram' ? undefined : nearestEnemy(s, u, st.aggro, (t) => !isBuilding(t));

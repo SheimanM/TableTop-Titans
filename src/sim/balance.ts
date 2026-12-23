@@ -59,6 +59,11 @@ export const FOUNTAIN = { range: 14, heal: 0.12 };
 /** Seconds a hero must stand still, unhurt, to be sent back to the fountain. */
 export const RECALL_SECONDS = 6;
 
+/** How far each thing sees, for its whole team. High ground blocks the view. */
+export const SIGHT = { hero: 38, soldier: 28, worker: 22, building: 34, unfinished: 14 };
+/** Seconds a hero in tall grass can be seen after striking someone. */
+export const REVEAL_SECONDS = 2;
+
 // ---------------------------------------------------------------- lane units
 
 export const SOLDIERS = {

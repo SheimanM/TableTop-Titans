@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cleanCommand, cleanName, isGameState } from '../src/net/check';
-import { GuestRoom, HostRoom, checksum, type Link } from '../src/net/room';
+import { GuestRoom, HostRoom, VERSION, checksum, type Link } from '../src/net/room';
 import { heroOf, isAlive } from '../src/sim/game';
 
 /** Two joined links that deliver at once, like a perfect network. */
@@ -67,7 +67,7 @@ describe('room', () => {
     const [h, g] = wire();
     host.addLink(h);
     g.onMessage = (t) => { why = JSON.parse(t).why; };
-    g.send(JSON.stringify({ t: 'hello', name: 'e', token: 'e-0123456789abcdef' }));
+    g.send(JSON.stringify({ t: 'hello', v: VERSION, name: 'e', token: 'e-0123456789abcdef' }));
     expect(why).toMatch(/full/);
   });
 });
@@ -185,7 +185,7 @@ describe('messages from other browsers', () => {
     for (const hello of [{ name: { toString: 0 }, token: 'x'.repeat(20) }, { name: 'b', token: { toString: 0 } }, { name: 'b', token: '' }, { name: 'b' }]) {
       const [h, g] = wire();
       host.addLink(h);
-      g.send(JSON.stringify({ t: 'hello', ...hello }));
+      g.send(JSON.stringify({ t: 'hello', v: VERSION, ...hello }));
     }
     expect(host.lobby.seats.filter(Boolean).length).toBe(2); // Ann, and one nameless Player
     host.start();

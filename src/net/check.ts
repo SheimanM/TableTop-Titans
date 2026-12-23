@@ -105,7 +105,7 @@ const UNIT = obj<UnitState>({
   repath: SECONDS, goal: maybe(POINT), cooldown: SECONDS, respawn: SECONDS,
   carry: maybe(obj({ res: word(RESOURCES), amount: num(0, 1000) })), returning: bool, working: bool, job: maybe(word(RESOURCES)),
   camp: maybe(int(0, CAMPS.length - 1)), target: maybe(ID), buffs,
-  dash: maybe(obj({ x: num(-1.01, 1.01), z: num(-1.01, 1.01), left: num(-1, 100) })), recall: SECONDS,
+  dash: maybe(obj({ x: num(-1.01, 1.01), z: num(-1.01, 1.01), left: num(-1, 100) })), recall: SECONDS, revealed: SECONDS,
 });
 const BUILDING = obj<Of<'buildings'>>({
   id: ID, kind: word(BUILDING_KINDS), team: word(TEAMS), owner: maybe(OWNER), x: AT, z: AT, hp: num(-1e6, 1e6), built: num(0, 1),
@@ -136,7 +136,7 @@ export function isGameState(raw: unknown): raw is GameState {
     && s.units.every((u) => {
       if (!ownerFits(u)) return false;
       const hero = u.kind === 'hero';
-      if (!hero && (u.respawn !== 0 || u.dash || u.recall !== 0 || Object.keys(u.buffs).length)) return false;
+      if (!hero && (u.respawn !== 0 || u.dash || u.recall !== 0 || u.revealed !== 0 || Object.keys(u.buffs).length)) return false;
       // Monsters belong to a camp and nobody else does. Everyone else has an owner.
       if (u.kind === 'goblin' || u.kind === 'ogre') return u.camp !== null && u.team === 'neutral' && u.owner === null;
       return u.camp === null && u.owner !== null && (!hero || s.players[u.owner].heroId === u.id);

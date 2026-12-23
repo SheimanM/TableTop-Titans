@@ -6,6 +6,7 @@ import {
   BASES, FOUNTAINS, GATE_SITES, HALF, NODES, PLOTS, TOWER_SITES, WELLS, dist, groundAt, openness, type Ground, type Point,
 } from '../sim/map';
 import { mat } from './models';
+import { fogged } from './sight';
 
 const SIZE = HALF * 2;
 /** The board is drawn in square tiles this wide. */
@@ -135,7 +136,7 @@ export class Terrain {
     const map = new THREE.CanvasTexture(this.picture);
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
-    const material = new THREE.MeshStandardMaterial({ map, roughness: 1, flatShading: true });
+    const material = fogged(new THREE.MeshStandardMaterial({ map, roughness: 1, flatShading: true }));
     const group = new THREE.Group();
     for (let tz = -HALF; tz < HALF; tz += TILE) {
       for (let tx = -HALF; tx < HALF; tx += TILE) {

@@ -30,7 +30,7 @@ export interface Lobby {
 export interface Match { state: GameState; me: number; names: string[] }
 
 type ToHost =
-  | { t: 'hello'; name: string; token: string }
+  | { t: 'hello'; name: string; token: string; v: number }
   | { t: 'seat'; seat: number }
   | { t: 'cmd'; list: unknown[] }
   | { t: 'resync' }
@@ -43,6 +43,8 @@ type ToGuest =
   | { t: 'sum'; n: number; h: number }
   | { t: 'no'; why: string };
 
+/** Raise this whenever the rules or messages change. Two versions can't play one match. */
+export const VERSION = 2;
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest
@@ -146,10 +148,11 @@ export class HostRoom {
     this.links.delete(link);
   }
 
-  private welcome(link: Link, m: { name: string; token: string }, now: number): Guest | null {
+  private welcome(link: Link, m: Extract<ToHost, { t: 'hello' }>, now: number): Guest | null {
     const { token } = m;
     const seats = this.lobby.seats;
     const refuse = (why: string) => { link.send(JSON.stringify({ t: 'no', why } satisfies ToGuest)); return null; };
+    if (m.v !== VERSION) return refuse('Your page and the host\'s are different versions. Both reload and try again');
     if (typeof token !== 'string' || !TOKEN.test(token)) return refuse('Reload the page to join this room');
     if (this.banned.has(token)) return refuse('The host removed you from this room');
     let seat = this.tokens.indexOf(token);
@@ -304,7 +307,7 @@ export class GuestRoom {
   constructor(private link: Link, name: string, token: string) {
     link.onMessage = (text) => this.receive(text);
     link.onClose = () => this.onClose();
-    this.tell({ t: 'hello', name, token });
+    this.tell({ t: 'hello', name, token, v: VERSION });
   }
 
   private receive(text: string) {

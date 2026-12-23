@@ -1,3 +1,4 @@
+import { canSee } from '../src/sim/sight';
 import { describe, expect, it } from 'vitest';
 import { BASE_RADIUS, CAMP_RESPAWN, GOBLIN, HERO, METEOR, RECALL_SECONDS, SOLDIERS, SPELLS, START_STOCK, TICK_RATE, WORKER, type SoldierKind } from '../src/sim/balance';
 import {
@@ -72,6 +73,9 @@ describe('hero', () => {
     s.stock.good.gold = 0;
     const camp = CAMPS.findIndex((c) => c.size === 3);
     const alive = () => s.units.filter((u) => u.camp === camp).length;
+    // Walk up to it first, because nobody can attack what they can't see.
+    step(s, [{ player: 0, type: 'move', x: CAMPS[camp].x, z: CAMPS[camp].z }]);
+    expect(runUntil(s, () => canSee(s, 'good', s.units.find((u) => u.camp === camp)!), 60)).toBe(true);
     step(s, [{ player: 0, type: 'attack', target: s.units.find((u) => u.camp === camp)!.id }]);
     expect(runUntil(s, () => alive() === 0, 60)).toBe(true);
     expect(heroOf(s, 0).hp).toBeGreaterThan(0);

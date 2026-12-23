@@ -8,6 +8,7 @@ import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, UPGRADE_KEYS } from './view/hu
 import { Menu } from './view/menu';
 import { RES_COLOR } from './view/models';
 import { SceneView } from './view/scene';
+import { TeamSight } from './view/sight';
 import { Terrain } from './view/terrain';
 
 /** Who runs the match: this page alone, this page for others, or someone else's page. */
@@ -26,7 +27,9 @@ const send = (c: Command) => { queue.push(c); };
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const terrain = new Terrain();
-const view = new SceneView(canvas, terrain);
+const sight = new TeamSight();
+sight.play(state, TEAM);
+const view = new SceneView(canvas, terrain, sight);
 view.play(ME, TEAM);
 let following = true;
 let started = false;
@@ -50,7 +53,7 @@ const place = (kind: BuildingKind | null) => {
   canvas.classList.toggle('placing', !!placing);
   if (!placing) view.showGhost(null);
 };
-const hud = new Hud(terrain.picture, { send, look: lookAt, walk: walkTo, place });
+const hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: walkTo, place });
 
 /** Show a match and take control of one of its players. */
 function begin(next: GameState, me: number, names: string[] | null) {
@@ -64,6 +67,7 @@ function begin(next: GameState, me: number, names: string[] | null) {
   started = true;
   finished = false;
   owed = 0;
+  sight.play(state, TEAM);
   view.play(ME, TEAM);
   hud.play(ME, names);
   view.sync(state);
@@ -178,7 +182,8 @@ canvas.addEventListener('pointerdown', (e) => {
       return;
     }
     const p = view.pick(e.clientX, e.clientY);
-    selected = p?.kind === 'building' ? p.id : null;
+    const b = p?.kind === 'building' ? buildingById(state, p.id) : undefined;
+    selected = b && sight.sees(b) ? b.id : null;
     return;
   }
   if (e.button !== 2) return;
@@ -191,7 +196,9 @@ canvas.addEventListener('pointerdown', (e) => {
     view.mark(NODES[p.id], RES_COLOR[NODES[p.id].res]);
   } else {
     const at = view.position(p.id)!;
-    if (buildingById(state, p.id)?.team === TEAM) return walkTo(at);
+    const site = buildingById(state, p.id);
+    // Something remembered in the fog may be gone by now, so go and look.
+    if (p.kind === 'building' && (!site || site.team === TEAM)) return walkTo(at);
     send({ player: ME, type: 'attack', target: p.id });
     view.mark(at, 0xff5a4a);
   }
@@ -281,7 +288,8 @@ function afterStep() {
       else if (e.kind in BUILDINGS) hud.note(`${e.team === TEAM ? 'Your team lost a' : 'Enemy'} ${BUILDINGS[e.kind as BuildingKind].name.toLowerCase()}${e.team === TEAM ? '' : ' destroyed'}`);
     }
   }
-  if (selected !== null && !buildingById(state, selected)) selected = null;
+  const chosen = selected === null ? undefined : buildingById(state, selected);
+  if (!chosen || !sight.sees(chosen)) selected = null;
   if (state.winner && !finished) {
     finished = true;
     place(null);
