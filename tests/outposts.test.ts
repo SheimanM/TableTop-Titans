@@ -1,0 +1,245 @@
+import { describe, expect, it } from 'vitest';
+import { ARMY_MAX, BUILDINGS, CAMP_RESPAWN, CAPTURE, FORT_GOLD, GUARDS_RETURN, HIRE_WAIT, LOOKOUT, RAID_WAIT, SOLDIERS, SUPPLIES, SUPPLIES_RETURN, TICK_RATE } from '../src/sim/balance';
+import { addUnit, armySize, blow, createGame, heroOf, step, type Building, type Command, type GameState } from '../src/sim/game';
+import { botCommands } from '../src/sim/bot';
+import { BASES, CAMPS, FORT, FORTS, LANES, distToLine, type Outpost, type Team } from '../src/sim/map';
+import { findPath, isBlocked } from '../src/sim/nav';
+import { cleanCommand, isGameState } from '../src/net/check';
+
+const run = (s: GameState, seconds: number, first: Command[] = []) => {
+  step(s, first);
+  for (let i = 1; i < seconds * TICK_RATE; i++) step(s);
+};
+const garrison = (s: GameState, b: Building) => s.units.filter((u) => u.camp === b.camp && u.hp > 0);
+const post = (s: GameState, kind: Outpost, nth = 0) => s.buildings.filter((b) => b.kind === kind)[nth];
+/** A match with nobody but the four wardens and the camps. */
+const quiet = () => {
+  const s = createGame(['good', 'good', 'evil', 'evil']);
+  s.units = s.units.filter((u) => u.kind !== 'worker');
+  for (const p of s.players) heroOf(s, p.id).maxHp = heroOf(s, p.id).hp = 1e5;
+  return s;
+};
+const slay = (s: GameState, b: Building) => { s.units = s.units.filter((u) => u.camp !== b.camp); };
+const put = (s: GameState, player: number, at: { x: number; z: number }, off = 6) => Object.assign(heroOf(s, player), { x: at.x + off, z: at.z, order: { kind: 'idle' } });
+const take = (s: GameState, b: Building, player: number) => {
+  slay(s, b);
+  put(s, player, b);
+  run(s, CAPTURE.seconds + 0.5);
+  expect(b.team).toBe(s.players[player].team);
+};
+const smash = (s: GameState, b: Building, by: number) => { blow(heroOf(s, by), b, 1e6); step(s); };
+
+describe('mercenary camps', () => {
+  it('start neutral, and their guards attack everyone', () => {
+    const s = quiet();
+    const b = post(s, 'mercs');
+    expect(b.team).toBe('neutral');
+    expect(garrison(s, b)).toHaveLength(CAMPS[b.camp!].size);
+    const worker = addUnit(s, 'worker', 'good', 0, { x: b.x + 9, z: b.z });
+    run(s, 12);
+    expect(worker.hp).toBeLessThanOrEqual(0);
+  });
+  it('can only be captured once the guards are dead', () => {
+    const s = quiet();
+    const b = post(s, 'mercs');
+    put(s, 0, b);
+    for (const g of garrison(s, b)) g.hp = g.maxHp = 1e6;
+    run(s, CAPTURE.seconds + 2);
+    expect(b.team).toBe('neutral');
+    take(s, b, 0);
+    run(s, CAMP_RESPAWN + 5);
+    expect(garrison(s, b)).toHaveLength(0); // held, so no guards come back
+  });
+  it('fill up again when nobody captures them', () => {
+    const s = quiet();
+    const b = post(s, 'mercs');
+    slay(s, b);
+    run(s, CAMP_RESPAWN - 2);
+    expect(garrison(s, b)).toHaveLength(0);
+    run(s, 3);
+    expect(garrison(s, b)).toHaveLength(CAMPS[b.camp!].size);
+  });
+  it('sell soldiers for gold to either teammate, a band at a time', () => {
+    const s = quiet();
+    const b = post(s, 'mercs');
+    s.stock.good.gold = 1000;
+    const hire = (player: number): Command => ({ player, type: 'hire', building: b.id, unit: 'wolfrider' });
+    step(s, [hire(0)]);
+    expect(armySize(s, 0)).toBe(0); // not theirs yet
+    take(s, b, 0);
+    const gold = s.stock.good.gold;
+    step(s, [hire(1), hire(0), hire(2)]);
+    expect([0, 1, 2].map((p) => armySize(s, p))).toEqual([0, SOLDIERS.wolfrider.squad, 0]);
+    expect(s.stock.good.gold).toBe(gold - SOLDIERS.wolfrider.cost.gold);
+    expect(s.units.find((u) => u.kind === 'wolfrider')!.order.kind).toBe('march');
+    run(s, HIRE_WAIT);
+    step(s, [{ player: 0, type: 'hire', building: b.id, unit: 'footman' }]);
+    expect(armySize(s, 0)).toBe(0);
+    for (let i = 0; i < ARMY_MAX; i++) addUnit(s, 'footman', 'good', 0, BASES.good);
+    step(s, [hire(0)]);
+    expect(armySize(s, 0)).toBe(ARMY_MAX);
+  });
+  it('turn neutral when broken, and the guards return before anyone can capture them', () => {
+    const s = quiet();
+    const b = post(s, 'mercs');
+    take(s, b, 0);
+    put(s, 0, BASES.good, 12);
+    smash(s, b, 2);
+    expect(b.team).toBe('neutral');
+    put(s, 2, b, 7);
+    run(s, GUARDS_RETURN - 2);
+    expect([b.team, garrison(s, b).length]).toEqual(['neutral', 0]);
+    run(s, 3);
+    expect(garrison(s, b).length).toBeGreaterThan(0);
+  });
+});
+
+describe('raider camps', () => {
+  it('leave everyone alone until struck', () => {
+    const s = quiet();
+    const b = post(s, 'raiders');
+    const h = put(s, 0, b, 40);
+    addUnit(s, 'worker', 'good', 0, { x: b.x + 8, z: b.z });
+    run(s, 5);
+    expect(garrison(s, b).every((g) => g.order.kind === 'idle')).toBe(true);
+    Object.assign(h, { x: b.x + 9, z: b.z });
+    run(s, 3);
+    expect(h.order.kind).toBe('idle');
+    step(s, [{ player: 0, type: 'attack', target: garrison(s, b)[0].id }]);
+    run(s, 2);
+    expect(garrison(s, b).every((g) => g.order.kind === 'attack')).toBe(true);
+  });
+  it('send a party that turns an enemy camp neutral, and then goes home', () => {
+    const s = quiet();
+    const b = post(s, 'raiders');
+    const target = post(s, 'mercs', 1);
+    const raid: Command = { player: 0, type: 'raid', building: b.id, target: target.id };
+    take(s, b, 0);
+    step(s, [raid]);
+    expect(s.units.some((u) => u.kind === 'raider' && u.team === 'good')).toBe(false); // nobody holds the target
+    take(s, target, 2);
+    put(s, 2, BASES.evil, 12);
+    step(s, [raid, raid]);
+    expect(s.units.filter((u) => u.kind === 'raider' && u.team === 'good')).toHaveLength(SOLDIERS.raider.squad);
+    expect(armySize(s, 0)).toBe(0);
+    expect(b.cooldown).toBeGreaterThan(RAID_WAIT - 1);
+    expect(isGameState(JSON.parse(JSON.stringify({ ...s, events: [] })))).toBe(true);
+    let left = 120 * TICK_RATE;
+    while (target.team !== 'neutral' && left-- > 0) step(s);
+    expect(target.team).toBe('neutral');
+    left = 120 * TICK_RATE;
+    while (s.units.some((u) => u.kind === 'raider' && u.team === 'good') && left-- > 0) step(s);
+    expect(left).toBeGreaterThan(0);
+    expect(b.team).toBe('good');
+  });
+});
+
+describe('resource camps', () => {
+  it('pay the team once when captured, and again only after they are broken and new guards beaten', () => {
+    const s = quiet();
+    for (const b of s.buildings.filter((o) => o.kind === 'supplies' && o.x < o.z)) {
+      const res = CAMPS[b.camp!].holds!;
+      const had = { ...s.stock.good };
+      take(s, b, 0);
+      expect(s.stock.good).toEqual({ ...had, [res]: had[res] + SUPPLIES[res] });
+      run(s, 5);
+      expect(s.stock.good[res]).toBe(had[res] + SUPPLIES[res]);
+    }
+    const b = post(s, 'supplies');
+    const res = CAMPS[b.camp!].holds!;
+    put(s, 0, BASES.good, 12);
+    const evil = s.stock.evil[res];
+    smash(s, b, 2);
+    put(s, 2, b);
+    run(s, SUPPLIES_RETURN - 2);
+    expect([b.team, s.stock.evil[res]]).toEqual(['neutral', evil]);
+    run(s, 3);
+    expect(garrison(s, b)).toHaveLength(CAMPS[b.camp!].size);
+    take(s, b, 2);
+    expect(s.stock.evil[res]).toBe(evil + SUPPLIES[res]);
+    expect(isGameState(JSON.parse(JSON.stringify({ ...s, events: [] })))).toBe(true);
+  }, 20_000);
+});
+
+describe('gold forts', () => {
+  it('can be walked into through the gates only', () => {
+    for (const f of FORTS) {
+      const at = (a: number, r: number) => ({ x: f.x + Math.cos(f.facing + a) * r, z: f.z + Math.sin(f.facing + a) * r });
+      for (const side of [0, Math.PI]) {
+        const path = findPath(at(side, 27), at(side, 11));
+        expect(path).toHaveLength(1);
+      }
+      const inside = findPath(at(Math.PI / 3, 26), at(Math.PI / 3, 12));
+      expect(inside.length).toBeGreaterThan(1);
+      let from = at(Math.PI / 3, 26);
+      for (const p of inside) { // no step of the way crosses a wall
+        for (let t = 0; t <= 1; t += 0.02) {
+          const q = { x: from.x + (p.x - from.x) * t, z: from.z + (p.z - from.z) * t };
+          expect(Math.min(...f.walls.map(([a, b]) => distToLine(q, a, b)))).toBeGreaterThan(1);
+        }
+        from = p;
+      }
+      expect(isBlocked(f)).toBe(true);
+      expect(isBlocked({ x: f.guardhouse.x, z: f.guardhouse.z })).toBe(false);
+      for (const lane of Object.values(LANES)) for (let i = 1; i < lane.length; i++) for (const l of f.lookouts) expect(distToLine(l, lane[i - 1], lane[i])).toBeGreaterThan(LOOKOUT.range);
+    }
+    expect(FORT.clearing).toBeGreaterThan(FORT.radius);
+  });
+  it('are defended by brutes and archers who stay on the wall', () => {
+    const s = quiet();
+    const b = post(s, 'guardhouse');
+    const before = garrison(s, b).filter((u) => u.kind === 'lookout').map((u) => [u.x, u.z]);
+    expect(before).toHaveLength(4);
+    const h = put(s, 0, b, 0);
+    run(s, 4);
+    expect(h.hp).toBeLessThan(1e5 - 100);
+    expect(garrison(s, b).filter((u) => u.kind === 'lookout').map((u) => [u.x, u.z])).toEqual(before);
+  });
+  it('go over to whoever breaks the guardhouse, pay a stream of gold, and shoot at the other side', () => {
+    const s = quiet();
+    const b = post(s, 'guardhouse');
+    const owns = (team: Team) => {
+      expect(b.team).toBe(team);
+      expect(b.hp).toBe(BUILDINGS.guardhouse.hp);
+      expect(garrison(s, b).map((u) => [u.kind, u.team])).toEqual(Array(4).fill(['lookout', team]));
+    };
+    smash(s, b, 0);
+    owns('good');
+    const gold = s.stock.good.gold;
+    run(s, FORT_GOLD.seconds * 4 + 0.5);
+    expect(s.stock.good.gold).toBe(gold + FORT_GOLD.amount * 4);
+    expect(isGameState(JSON.parse(JSON.stringify({ ...s, events: [] })))).toBe(true);
+    const foe = put(s, 2, CAMPS[b.camp!], 12);
+    run(s, 3);
+    expect(foe.hp).toBeLessThan(1e5);
+    smash(s, b, 2);
+    owns('evil');
+  });
+  it('mend a neutral guardhouse that is left alone', () => {
+    const s = quiet();
+    const b = post(s, 'guardhouse');
+    b.hp = 100;
+    run(s, 25);
+    expect(b.hp).toBe(BUILDINGS.guardhouse.hp);
+  });
+});
+
+it('computer players capture camps and hire from them', () => {
+  const s = createGame(['good', 'good', 'evil', 'evil']);
+  const seen = new Set<string>();
+  for (let i = 0; i < 5 * 60 * TICK_RATE && !s.winner && seen.size < 2; i++) {
+    const orders = s.players.flatMap((p) => botCommands(s, p.id));
+    if (orders.some((c) => c.type === 'hire')) seen.add('hire');
+    step(s, orders);
+    if (s.events.some((e) => e.type === 'claimed' && e.kind === 'mercs')) seen.add('capture');
+  }
+  expect([...seen].sort()).toEqual(['capture', 'hire']);
+}, 20_000);
+
+it('checks hire and raid orders from other browsers', () => {
+  const [hire, raid] = [{ player: 1, type: 'hire', building: 3, unit: 'mauler' }, { player: 1, type: 'raid', building: 3, target: 4 }];
+  expect(cleanCommand({ ...hire, player: 0, extra: 1 }, 1)).toEqual(hire);
+  expect(cleanCommand(raid, 1)).toEqual(raid);
+  expect(cleanCommand({ ...hire, unit: 'dragon' }, 1)).toBe(null);
+  expect(cleanCommand({ ...raid, target: 'x' }, 1)).toBe(null);
+});

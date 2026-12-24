@@ -7,7 +7,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && tsc --noEmit -p stress && vite build && vite build -c stress/vite.config.ts"
   },
   "dependencies": {
     "peerjs": "^1.5.5",

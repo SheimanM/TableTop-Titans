@@ -25,6 +25,7 @@ const lockDown = (): Plugin => ({
 // The build is one self-contained index.html, so it opens with a double-click.
 export default defineConfig({
   base: './',
+  assetsInclude: ['**/*.glb.gz'],
   plugins: [viteSingleFile(), lockDown()],
   build: { chunkSizeWarningLimit: 2000 },
 });

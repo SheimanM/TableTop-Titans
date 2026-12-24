@@ -1,4 +1,15 @@
 node_modules/
 dist/
+# Maps in the making stay on this computer too
+Maps/
 backups/
 Play TableTop Titans.html
+# The map editor and its working files stay on this computer
+editor/
+map/
+Map Editor.html
+# So do the warden viewer and the older speed test
+viewer/
+speed/
+Speed test.html
+Stress test.html

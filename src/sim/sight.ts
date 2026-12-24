@@ -1,5 +1,6 @@
 // Who sees what. Everything a team owns sees around itself, up to the high ground, and the whole
-// team shares it. Tall grass hides a hero from enemies who aren't standing in the same patch.
+// team shares it. Nobody sees into or past tall grass from outside it. From inside, you see out, but not
+// through another patch.
 
 import { SIGHT } from './balance';
 import type { Building, GameState, Unit } from './game';
@@ -51,21 +52,29 @@ export function sightOf(t: Unit | Building): number {
 /** Part of the way along a line, rounded away from the start, so turning the map around changes nothing. */
 const along = (d: number, i: number, n: number) => Math.sign(d) * Math.round((Math.abs(d) * i) / n);
 
-/** True when nothing but open ground lies between two squares. The far square itself may be a wall. */
-function clear(from: number, to: number): boolean {
+/**
+ * True when nothing between two squares blocks sight. The far square itself may be a wall. Tall grass blocks
+ * everyone outside that patch. `shown` is for what stands out from the grass it is in: that patch doesn't count.
+ */
+function clear(from: number, to: number, shown: boolean): boolean {
+  const own = patches[from];
+  const theirs = shown ? patches[to] : 0;
+  const hides = (i: number) => patches[i] !== 0 && patches[i] !== own && patches[i] !== theirs;
+  if (hides(to)) return false;
   const [x0, z0] = [from % SIGHT_SIZE, Math.floor(from / SIGHT_SIZE)];
   const [dx, dz] = [(to % SIGHT_SIZE) - x0, Math.floor(to / SIGHT_SIZE) - z0];
   const n = Math.max(Math.abs(dx), Math.abs(dz));
   for (let i = 1; i < n; i++) {
-    if (isWall[(z0 + along(dz, i, n)) * SIGHT_SIZE + x0 + along(dx, i, n)]) return false;
+    const at = (z0 + along(dz, i, n)) * SIGHT_SIZE + x0 + along(dx, i, n);
+    if (isWall[at] || hides(at)) return false;
   }
   return true;
 }
 
-export function viewerSees(v: Viewer, square: number): boolean {
+export function viewerSees(v: Viewer, square: number, shown = false): boolean {
   const dx = (v.square % SIGHT_SIZE) - (square % SIGHT_SIZE);
   const dz = Math.floor(v.square / SIGHT_SIZE) - Math.floor(square / SIGHT_SIZE);
-  return (dx * dx + dz * dz) * SCALE * SCALE <= v.range * v.range && clear(v.square, square);
+  return (dx * dx + dz * dz) * SCALE * SCALE <= v.range * v.range && clear(v.square, square, shown);
 }
 
 interface Look { viewers: Viewer[]; grass: Set<number>; known: Map<number, boolean> }
@@ -90,17 +99,20 @@ const lookOf = (s: GameState, team: Team) => (looks.get(s) ?? lookAround(s))[tea
 
 export const viewersOf = (s: GameState, team: Team) => lookOf(s, team).viewers;
 
-export function seesPoint(s: GameState, team: Team, at: Point): boolean {
+/** `shown` is true for things that stand out from tall grass, such as someone who just struck. */
+export function seesPoint(s: GameState, team: Team, at: Point, shown = false): boolean {
   const look = lookOf(s, team);
   const square = squareOf(at);
-  let seen = look.known.get(square);
-  if (seen === undefined) look.known.set(square, (seen = look.viewers.some((v) => viewerSees(v, square))));
+  const key = shown ? square + COUNT : square;
+  let seen = look.known.get(key);
+  if (seen === undefined) look.known.set(key, (seen = look.viewers.some((v) => viewerSees(v, square, shown))));
   return seen;
 }
 
-/** In tall grass, not fighting, and with no enemy in the same patch. */
+/** Turned invisible, or in tall grass, not fighting, and with no enemy in the same patch. */
 export function isHidden(s: GameState, u: Unit): boolean {
   if (u.kind !== 'hero' || u.team === 'neutral' || u.revealed > 0) return false;
+  if (u.fx.hidden) return true;
   const patch = grassAt(u);
   return patch > 0 && !lookOf(s, u.team === 'good' ? 'evil' : 'good').grass.has(patch);
 }
@@ -108,5 +120,6 @@ export function isHidden(s: GameState, u: Unit): boolean {
 /** Whether a team can see a unit or building right now. Camp monsters go by smell, so they always can. */
 export function canSee(s: GameState, team: Unit['team'], t: Unit | Building): boolean {
   if (team === 'neutral' || t.team === team) return true;
-  return seesPoint(s, team, t) && ('built' in t || !isHidden(s, t));
+  if ('built' in t) return seesPoint(s, team, t, true); // buildings are taller than grass
+  return seesPoint(s, team, t, t.revealed > 0) && !isHidden(s, t);
 }

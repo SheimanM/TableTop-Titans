@@ -1,13 +1,15 @@
-import { BUFFS, BUILDABLE, BUILDINGS, DT, RESOURCES, SPELL_KINDS, UPGRADES, type BuildingKind, type SoldierKind, type UpgradeKind } from './sim/balance';
+import { BUFFS, BUILDABLE, BUILDINGS, DT, MERCS, RESOURCES, UPGRADES, type BuildingKind, type SoldierKind, type UpgradeKind } from './sim/balance';
 import { botCommands, type Skill } from './sim/bot';
-import { buildingById, createGame, heroOf, placementProblem, step, type Command, type GameState } from './sim/game';
-import { HALF, NODES, type Point } from './sim/map';
+import { buildingById, createGame, gatherProblem, heroOf, isAlive, isUnclaimed, placementProblem, step, unitById, type Command, type GameState } from './sim/game';
+import { CAMPS, HALF, NODES, dist, type Point } from './sim/map';
 import { joinRoom, openRoom, cleanCode, type Hosting } from './net/peer';
 import { GuestRoom, HostRoom } from './net/room';
-import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, UPGRADE_KEYS } from './view/hud';
+import { loadTroops } from './view/troops';
+import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, UPGRADE_KEYS, raidTargets } from './view/hud';
+import { SLOTS, draft, type WardenId } from './sim/wardens';
 import { Menu } from './view/menu';
 import { RES_COLOR } from './view/models';
-import { SceneView } from './view/scene';
+import { SceneView, type Pick } from './view/scene';
 import { TeamSight } from './view/sight';
 import { Terrain } from './view/terrain';
 
@@ -17,7 +19,7 @@ type Session =
   | { kind: 'host'; room: HostRoom; door: Hosting }
   | { kind: 'guest'; room: GuestRoom; code: string; name: string };
 
-const freshGame = () => createGame(['good', 'good', 'evil', 'evil']);
+const freshGame = (warden: WardenId | null = null) => createGame(['good', 'good', 'evil', 'evil'], draft([warden, null, null, null]));
 let state: GameState = freshGame();
 let session: Session | null = null;
 let ME = 0;
@@ -29,6 +31,7 @@ const canvas = document.getElementById('view') as HTMLCanvasElement;
 const terrain = new Terrain();
 const sight = new TeamSight();
 sight.play(state, TEAM);
+await loadTroops();
 const view = new SceneView(canvas, terrain, sight);
 view.play(ME, TEAM);
 let following = true;
@@ -37,6 +40,8 @@ let owed = 0; // seconds of play not yet run
 let finished = false;
 let selected: number | null = null;
 let placing: BuildingKind | null = null;
+/** Your workers waiting for an order. The next right click is theirs, and after it your warden listens again. */
+const crew = new Set<number>();
 
 const lookAt = (p: Point) => {
   following = false;
@@ -44,16 +49,32 @@ const lookAt = (p: Point) => {
   view.focus.x = Math.max(-edge, Math.min(edge, p.x));
   view.focus.z = Math.max(-edge, Math.min(edge, p.z));
 };
+/** Send the chosen workers somewhere, then hand control back to the warden. */
+const orderCrew = (p: Pick | ({ kind: 'ground' } & Point)) => {
+  const workers = [...crew];
+  if (p.kind === 'node') {
+    const problem = gatherProblem(state, p.id);
+    if (problem) return hud.note(problem);
+    send({ player: ME, type: 'workersGather', workers, node: p.id });
+    view.mark(NODES[p.id], RES_COLOR[NODES[p.id].res]);
+  } else {
+    const at = p.kind === 'ground' ? p : view.position(p.id)!;
+    send({ player: ME, type: 'sendWorkers', workers, x: at.x, z: at.z });
+    view.mark(at, 0x8dff9a);
+  }
+  crew.clear();
+};
 const walkTo = (p: Point) => {
   send({ player: ME, type: 'move', x: p.x, z: p.z });
   view.mark(p, 0x8dff9a);
 };
 const place = (kind: BuildingKind | null) => {
   placing = placing === kind ? null : kind;
+  if (placing) { crew.clear(); endBox(); }
   canvas.classList.toggle('placing', !!placing);
   if (!placing) view.showGhost(null);
 };
-const hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: walkTo, place });
+const hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: (p) => (crew.size ? orderCrew({ kind: 'ground', ...p }) : walkTo(p)), place });
 
 /** Show a match and take control of one of its players. */
 function begin(next: GameState, me: number, names: string[] | null) {
@@ -62,6 +83,8 @@ function begin(next: GameState, me: number, names: string[] | null) {
   TEAM = state.players[ME].team;
   queue.length = 0;
   selected = null;
+  crew.clear();
+  endBox();
   place(null);
   following = true;
   started = true;
@@ -69,7 +92,7 @@ function begin(next: GameState, me: number, names: string[] | null) {
   owed = 0;
   sight.play(state, TEAM);
   view.play(ME, TEAM);
-  hud.play(ME, names);
+  hud.play(ME, state.players[ME].warden, names);
   view.sync(state);
   menu.hide();
 }
@@ -137,11 +160,12 @@ async function join(code: string, name: string, tries = 0) {
 }
 
 const menu = new Menu({
-  solo(skill) { session = { kind: 'solo', skill }; begin(freshGame(), 0, null); },
+  solo(skill, warden) { session = { kind: 'solo', skill }; begin(freshGame(warden), 0, null); },
   host: (name) => void host(name),
   join: (code, name) => void join(code, name),
   leave: () => leave(),
   seat(seat) { if (session && session.kind !== 'solo') session.room.takeSeat(seat); },
+  warden(id) { if (session && session.kind !== 'solo') session.room.chooseWarden(id); },
   remove(seat) { if (session?.kind === 'host') session.room.remove(seat); },
   set(options) { if (session?.kind === 'host') session.room.set(options); },
   start() {
@@ -167,6 +191,35 @@ setInterval(() => {
 // ---------------------------------------------------------------- input
 
 const mouse = { x: 0, y: 0, over: false };
+/** Where the left button went down, while it is held. */
+let drag: { x: number; y: number; pointer: number } | null = null;
+/** Moving less than this many pixels is a click. */
+const DRAG_MIN = 6;
+function endBox() {
+  drag = null;
+  hud.box(null);
+}
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  hud.box(Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_MIN ? null : { x0: drag.x, y0: drag.y, x1: e.clientX, y1: e.clientY });
+});
+canvas.addEventListener('pointerup', (e) => {
+  if (e.button !== 0 || !drag || e.pointerId !== drag.pointer) return;
+  const { x, y } = drag;
+  endBox();
+  selected = null;
+  crew.clear();
+  if (Math.hypot(e.clientX - x, e.clientY - y) >= DRAG_MIN) {
+    for (const id of view.workersIn(state, x, y, e.clientX, e.clientY)) crew.add(id);
+    return;
+  }
+  const worker = view.workerAt(state, e.clientX, e.clientY);
+  if (worker !== null) return void crew.add(worker);
+  const p = view.pick(e.clientX, e.clientY);
+  const b = p?.kind === 'building' ? buildingById(state, p.id) : undefined;
+  if (b && sight.sees(b)) selected = b.id;
+});
+canvas.addEventListener('pointercancel', endBox);
 addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointermove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.over = true; });
 canvas.addEventListener('pointerleave', () => { mouse.over = false; });
@@ -181,15 +234,16 @@ canvas.addEventListener('pointerdown', (e) => {
       if (!e.shiftKey) place(null);
       return;
     }
-    const p = view.pick(e.clientX, e.clientY);
-    const b = p?.kind === 'building' ? buildingById(state, p.id) : undefined;
-    selected = b && sight.sees(b) ? b.id : null;
+    drag = { x: e.clientX, y: e.clientY, pointer: e.pointerId };
+    // Keep hearing about the pointer while it crosses the panels.
+    canvas.setPointerCapture(e.pointerId);
     return;
   }
   if (e.button !== 2) return;
   if (placing) return place(null);
   const p = view.pick(e.clientX, e.clientY);
   if (!p) return;
+  if (crew.size) return orderCrew(p);
   if (p.kind === 'ground') walkTo(p);
   else if (p.kind === 'node') {
     send({ player: ME, type: 'gather', node: p.id });
@@ -198,7 +252,7 @@ canvas.addEventListener('pointerdown', (e) => {
     const at = view.position(p.id)!;
     const site = buildingById(state, p.id);
     // Something remembered in the fog may be gone by now, so go and look.
-    if (p.kind === 'building' && (!site || site.team === TEAM)) return walkTo(at);
+    if (p.kind === 'building' && (!site || site.team === TEAM || isUnclaimed(site))) return walkTo(at);
     send({ player: ME, type: 'attack', target: p.id });
     view.mark(at, 0xff5a4a);
   }
@@ -222,7 +276,7 @@ addEventListener('keydown', (e) => {
   const job = RESOURCES[['1', '2', '3'].indexOf(key)];
   const build = BUILDABLE[BUILD_KEYS.indexOf(key)];
   const upgrade = (Object.keys(UPGRADES) as UpgradeKind[])[UPGRADE_KEYS.indexOf(key)];
-  const spell = SPELL_KINDS[SPELL_KEYS.indexOf(key)];
+  const spell = SLOTS[SPELL_KEYS.indexOf(key)];
   const site = selected === null ? undefined : buildingById(state, selected);
   if (job) send({ player: ME, type: 'assignWorker', job });
   else if (build) place(build);
@@ -239,8 +293,13 @@ addEventListener('keydown', (e) => {
   else if (key === 'S') send({ player: ME, type: 'stop' });
   else if (key === 'H') hud.toggleHelp();
   else if (key === 'Space') following = true;
-  else if (key === 'Escape') { place(null); selected = null; }
-  else if (site?.owner === ME && key === 'L') hud.switchLane(site);
+  else if (key === 'Escape') { place(null); endBox(); selected = null; crew.clear(); }
+  else if (site && key === 'L' && (site.owner === ME || (site.kind === 'mercs' && site.team === TEAM))) hud.switchLane(site);
+  else if (site?.team === TEAM && site.kind === 'mercs' && MERCS[TRAIN_KEYS.indexOf(key)]) send({ player: ME, type: 'hire', building: site.id, unit: MERCS[TRAIN_KEYS.indexOf(key)] });
+  else if (site?.team === TEAM && site.kind === 'raiders' && TRAIN_KEYS.includes(key)) {
+    const target = raidTargets(state, TEAM)[TRAIN_KEYS.indexOf(key)];
+    if (target) send({ player: ME, type: 'raid', building: site.id, target: target.id });
+  }
   else if (site?.owner === ME && TRAIN_KEYS.includes(key)) {
     const unit = (BUILDINGS[site.kind].trains as SoldierKind[])[TRAIN_KEYS.indexOf(key)];
     if (unit) send({ player: ME, type: 'train', building: site.id, unit });
@@ -253,7 +312,7 @@ addEventListener('keyup', (e) => {
   holdB = 0;
   send({ player: ME, type: 'trainWorker' });
 });
-addEventListener('blur', () => { held.clear(); clearTimeout(holdB); holdB = 0; });
+addEventListener('blur', () => { held.clear(); endBox(); clearTimeout(holdB); holdB = 0; });
 addEventListener('resize', () => view.resize());
 
 // ---------------------------------------------------------------- loop
@@ -277,21 +336,29 @@ function tick() {
 function afterStep() {
   view.sync(state);
   for (const e of state.events) {
+    if (e.type === 'gem' && e.team === TEAM) hud.float(`+${e.amount} gem${e.amount === 1 ? '' : 's'}`, 'gem', view.toScreen(e, 5));
     if (e.type === 'deliver' && e.team === TEAM && e.amount >= 1) hud.float(`+${Math.floor(e.amount)} ${e.res}`, e.res, view.toScreen(e, 3));
     if (e.type === 'refused' && e.player === ME) hud.note(e.reason);
     if (e.type === 'buff' && e.player === ME) hud.note(`${BUFFS[e.buff].name}: ${BUFFS[e.buff].about}`);
     if (e.type === 'level' && e.player === ME) hud.note(`Level ${e.level}. Choose a spell to raise`);
     if (e.type === 'recalled' && e.player === ME) following = true;
     if (e.type === 'built' && e.owner === ME) hud.note(`${BUILDINGS[e.kind].name} finished`);
+    if (e.type === 'claimed' && e.kind !== 'wizard') {
+      const what = e.kind === 'guardhouse' ? 'gold fort' : e.kind === 'supplies' ? `${CAMPS.find((c) => dist(c, e) < 1)!.holds} camp` : BUILDINGS[e.kind].name.toLowerCase();
+      hud.note(e.team === TEAM ? `Your team took a ${what}` : e.team !== 'neutral' ? `The enemy took a ${what}` : e.from === TEAM ? `Your ${what} was broken and is neutral again` : `An enemy ${what} is neutral again`);
+    } else if (e.type === 'claimed') hud.note(e.team === TEAM ? 'Your team claimed a halfway wizard tower' : e.team !== 'neutral' ? 'The enemy claimed a halfway wizard tower' : e.from === TEAM ? 'Your halfway wizard tower has fallen. It can be claimed again' : 'The enemy lost a halfway wizard tower. Go and claim it');
     if (e.type === 'death') {
-      if (e.kind === 'hero') hud.note(e.owner === ME ? 'Your hero has fallen' : e.team === TEAM ? 'Your teammate has fallen' : 'An enemy hero has fallen');
+      if (e.kind === 'hero') hud.note(e.owner === ME ? 'You have fallen' : e.team === TEAM ? 'Your teammate has fallen' : 'An enemy warden has fallen');
       else if (e.kind in BUILDINGS) hud.note(`${e.team === TEAM ? 'Your team lost a' : 'Enemy'} ${BUILDINGS[e.kind as BuildingKind].name.toLowerCase()}${e.team === TEAM ? '' : ' destroyed'}`);
     }
   }
   const chosen = selected === null ? undefined : buildingById(state, selected);
   if (!chosen || !sight.sees(chosen)) selected = null;
+  for (const id of crew) { const w = unitById(state, id); if (!w || !isAlive(w)) crew.delete(id); }
   if (state.winner && !finished) {
     finished = true;
+    crew.clear();
+    endBox();
     place(null);
     const html = hud.result(state);
     if (session?.kind === 'host') {
@@ -317,10 +384,11 @@ function draw(blend: number, dt: number) {
     const at = mouse.over ? view.groundAt(mouse.x, mouse.y) : null;
     view.showGhost(placing, at ?? undefined, !!at && !placementProblem(state, TEAM, placing, at));
   }
-  view.showSpots(state, placing === 'tower');
+  view.showSpots(state, placing);
   view.showHover(mouse.over && !placing ? view.pick(mouse.x, mouse.y) : null, state);
+  view.showCrew(crew);
   view.render(state, blend, dt, selected);
-  hud.update(state, view.focus, view.zoom, selected, placing);
+  hud.update(state, view.focus, view.zoom, selected, placing, crew);
 }
 
 view.sync(state);

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<title>TableTop Titans stress test</title>
+<style>
+  body { margin: 0; background: #1b1512; color: #f3e9dc; font: 16px/1.5 system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  #box { position: fixed; left: 20px; top: 20px; max-width: min(860px, calc(100vw - 84px)); max-height: calc(100vh - 80px); overflow: auto; padding: 18px 22px; border-radius: 10px; background: #1b1512ee; }
+  h1 { margin: 0 0 6px; font-size: 22px; }
+  p { margin: 6px 0; }
+  #live { font-size: 20px; font-variant-numeric: tabular-nums; }
+  table { margin: 10px 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4px 16px 4px 0; text-align: left; border-bottom: 1px solid #ffffff22; }
+  td:nth-child(n+2):nth-child(-n+4) { font-size: 18px; font-weight: 600; }
+  .bad { color: #ff9d86; }
+  button { margin: 8px 8px 0 0; padding: 8px 16px; border: 0; border-radius: 6px; background: #e0a84e; color: #1b1512; font: inherit; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="box"><h1>Stress test</h1><p>Loading the wardens...</p></div>
+<script type="module" src="./stress.ts"></script>
+</body>
+</html>

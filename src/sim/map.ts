@@ -2,57 +2,111 @@
 // The shape of the ground comes from layout.ts, which holds Good's half. Turning
 // that half around the centre makes Evil's, so both teams get exactly the same map.
 
-import { NODE, RICH_GOLD_AMOUNT, type BuffKind, type Resource } from './balance';
-import * as L from './layout';
+import { FOUNTAIN, LARGE_NODE, NODE, RESOURCES, type BuffKind, type Resource } from './balance';
+import * as layout from './layout';
 
 export type Team = 'good' | 'evil';
 export interface Point { x: number; z: number }
 export type Ground = 'high' | 'trail' | 'lane' | 'water' | 'grass' | 'base';
+
+type Spots = ReadonlyArray<readonly number[]>;
+/** layout.ts holds Good's half. A map whose halves differ lists the whole board instead, and may move Evil's own places. */
+export interface Layout {
+  GROUND: readonly string[];
+  BASE: readonly number[]; FOUNTAIN: readonly number[]; TOP_LANE: Spots;
+  EVIL_BASE?: readonly number[]; EVIL_FOUNTAIN?: readonly number[]; BOTTOM_LANE?: Spots; OGRES?: Spots;
+  TOWERS: Spots; GATES: Spots; PLOTS: Spots; WELLS: Spots; SMALL_CAMPS: Spots; LARGE_CAMPS: Spots; RICH_CAMPS: Spots;
+  MINES: Spots; BUSHES: Spots; TREES: Spots; LARGE_FOOD: Spots; LARGE_WOOD: Spots; LARGE_GOLD: Spots; RESOURCE_CAMPS: Spots;
+}
+const L: Layout = layout;
+const WHOLE = L.GROUND.length === L.GROUND[0].length;
 
 /** Board units per layout.ts unit. Raise it to make the whole battlefield bigger. */
 export const SCALE = 2;
 const SIZE = L.GROUND[0].length;
 export const HALF = (SIZE * SCALE) / 2;
 
-export interface NodeSpot extends Point { id: number; res: Resource; amount: number; radius: number; rich: boolean }
-export interface CampSpot extends Point { id: number; kind: 'goblin' | 'ogre'; size: number; buff: BuffKind | null }
+export interface NodeSpot extends Point { id: number; res: Resource; amount: number; radius: number; endless: boolean }
+/** What a team can capture at a camp: soldiers for hire, raids on enemy camps, a stream of gold, or a pile of one resource. */
+export type Outpost = 'mercs' | 'raiders' | 'guardhouse' | 'supplies';
+export interface CampSpot extends Point { id: number; kind: 'goblin' | 'raider' | 'brute' | 'boss'; size: number; buff: BuffKind | null; outpost: Outpost | null; holds: Resource | null }
 
 export const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 const turn = (p: Point): Point => ({ x: -p.x, z: -p.z });
 const pt = ([x, z]: readonly number[]): Point => ({ x: x * SCALE, z: z * SCALE });
 /** A list for Good's half, with Evil's copy of each entry after it. */
-const both = (list: ReadonlyArray<readonly number[]>) => list.map(pt).flatMap((p) => [p, turn(p)]);
+const both = (list: Spots) => (WHOLE ? list.map(pt) : list.map(pt).flatMap((p) => [p, turn(p)]));
 
-export const BASES: Record<Team, Point> = { good: pt(L.BASE), evil: turn(pt(L.BASE)) };
+export const BASES: Record<Team, Point> = { good: pt(L.BASE), evil: L.EVIL_BASE ? pt(L.EVIL_BASE) : turn(pt(L.BASE)) };
 
-export const FOUNTAINS: Record<Team, Point> = { good: pt(L.FOUNTAIN), evil: turn(pt(L.FOUNTAIN)) };
+/** The middle of each fountain, a circle FOUNTAIN.reach wide to every side. High ground runs around it, except towards the base. */
+export const FOUNTAINS: Record<Team, Point> = { good: pt(L.FOUNTAIN), evil: L.EVIL_FOUNTAIN ? pt(L.EVIL_FOUNTAIN) : turn(pt(L.FOUNTAIN)) };
 
 /** Lane centre lines, from Good's base to Evil's. */
 export const LANES: Record<'top' | 'bottom', Point[]> = {
   top: L.TOP_LANE.map(pt),
-  bottom: L.TOP_LANE.map(pt).map(turn).reverse(),
+  bottom: L.BOTTOM_LANE ? L.BOTTOM_LANE.map(pt) : L.TOP_LANE.map(pt).map(turn).reverse(),
 };
 
 /** The stone circles along the lanes and at the base gates. */
 export const TOWER_SITES = both(L.TOWERS);
-export const GATE_SITES = both(L.GATES);
-/** Smaller stone circles inside the bases. */
+const GATES = both(L.GATES);
+/** As near to one base as to the other, give or take. Nobody owns this ground. */
+export const isMiddle = (p: Point) => Math.abs(dist(p, BASES.good) - dist(p, BASES.evil)) < 20;
+/** Wizard towers that belong to a base, and those halfway that either team can claim. */
+export const GATE_SITES = GATES.filter((p) => !isMiddle(p));
+export const HALFWAY_SITES = GATES.filter(isMiddle);
+/** Small stone circles in the bases and the jungle. Every kind of building may stand here. */
 export const PLOTS = both(L.PLOTS);
-/** Every stone circle a tower may stand in. The large ones take nothing else. */
-export const TOWER_SPOTS = [
-  ...[...TOWER_SITES, ...GATE_SITES].map((p) => ({ ...p, radius: 12.5, large: true })),
+/** Every stone circle. The large ones only take towers. */
+export const CIRCLES = [
+  ...[...TOWER_SITES, ...GATES].map((p) => ({ ...p, radius: 12.5, large: true })),
   ...PLOTS.map((p) => ({ ...p, radius: 7.5, large: false })),
 ];
-export const towerSpot = (at: Point) => TOWER_SPOTS.find((p) => dist(p, at) < p.radius);
-/** The walled rings that hold a gold mine, two on each side. */
-export const WELLS = both(L.WELLS);
+export const circleAt = (at: Point) => CIRCLES.find((p) => dist(p, at) < p.radius);
+
+/** A six-sided palisade around a cave with gold, two on each side of the map. `facing` is the way its front gate looks: towards the middle of the map. */
+export interface Fort extends Point { facing: number; guardhouse: Point; walls: Array<[Point, Point]>; lookouts: Point[] }
+export const FORT = {
+  /** From the middle to each corner. */
+  radius: 21, gate: 9, cave: 5,
+  /** Ground cleared of high ground, so there is a way around the outside. */
+  clearing: 29,
+};
+export const FORTS: Fort[] = both(L.WELLS).map((p) => {
+  const facing = Math.abs(p.x) > Math.abs(p.z) ? (p.x > 0 ? Math.PI : 0) : p.z > 0 ? -Math.PI / 2 : Math.PI / 2;
+  const out = (a: number, r: number): Point => ({ x: p.x + Math.cos(facing + a) * r, z: p.z + Math.sin(facing + a) * r });
+  const corner = (k: number) => out(((k * 2 - 1) * Math.PI) / 6, FORT.radius);
+  const walls = Array.from({ length: 6 }, (_, k): Array<[Point, Point]> => {
+    const [a, b] = [corner(k), corner(k + 1)];
+    if (k % 3) return [[a, b]];
+    // The front and the back have a gate in the middle.
+    const at = (t: number) => ({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+    const half = FORT.gate / FORT.radius / 2;
+    return [[a, at(0.5 - half)], [at(0.5 + half), b]];
+  }).flat();
+  // One archer on each of the four closed walls, on a platform just behind the stakes.
+  const lookouts = [1, 2, 4, 5].map((k) => out((k * Math.PI) / 3, FORT.radius * Math.cos(Math.PI / 6) - 1.3));
+  return { ...p, facing, guardhouse: out(Math.PI / 2, 12), walls, lookouts };
+});
+/** How far a point is from the line between two others. */
+export function distToLine(p: Point, a: Point, b: Point): number {
+  const [dx, dz] = [b.x - a.x, b.z - a.z];
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / (dx * dx + dz * dz)));
+  return Math.hypot(p.x - a.x - dx * t, p.z - a.z - dz * t);
+}
 
 // ---------------------------------------------------------------- ground
 
 const KINDS: Record<string, Ground> = { '#': 'high', '.': 'trail', '=': 'lane', '~': 'water', '"': 'grass', o: 'base' };
 const cells: Ground[] = [];
-for (const row of [...L.GROUND].reverse()) for (const c of [...row].reverse()) cells.push(KINDS[c]);
+if (!WHOLE) for (const row of [...L.GROUND].reverse()) for (const c of [...row].reverse()) cells.push(KINDS[c]);
 for (const row of L.GROUND) for (const c of row) cells.push(KINDS[c]);
+// Palisades replaced rings of high ground, which maps drawn before that still have.
+cells.forEach((g, i) => {
+  const at = { x: ((i % SIZE) + 0.5) * SCALE - HALF, z: (Math.floor(i / SIZE) + 0.5) * SCALE - HALF };
+  if (g === 'high' && FORTS.some((f) => dist(f, at) < FORT.clearing)) cells[i] = 'trail';
+});
 
 /** What kind of ground is at a point. Off the board counts as high ground. */
 export function groundAt(x: number, z: number): Ground {
@@ -103,7 +157,20 @@ const depth = (() => {
     return (v * 4 + sides * 2 + corners) / 16;
   });
   // Keep thin walls standing, which softening alone would wear away.
-  return soften(soften(raw)).map((v, i) => (raw[i] < 0 ? Math.min(v, raw[i] * 0.8) : v));
+  const out = soften(soften(raw)).map((v, i) => (raw[i] < 0 ? Math.min(v, raw[i] * 0.8) : v));
+  // The high ground around a fountain follows its circle exactly, and not the squares of the grid.
+  const reach = FOUNTAIN.reach;
+  for (const f of Object.values(FOUNTAINS)) {
+    for (let i = 0; i < cells.length; i++) {
+      const p = { x: ((i % SIZE) + 0.5) * SCALE - HALF, z: (Math.floor(i / SIZE) + 0.5) * SCALE - HALF };
+      const r = dist(p, f);
+      if (r < 1 || r > reach + 3 * SCALE) continue;
+      const beyond = (reach + SCALE) / r;
+      if (groundAt(f.x + (p.x - f.x) * beyond, f.z + (p.z - f.z) * beyond) !== 'high') continue; // the way out
+      out[i] = r < reach + SCALE ? reach - r : Math.min(out[i], -SCALE);
+    }
+  }
+  return out;
 })();
 
 /** How far inside open ground a point is. Negative means it is inside the high ground. */
@@ -121,27 +188,31 @@ export function openness(p: Point): number {
 // ---------------------------------------------------------------- resources and camps
 
 export const NODES: NodeSpot[] = [];
-function addNodes(res: Resource, spots: Point[], rich = false) {
-  for (const p of spots) {
-    NODES.push({
-      ...p, id: NODES.length, res, rich,
-      amount: rich ? RICH_GOLD_AMOUNT : NODE[res].amount,
-      radius: NODE[res].radius * (rich ? 1.25 : 1),
-    });
-  }
+function addNodes(res: Resource, spots: Point[], endless = false) {
+  for (const p of spots) NODES.push({ ...p, id: NODES.length, res, amount: NODE[res].amount, radius: endless ? LARGE_NODE.radius[res] : NODE[res].radius, endless });
 }
 addNodes('food', both(L.BUSHES));
 addNodes('wood', both(L.TREES));
-addNodes('gold', WELLS);
 addNodes('gold', both(L.MINES));
-addNodes('gold', both(L.RICH_MINES), true);
+addNodes('food', both(L.LARGE_FOOD), true);
+addNodes('wood', both(L.LARGE_WOOD), true);
+addNodes('gold', both(L.LARGE_GOLD), true);
 
 export const CAMPS: CampSpot[] = [];
-function addCamps(kind: CampSpot['kind'], size: number, spots: Point[], buffs: BuffKind[] = []) {
-  // Spots come in pairs, one per side, and both of a pair give the same buff.
-  spots.forEach((p, i) => CAMPS.push({ ...p, id: CAMPS.length, kind, size, buff: buffs[i >> 1] ?? null }));
+function addCamps(kind: CampSpot['kind'], size: number, spots: Point[], buffs: Array<BuffKind | undefined> = [], outpost: Outpost | null = null) {
+  spots.forEach((p, i) => CAMPS.push({ ...p, id: CAMPS.length, kind, size, buff: buffs[i] ?? null, outpost, holds: null }));
 }
-addCamps('goblin', 2, both(L.SMALL_CAMPS));
-addCamps('goblin', 3, both(L.LARGE_CAMPS), ['armor', 'haste', 'power']);
-addCamps('goblin', 4, both(L.RICH_CAMPS));
-addCamps('ogre', 1, [{ x: 0, z: 0 }], ['ogre']);
+addCamps('goblin', 3, both(L.SMALL_CAMPS), [], 'mercs');
+/** Which buff a large camp gives is the third number in its entry. */
+const BUFF_LIST = ['armor', 'haste', 'power'] as const;
+addCamps('goblin', 3, both(L.LARGE_CAMPS), L.LARGE_CAMPS.flatMap((c) => Array(WHOLE ? 1 : 2).fill(BUFF_LIST[c[2]])));
+addCamps('raider', 4, both(L.RICH_CAMPS), [], 'raiders');
+/** `size` counts the brutes. The lookouts on the walls come on top. */
+addCamps('brute', 2, both(L.WELLS), [], 'guardhouse');
+/** Who waits here changes during the match, see BOSS_CAMP. */
+addCamps('boss', 1, (L.OGRES ?? [[0, 0]]).map(pt));
+both(L.RESOURCE_CAMPS).forEach((p, i) => CAMPS.push({
+  ...p, id: CAMPS.length, kind: 'goblin', size: 3, buff: null, outpost: 'supplies', holds: RESOURCES[L.RESOURCE_CAMPS[WHOLE ? i : i >> 1][2]],
+}));
+/** The fort a camp belongs to. */
+export const fortOf = (camp: number) => FORTS.find((f) => dist(f, CAMPS[camp]) < 1)!;

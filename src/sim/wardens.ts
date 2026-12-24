@@ -1,0 +1,473 @@
+// The twenty wardens: what each is made of and what their four abilities do.
+// Everything here is plain data. spells.ts turns it into rules, so a new warden needs no new code.
+// Lists hold one number per rank.
+
+export type Slot = 'q' | 'w' | 'e' | 'r';
+export const SLOTS: readonly Slot[] = ['q', 'w', 'e', 'r'];
+export const SPELL_RANKS = 4;
+/** Warden level needed for each rank of the ultimate. */
+export const ULTIMATE_LEVELS = [5, 8, 11, 14];
+
+/** Effects that last a while. They work on anyone, not only wardens. */
+export const FX = [
+  'stun', 'root', 'silence', 'slow', 'weak', 'burn', // harmful
+  'speed', 'rage', 'frenzy', 'tough', 'shield', 'regen', 'leech', 'hidden', 'immune', // helpful
+  'life', // summoned creatures: how long they stay
+] as const;
+export type FxKind = (typeof FX)[number];
+type Ranks = readonly [number, number, number, number];
+
+/** What happens to an enemy. */
+export interface Hit {
+  damage?: Ranks;
+  /** Share of the target's full health, on top. */
+  share?: number;
+  /** Share of the health the target is missing, on top. */
+  missing?: Ranks;
+  /** Kills outright below this share of health. */
+  below?: number;
+  stun?: Ranks;
+  root?: Ranks;
+  silence?: Ranks;
+  slow?: { by: number; seconds: number };
+  /** The target takes this share more damage. */
+  weak?: { by: number; seconds: number };
+  /** Damage each second. */
+  burn?: { each: Ranks; seconds: number };
+  /** Units of distance away from the caster, or towards them when negative. */
+  push?: number;
+  /** Share of the damage that heals the caster. */
+  drain?: number;
+}
+/** What happens to the caster or a friend. Everything but the heal lasts `seconds`. */
+export interface Boost {
+  seconds: number;
+  heal?: Ranks;
+  shield?: Ranks;
+  regen?: Ranks;
+  speed?: number;
+  rage?: number;
+  frenzy?: number;
+  tough?: number;
+  leech?: number;
+  hidden?: boolean;
+  /** Can't be stunned, held, slowed, silenced or moved. */
+  immune?: boolean;
+}
+export type Shape =
+  | { kind: 'arc'; range: number; arc: number }
+  | { kind: 'line'; range: number; width: number }
+  /** Flies until it meets someone, or through everyone with `pierce`. With `wardens` it passes over everyone else. It ends at the edge of the map.
+   * With `fan` it is several at once, spread over an angle, and each does the damage on its own. */
+  | { kind: 'shot'; range: number; width: number; speed: number; pierce?: boolean; wardens?: boolean; fan?: { count: number; arc: number } }
+  /** Lands on a chosen place after a moment. */
+  | { kind: 'area'; range: number; radius: number; delay: number }
+  /** Around the caster. With a dash or blink, where they come to rest, or where they left with `start`. */
+  | { kind: 'nova'; radius: number; start?: boolean }
+  /** One enemy under the pointer. `jumps` others nearby are struck too. */
+  | { kind: 'one'; range: number; jumps?: number }
+  /** Every enemy warden the team can see. */
+  | { kind: 'everywhere' };
+export type PetKind = 'wolf' | 'carnation' | 'sentry' | 'serpent';
+/**
+ * instant: strikes, throws, jumps or calls at once.
+ * channeled: goes on for as long as the caster keeps at it.
+ * buff: helps the caster or friends, and then lasts by itself while they do other things.
+ * debuff: mostly there for the harm that lasts, such as a stun, a slow or cursed ground.
+ */
+export type AbilityKind = 'instant' | 'channeled' | 'buff' | 'debuff';
+export interface Ability {
+  name: string;
+  kind: AbilityKind;
+  /** Seconds the caster is busy with it. Nothing cuts that short but death, and no other ability can start meanwhile. For a channeled one it is the whole duration. */
+  takes: number;
+  about: string;
+  color: number;
+  mana: number;
+  cooldown: Ranks;
+  /** Seconds the caster stands still before a `line` or `nova` strikes, a `shot` leaves or a dash that ends in a `nova` sets off. */
+  windup?: number;
+  /** Drawn in a way of its own, instead of the usual look of its shape. */
+  look?: 'breath' | 'sun' | 'blaze' | 'crescent' | 'quake' | 'void' | 'axe' | 'roots' | 'blossom' | 'meadow' | 'lance' | 'grace' | 'swoop' | 'pulse' | 'plague' | 'siphon' | 'grasp' | 'frost' | 'volley' | 'step' | 'comet' | 'dynamite' | 'turret' | 'gust' | 'slam' | 'smite' | 'purge' | 'crown' | 'sanctuary';
+  shape?: Shape;
+  hit?: Hit;
+  boost?: Boost;
+  /** Who gets the boost: the caster, one friend under the pointer, or every friend this close. */
+  gives?: 'self' | { friend: number } | { friends: number };
+  /** A place that keeps working. It stands where it was aimed, or moves with the caster when `range` is 0. */
+  zone?: { range: number; radius: number; seconds: number; every: number; hit?: Hit; boost?: Boost };
+  dash?: Ranks;
+  /** How fast the dash goes, if not as fast as the others. */
+  pace?: number;
+  /** Up into the air and over any wall, to come down in the middle of the area just as it strikes. Set for seconds on the ground before the jump. */
+  leap?: number;
+  /** The dash goes to the pointer while they keep facing the way they did. */
+  sidestep?: boolean;
+  blink?: Ranks;
+  /** With a `throw` they come down where it was aimed, after a delay, and otherwise appear at once beside the caster. */
+  summon?: { kind: PetKind; count: Ranks; seconds: number; throw?: { range: number; delay: number } };
+}
+export interface Warden {
+  name: string;
+  title: string;
+  role: 'Fighter' | 'Tank' | 'Assassin' | 'Marksman' | 'Mage' | 'Support' | 'Summoner';
+  about: string;
+  hp: number;
+  damage: number;
+  attackEvery: number;
+  range: number;
+  speed: number;
+  abilities: Record<Slot, Ability>;
+}
+
+const MELEE = 1.8;
+const basic: Ranks = [9, 8.5, 8, 7.5];
+const quick: Ranks = [7, 6.5, 6, 5.5];
+const slow: Ranks = [14, 13, 12, 11];
+const escape: Ranks = [16, 14, 12, 10];
+const ultimate: Ranks = [85, 75, 65, 55];
+
+export const WARDENS = {
+  brannoc: {
+    name: 'Brannoc', title: 'the Oathblade', role: 'Fighter', about: 'A steady knight who finishes what he starts',
+    hp: 600, damage: 45, attackEvery: 0.9, range: MELEE, speed: 12.5,
+    abilities: {
+      q: { name: 'Cleave', kind: 'instant', takes: 0.55, about: 'Slash everyone in an arc in front of you', color: 0xcfe6ff, mana: 25, cooldown: quick,
+        shape: { kind: 'arc', range: 6.5, arc: Math.PI * 0.8 }, hit: { damage: [50, 80, 110, 140] } },
+      w: { name: 'Thrust', kind: 'instant', takes: 0.7, about: 'Stab everyone in a long line', color: 0xcfe6ff, mana: 35, cooldown: basic,
+        shape: { kind: 'line', range: 15, width: 3 }, hit: { damage: [70, 110, 150, 190] } },
+      e: { name: 'Dash', kind: 'instant', takes: 0.4, about: 'Rush a short way in any direction', color: 0xcfe6ff, mana: 30, cooldown: [14, 12, 10, 8], dash: [10, 11, 12, 13] },
+      r: { name: 'Execute', kind: 'instant', takes: 0.8, about: 'Take a fifth of an enemy\'s full health, or end them outright when they are weak', color: 0xff3a3a, mana: 80, cooldown: [80, 65, 50, 35],
+        shape: { kind: 'one', range: 8 }, hit: { share: 0.2, below: 0.35 } },
+    },
+  },
+  hookmaw: {
+    name: 'Hookmaw', title: 'the Gravebutcher', role: 'Tank', about: 'Drags enemies out of safety and never lets go',
+    hp: 760, damage: 42, attackEvery: 1.05, range: MELEE, speed: 11.6,
+    abilities: {
+      q: { name: 'Meat Hook', kind: 'debuff', takes: 0.6, about: 'Throw a hook that drags back the first enemy it meets', color: 0xb8b0a0, mana: 45, cooldown: slow,
+        shape: { kind: 'shot', range: 26, width: 2.6, speed: 38 }, hit: { damage: [60, 100, 140, 180], push: -26, stun: [0.4, 0.5, 0.6, 0.7] } },
+      w: { name: 'Stench', kind: 'debuff', takes: 0.8, about: 'A foul cloud follows you, hurting and slowing', color: 0x8fae3a, mana: 40, cooldown: [13, 12, 11, 10],
+        zone: { range: 0, radius: 6.5, seconds: 5, every: 0.5, hit: { damage: [12, 18, 24, 30], slow: { by: 0.25, seconds: 0.7 } } } },
+      e: { name: 'Blubber', kind: 'buff', takes: 0.8, about: 'Shrug off blows and heal for a while', color: 0xd8a08a, mana: 30, cooldown: slow,
+        gives: 'self', boost: { seconds: 4, tough: 0.3, regen: [15, 22, 30, 38] } },
+      r: { name: 'Devour', kind: 'channeled', takes: 1.5, about: 'Hold one enemy still and eat them alive', color: 0xc03a3a, mana: 90, cooldown: ultimate,
+        shape: { kind: 'one', range: 6 }, hit: { damage: [120, 190, 260, 330], stun: [1.5, 1.75, 2, 2.25], drain: 0.7 } },
+    },
+  },
+  torrgar: {
+    name: 'Torrgar', title: 'the Quakehorn', role: 'Tank', about: 'A minotaur who makes the ground fight for him',
+    hp: 700, damage: 46, attackEvery: 1.1, range: MELEE, speed: 12,
+    abilities: {
+      q: { name: 'Rift', kind: 'debuff', takes: 0.95, about: 'Slam your hammer down and split the ground ahead, stunning everyone on it', color: 0xd8a050, mana: 50, cooldown: slow, windup: 0.4, look: 'quake',
+        shape: { kind: 'line', range: 18, width: 3.4 }, hit: { damage: [60, 95, 130, 165], stun: [0.8, 1, 1.2, 1.4] } },
+      w: { name: 'Granite Hide', kind: 'buff', takes: 0.8, about: 'Cover yourself in a shell of stone', color: 0xa89a88, mana: 35, cooldown: slow,
+        gives: 'self', boost: { seconds: 5, shield: [90, 140, 190, 240] } },
+      e: { name: 'Bull Rush', kind: 'instant', takes: 0.55, about: 'Charge horns first, and throw back whoever stands where you stop', color: 0xd8a050, mana: 40, cooldown: escape,
+        dash: [10, 11, 12, 13], shape: { kind: 'nova', radius: 5 }, hit: { damage: [40, 70, 100, 130], push: 5, slow: { by: 0.3, seconds: 1.5 } } },
+      r: { name: 'Worldbreaker', kind: 'debuff', takes: 1.15, about: 'Leap up and drive your hammer into the ground, hurting and stunning everyone around you', color: 0xff9a3a, mana: 100, cooldown: ultimate, windup: 0.6, look: 'quake',
+        shape: { kind: 'nova', radius: 10 }, hit: { damage: [130, 200, 270, 340], stun: [1, 1.2, 1.4, 1.6] } },
+    },
+  },
+  grusk: {
+    name: 'Grusk', title: 'the Unbroken', role: 'Fighter', about: 'An axe-spinning brawler who is worst when cornered',
+    hp: 640, damage: 47, attackEvery: 0.95, range: MELEE, speed: 12.5,
+    abilities: {
+      q: { name: 'Axe Toss', kind: 'instant', takes: 0.85, about: 'Hurl an axe through a line of enemies, slowing them', color: 0xe0c090, mana: 30, cooldown: basic, windup: 0.25, look: 'axe',
+        shape: { kind: 'shot', range: 19, width: 2.6, speed: 34, pierce: true }, hit: { damage: [55, 90, 125, 160], slow: { by: 0.35, seconds: 2 } } },
+      w: { name: 'Whirling Steel', kind: 'channeled', takes: 3, about: 'Spin with both axes out while you walk', color: 0xe0e0e8, mana: 45, cooldown: [12, 11, 10, 9], look: 'axe',
+        zone: { range: 0, radius: 6, seconds: 3, every: 0.5, hit: { damage: [18, 28, 38, 48] } } },
+      e: { name: 'Bloodlust', kind: 'buff', takes: 0.95, about: 'Strike faster and heal from your blows', color: 0xff4a3a, mana: 35, cooldown: slow,
+        gives: 'self', boost: { seconds: 5, frenzy: 0.4, leech: 0.2 } },
+      r: { name: 'Last Stand', kind: 'buff', takes: 1.45, about: 'Nothing holds you, and little hurts you', color: 0xff7a2a, mana: 80, cooldown: ultimate,
+        gives: 'self', boost: { seconds: 6, heal: [100, 160, 220, 280], tough: 0.4, rage: 0.3, speed: 0.2, immune: true } },
+    },
+  },
+  edric: {
+    name: 'Edric', title: 'Dawnwall', role: 'Support', about: 'A paladin who keeps his friends standing',
+    hp: 680, damage: 40, attackEvery: 1, range: MELEE, speed: 12,
+    abilities: {
+      q: { name: 'Hammer of Dawn', kind: 'debuff', takes: 0.8, windup: 0.4, look: 'smite', about: 'Your hammer throws a star of holy light that stuns the first enemy it meets', color: 0xffe28a, mana: 40, cooldown: slow,
+        shape: { kind: 'shot', range: 18, width: 2.4, speed: 36 }, hit: { damage: [60, 95, 130, 165], stun: [0.8, 1, 1.2, 1.4] } },
+      w: { name: 'Purging Light', kind: 'buff', takes: 0.8, look: 'purge', about: 'Heal a friend or yourself, and burn enemies around you', color: 0xfff0b0, mana: 45, cooldown: [12, 11, 10, 9],
+        gives: { friend: 18 }, boost: { seconds: 0, heal: [70, 110, 150, 190] }, shape: { kind: 'nova', radius: 6 }, hit: { damage: [40, 65, 90, 115] } },
+      e: { name: 'Aegis', kind: 'buff', takes: 1, look: 'crown', about: 'Read a blessing that crowns and shields a friend or yourself', color: 0xffe28a, mana: 35, cooldown: [13, 12, 11, 10],
+        gives: { friend: 18 }, boost: { seconds: 4, shield: [80, 125, 170, 215], speed: 0.15 } },
+      r: { name: 'Sanctuary', kind: 'buff', takes: 1, look: 'sanctuary', about: 'Hallow the ground, so friends on it grow wings, heal and hardly bleed', color: 0xffe28a, mana: 100, cooldown: ultimate,
+        zone: { range: 14, radius: 9, seconds: 6, every: 0.5, boost: { seconds: 0.7, tough: 0.35, regen: [25, 40, 55, 70] } } },
+    },
+  },
+  vesper: {
+    name: 'Vesper', title: 'Nightglass', role: 'Assassin', about: 'Unseen until the knife is already in',
+    hp: 520, damage: 50, attackEvery: 0.85, range: MELEE, speed: 13.4,
+    abilities: {
+      q: { name: 'Glass Knife', kind: 'instant', takes: 0.6, about: 'A thrown knife that slows and opens a wound', color: 0xc9a0ff, mana: 25, cooldown: quick,
+        shape: { kind: 'shot', range: 17, width: 2, speed: 46 }, hit: { damage: [45, 75, 105, 135], slow: { by: 0.35, seconds: 1.6 } } },
+      w: { name: 'Shadowstep', kind: 'instant', takes: 0.4, about: 'Vanish, and step out of the dark somewhere close', color: 0x7a5ad0, mana: 40, cooldown: escape,
+        blink: [11, 12, 13, 14], gives: 'self', boost: { seconds: 2.5, frenzy: 0.3 } },
+      e: { name: 'Fade', kind: 'buff', takes: 0.8, about: 'Turn invisible until you strike', color: 0x5a4a90, mana: 45, cooldown: [20, 18, 16, 14],
+        gives: 'self', boost: { seconds: 4, hidden: true, speed: 0.25 } },
+      r: { name: 'Deathmark', kind: 'instant', takes: 0.7, about: 'A blade that cuts deeper the more hurt they are', color: 0xe04a9a, mana: 80, cooldown: ultimate,
+        shape: { kind: 'one', range: 8 }, hit: { damage: [110, 170, 230, 290], missing: [0.2, 0.25, 0.3, 0.35], weak: { by: 0.15, seconds: 3 } } },
+    },
+  },
+  kiru: {
+    name: 'Kiru', title: 'the Gale', role: 'Assassin', about: 'A wandering blade who fights like the wind',
+    hp: 550, damage: 44, attackEvery: 0.75, range: MELEE, speed: 13,
+    abilities: {
+      q: { name: 'Windcut', kind: 'instant', takes: 0.6, about: 'A quick cut that reaches far ahead', color: 0xa8f0e0, mana: 20, cooldown: [5, 4.6, 4.2, 3.8],
+        shape: { kind: 'line', range: 11, width: 2.6 }, hit: { damage: [40, 65, 90, 115] } },
+      w: { name: 'Tailwind', kind: 'buff', takes: 0.8, about: 'Run faster behind a shield of moving air', color: 0xd0fff4, mana: 30, cooldown: slow,
+        gives: 'self', boost: { seconds: 3, speed: 0.3, shield: [50, 80, 110, 140] } },
+      e: { name: 'Passing Blade', kind: 'instant', takes: 0.6, about: 'Dash through enemies and cut them on the way', color: 0xa8f0e0, mana: 30, cooldown: [11, 10, 9, 8],
+        dash: [10, 10.5, 11, 11.5], shape: { kind: 'line', range: 12, width: 3.6 }, hit: { damage: [45, 75, 105, 135] } },
+      r: { name: 'Cyclone', kind: 'debuff', takes: 1.2, about: 'Lift everyone in a place off their feet', color: 0x7ae8d0, mana: 90, cooldown: ultimate,
+        shape: { kind: 'area', range: 14, radius: 6, delay: 0.45 }, hit: { damage: [130, 200, 270, 340], stun: [1, 1.2, 1.4, 1.6] } },
+    },
+  },
+  fenra: {
+    name: 'Fenra', title: 'Moonfang', role: 'Fighter', about: 'Hunts with her pack and runs down the wounded',
+    hp: 600, damage: 46, attackEvery: 0.85, range: MELEE, speed: 13,
+    abilities: {
+      q: { name: 'Rend', kind: 'debuff', takes: 0.7, about: 'Claw everyone in front of you and leave them bleeding', color: 0xff6a5a, mana: 30, cooldown: basic,
+        shape: { kind: 'arc', range: 6.5, arc: Math.PI * 0.7 }, hit: { damage: [30, 50, 70, 90], burn: { each: [12, 18, 24, 30], seconds: 3 } } },
+      w: { name: 'Call the Pack', kind: 'instant', takes: 0.8, about: 'Two wolves fight beside you', color: 0xb8c4d8, mana: 55, cooldown: [24, 22, 20, 18],
+        summon: { kind: 'wolf', count: [2, 2, 2, 2], seconds: 16 } },
+      e: { name: 'Pounce', kind: 'instant', takes: 0.6, about: 'Leap, and pin down whoever you land on', color: 0xd8dce8, mana: 40, cooldown: escape,
+        dash: [11, 12, 13, 14], shape: { kind: 'nova', radius: 4.5 }, hit: { damage: [35, 60, 85, 110], root: [0.7, 0.85, 1, 1.15] } },
+      r: { name: 'Blood Moon', kind: 'buff', takes: 0.8, about: 'Give in to the beast: faster, wilder and hungry', color: 0xff2a4a, mana: 80, cooldown: ultimate,
+        gives: 'self', boost: { seconds: 8, heal: [60, 100, 140, 180], frenzy: 0.6, speed: 0.25, leech: 0.25 } },
+    },
+  },
+  lyris: {
+    name: 'Lyris', title: 'Farsight', role: 'Marksman', about: 'An elven archer who keeps enemies cold and distant',
+    hp: 490, damage: 38, attackEvery: 0.9, range: 12.5, speed: 12.4,
+    abilities: {
+      q: { name: 'Frost Arrow', kind: 'debuff', takes: 0.75, about: 'Fill your bow with cold and loose an arrow that chills whoever it strikes', color: 0x9ae0ff, mana: 25, cooldown: quick, windup: 0.4, look: 'frost',
+        shape: { kind: 'shot', range: 22, width: 2, speed: 48 }, hit: { damage: [45, 75, 105, 135], slow: { by: 0.4, seconds: 2 } } },
+      w: { name: 'Volley', kind: 'instant', takes: 0.75, about: 'Turn your bow flat and loose seven arrows in a fan. Each one hurts whoever it strikes', color: 0xe8f4ff, mana: 40, cooldown: [11, 10, 9, 8], windup: 0.34, look: 'volley',
+        shape: { kind: 'shot', range: 14, width: 1, speed: 48, fan: { count: 7, arc: Math.PI * 0.35 } }, hit: { damage: [15, 24, 33, 42] } },
+      e: { name: 'Sidestep', kind: 'instant', takes: 0.4, about: 'Step swiftly to any side without turning, and shoot faster', color: 0xb8f0c0, mana: 35, cooldown: escape, look: 'step',
+        dash: [8, 9, 10, 11], sidestep: true, gives: 'self', boost: { seconds: 3, frenzy: 0.35 } },
+      r: { name: 'Comet Arrow', kind: 'debuff', takes: 1.2, about: 'Plant your bow and loose an arrow of ice that crosses the battlefield and stuns the first enemy it meets', color: 0xbfe8ff, mana: 90, cooldown: ultimate, windup: 0.7, look: 'comet',
+        shape: { kind: 'shot', range: 90, width: 3.2, speed: 60 }, hit: { damage: [140, 210, 280, 350], stun: [1, 1.3, 1.6, 1.9] } },
+    },
+  },
+  bram: {
+    name: 'Bram', title: 'Cinderlock', role: 'Marksman', about: 'A dwarf with a very long gun and very little patience',
+    hp: 500, damage: 44, attackEvery: 1.1, range: 13.5, speed: 11.8,
+    abilities: {
+      q: { name: 'Buckshot', kind: 'instant', takes: 0.6, about: 'A blast at close range that knocks enemies back', color: 0xffb05a, mana: 35, cooldown: [11, 10, 9, 8],
+        shape: { kind: 'arc', range: 9, arc: Math.PI * 0.45 }, hit: { damage: [55, 90, 125, 160], push: 6 } },
+      w: { name: 'Powder Keg', kind: 'instant', takes: 0.6, about: 'Lob a keg that goes off after a moment', color: 0xff8a3a, mana: 40, cooldown: basic,
+        shape: { kind: 'area', range: 17, radius: 5, delay: 0.7 }, hit: { damage: [65, 105, 145, 185], slow: { by: 0.25, seconds: 1.5 } } },
+      e: { name: 'Steady Aim', kind: 'buff', takes: 0.8, about: 'Every shot hits harder for a while', color: 0xffe08a, mana: 35, cooldown: slow,
+        gives: 'self', boost: { seconds: 5, rage: 0.35, frenzy: 0.15 } },
+      r: { name: 'Long Shot', kind: 'instant', takes: 0.9, about: 'One bullet, one target, from very far away', color: 0xff5a2a, mana: 90, cooldown: ultimate,
+        shape: { kind: 'one', range: 34 }, hit: { damage: [170, 250, 330, 410], missing: [0.1, 0.12, 0.14, 0.16] } },
+    },
+  },
+  pim: {
+    name: 'Pim', title: 'Boomspark', role: 'Marksman', about: 'A tinker whose inventions mostly explode',
+    hp: 480, damage: 36, attackEvery: 1, range: 11.5, speed: 12.2,
+    abilities: {
+      q: { name: 'Dynamite', kind: 'instant', takes: 0.7, about: 'Pull a stick of dynamite out of the bag and toss it at a place', color: 0xffb03a, mana: 25, cooldown: [6, 5.5, 5, 4.5], look: 'dynamite',
+        shape: { kind: 'area', range: 17, radius: 4, delay: 0.75 }, hit: { damage: [50, 80, 110, 140] } },
+      w: { name: 'Pop-Up Turret', kind: 'instant', takes: 0.8, about: 'Lob a ball from the slingshot. It pops open in the air and drops a little turret that shoots a laser on its own', color: 0x7ac8ff, mana: 50, cooldown: [22, 20, 18, 16], look: 'turret',
+        summon: { kind: 'sentry', count: [1, 1, 1, 1], seconds: 20, throw: { range: 14, delay: 1.2 } } },
+      e: { name: 'Paper Wings', kind: 'instant', takes: 0.6, about: 'Beat the paper wings and shoot forward. The gust batters and slows whoever was close', color: 0xe8dfc8, mana: 40, cooldown: escape, look: 'gust',
+        dash: [11, 12, 13, 14], pace: 28, shape: { kind: 'nova', radius: 5.5, start: true }, hit: { damage: [40, 65, 90, 115], slow: { by: 0.4, seconds: 1.5 } } },
+      r: { name: 'The Big One', kind: 'instant', takes: 1.5, about: 'Press the red button, leap high into the air, over any wall, and ram the whole bag of bombs into the ground', color: 0xff4a1a, mana: 100, cooldown: ultimate, look: 'slam', leap: 0.42,
+        shape: { kind: 'area', range: 18, radius: 9, delay: 1.35 }, hit: { damage: [190, 280, 370, 460], push: 4 } },
+    },
+  },
+  ignara: {
+    name: 'Ignara', title: 'the Ashen Queen', role: 'Mage', about: 'Burns quickly, and burns everything',
+    hp: 480, damage: 34, attackEvery: 1.05, range: 11.5, speed: 12.2,
+    abilities: {
+      q: { name: 'Wyrmfire', kind: 'instant', takes: 1.2, about: 'Gather flames in your hands and blow them over everyone ahead', color: 0xff6a1a, mana: 35, cooldown: basic, windup: 0.45, look: 'breath',
+        shape: { kind: 'line', range: 16, width: 5 }, hit: { damage: [55, 90, 125, 160], burn: { each: [8, 13, 18, 23], seconds: 3 } } },
+      w: { name: 'Sunspot', kind: 'debuff', takes: 1, about: 'A swirl of sunlight on the ground that flares up and stuns', color: 0xffb03a, mana: 45, cooldown: [12, 11.5, 11, 10.5], look: 'sun',
+        shape: { kind: 'area', range: 17, radius: 4.5, delay: 0.6 }, hit: { damage: [60, 95, 130, 165], stun: [0.9, 1.1, 1.3, 1.5] } },
+      e: { name: 'Kindle', kind: 'buff', takes: 1.05, about: 'Set yourself ablaze: move and throw fireballs faster', color: 0xffd05a, mana: 30, cooldown: slow, look: 'blaze',
+        gives: 'self', boost: { seconds: 5, speed: 0.2, frenzy: 0.4 } },
+      r: { name: 'Cinder Crescent', kind: 'instant', takes: 1.15, about: 'Sweep out a crescent of fire that crosses the whole map until it meets an enemy warden. Nothing else stops it', color: 0xff5a1a, mana: 100, cooldown: ultimate, windup: 0.6, look: 'crescent',
+        shape: { kind: 'shot', range: 400, width: 7, speed: 36, wardens: true }, hit: { damage: [240, 340, 440, 540] } },
+    },
+  },
+  isolde: {
+    name: 'Isolde', title: 'Winterveil', role: 'Mage', about: 'Nobody hurries near her',
+    hp: 490, damage: 32, attackEvery: 1.1, range: 11.5, speed: 11.8,
+    abilities: {
+      q: { name: 'Shatter', kind: 'debuff', takes: 0.8, about: 'Burst ice over a place, hurting and slowing', color: 0xa0e4ff, mana: 35, cooldown: basic,
+        shape: { kind: 'area', range: 16, radius: 5.5, delay: 0.25 }, hit: { damage: [50, 85, 120, 155], slow: { by: 0.4, seconds: 2.5 } } },
+      w: { name: 'Icebound', kind: 'debuff', takes: 0.55, about: 'Freeze one enemy\'s feet to the ground', color: 0x6ac8ff, mana: 40, cooldown: [13, 12, 11, 10],
+        shape: { kind: 'one', range: 14 }, hit: { damage: [45, 70, 95, 120], root: [1.2, 1.5, 1.8, 2.1] } },
+      e: { name: 'Frost Mantle', kind: 'buff', takes: 0.8, about: 'Wrap a friend or yourself in ice', color: 0xd0f4ff, mana: 35, cooldown: slow,
+        gives: { friend: 18 }, boost: { seconds: 5, shield: [80, 120, 160, 200], tough: 0.1 } },
+      r: { name: 'Whiteout', kind: 'debuff', takes: 1.2, about: 'A snowstorm that freezes a whole field', color: 0xe8fbff, mana: 110, cooldown: ultimate,
+        zone: { range: 16, radius: 9, seconds: 5, every: 0.5, hit: { damage: [28, 42, 56, 70], slow: { by: 0.45, seconds: 0.8 } } } },
+    },
+  },
+  zephon: {
+    name: 'Zephon', title: 'Stormcrown', role: 'Mage', about: 'Lightning finds you wherever you stand',
+    hp: 480, damage: 35, attackEvery: 1, range: 11.5, speed: 12.4,
+    abilities: {
+      q: { name: 'Forked Bolt', kind: 'instant', takes: 0.55, about: 'Lightning that leaps to others nearby', color: 0x8ac0ff, mana: 30, cooldown: quick,
+        shape: { kind: 'one', range: 14, jumps: 3 }, hit: { damage: [50, 80, 110, 140] } },
+      w: { name: 'Thunderclap', kind: 'debuff', takes: 0.8, about: 'Call down a bolt that stuns one enemy for an instant', color: 0xfff08a, mana: 45, cooldown: [12, 11, 10, 9],
+        shape: { kind: 'one', range: 16 }, hit: { damage: [75, 115, 155, 195], stun: [0.4, 0.5, 0.6, 0.7] } },
+      e: { name: 'Arc Flash', kind: 'instant', takes: 0.8, about: 'Turn to lightning and appear a little way off', color: 0xbfe0ff, mana: 45, cooldown: escape,
+        blink: [10, 11, 12, 13], shape: { kind: 'nova', radius: 4.5 }, hit: { damage: [35, 55, 75, 95], slow: { by: 0.3, seconds: 1 } } },
+      r: { name: 'Wrath of the Sky', kind: 'instant', takes: 1.2, about: 'Strike every enemy warden your team can see, wherever they are', color: 0xfff6b0, mana: 110, cooldown: ultimate,
+        shape: { kind: 'everywhere' }, hit: { damage: [160, 240, 320, 400] } },
+    },
+  },
+  morwen: {
+    name: 'Morwen', title: 'the Hollow', role: 'Mage', about: 'What she binds stays bound',
+    hp: 500, damage: 33, attackEvery: 1.05, range: 11.5, speed: 12,
+    abilities: {
+      q: { name: 'Black Chain', kind: 'debuff', takes: 0.95, about: 'A bolt that roots the first enemy it meets', color: 0xa05ad0, mana: 45, cooldown: slow, windup: 0.3, look: 'void',
+        shape: { kind: 'shot', range: 21, width: 2.4, speed: 32 }, hit: { damage: [60, 95, 130, 165], root: [1.4, 1.7, 2, 2.3] } },
+      w: { name: 'Blighted Ground', kind: 'debuff', takes: 0.9, about: 'Curse the earth, which wears down anyone on it', color: 0x6a2a8a, mana: 45, cooldown: [11, 10, 9, 8], look: 'void',
+        zone: { range: 15, radius: 6, seconds: 5, every: 0.5, hit: { damage: [12, 19, 26, 33], weak: { by: 0.12, seconds: 0.7 } } } },
+      e: { name: 'Veil of Night', kind: 'buff', takes: 1.35, about: 'Shield a friend or yourself so that nothing can hold them', color: 0x5a4a8a, mana: 40, cooldown: slow, look: 'void',
+        gives: { friend: 18 }, boost: { seconds: 4, shield: [70, 110, 150, 190], immune: true } },
+      r: { name: 'The Maw', kind: 'channeled', takes: 2.5, about: 'Open a hole in the world that pulls everyone in', color: 0x3a1a5a, mana: 110, cooldown: ultimate, look: 'void',
+        zone: { range: 14, radius: 8, seconds: 2.5, every: 0.5, hit: { damage: [34, 50, 66, 82], push: -4, stun: [0.3, 0.35, 0.4, 0.45] } } },
+    },
+  },
+  sythar: {
+    name: 'Sythar', title: 'the Pale Priest', role: 'Mage', about: 'Takes life from one side and hands it to the other',
+    hp: 540, damage: 34, attackEvery: 1.05, range: 10.5, speed: 12,
+    abilities: {
+      q: { name: 'Death Pulse', kind: 'instant', takes: 0.8, about: 'Hurt enemies around you and heal friends', color: 0x8affa0, mana: 40, cooldown: [9, 8.5, 8, 7.5], look: 'pulse',
+        shape: { kind: 'nova', radius: 9 }, hit: { damage: [50, 80, 110, 140] }, gives: { friends: 9 }, boost: { seconds: 0, heal: [35, 55, 75, 95] } },
+      w: { name: 'Pestilence', kind: 'debuff', takes: 0.8, about: 'A sickly cloud that slows and rots', color: 0x7a9a3a, mana: 40, cooldown: [12, 11, 10, 9], look: 'plague',
+        zone: { range: 14, radius: 5.5, seconds: 4, every: 0.5, hit: { damage: [10, 16, 22, 28], slow: { by: 0.25, seconds: 0.7 } } } },
+      e: { name: 'Soul Siphon', kind: 'instant', takes: 0.55, about: 'Draw the life out of one enemy', color: 0x4ae0a0, mana: 40, cooldown: [12, 11, 10, 9], look: 'siphon',
+        shape: { kind: 'one', range: 11 }, hit: { damage: [55, 85, 115, 145], drain: 0.8, slow: { by: 0.2, seconds: 1.5 } } },
+      r: { name: 'Final Toll', kind: 'instant', takes: 1.2, about: 'The bell rings louder for those who are nearly gone', color: 0xd0ffd8, mana: 100, cooldown: ultimate, look: 'grasp',
+        shape: { kind: 'one', range: 12 }, hit: { damage: [80, 120, 160, 200], missing: [0.4, 0.5, 0.6, 0.7], stun: [0.8, 1, 1.2, 1.4] } },
+    },
+  },
+  ellewyn: {
+    name: 'Ellewyn', title: 'the Grovekeeper', role: 'Summoner', about: 'A dryad who sows trouble wherever she steps',
+    hp: 510, damage: 34, attackEvery: 1.05, range: 11.5, speed: 12.2,
+    abilities: {
+      q: { name: 'Grasping Roots', kind: 'debuff', takes: 0.8, about: 'Roots burst from the ground and hold everyone there', color: 0x6ad05a, mana: 45, cooldown: slow, look: 'roots',
+        shape: { kind: 'area', range: 16, radius: 4.5, delay: 0.55 }, hit: { damage: [50, 80, 110, 140], root: [1, 1.25, 1.5, 1.75] } },
+      w: { name: 'Wake the Carnations', kind: 'instant', takes: 1.2, about: 'Wobbly little flower people sprout and fight for you', color: 0xff8cc4, mana: 60, cooldown: [26, 24, 22, 20],
+        summon: { kind: 'carnation', count: [2, 2, 3, 3], seconds: 18 } },
+      e: { name: 'Blossom', kind: 'buff', takes: 0.8, about: 'Heal a friend or yourself, a lot now and more over time', color: 0xffa8d0, mana: 45, cooldown: slow, look: 'blossom',
+        gives: { friend: 18 }, boost: { seconds: 4, heal: [50, 75, 100, 125], regen: [10, 15, 20, 25] } },
+      r: { name: 'Heart of the Wild', kind: 'debuff', takes: 1.4, about: 'A ring of dandelions grows that tears at enemies and mends friends', color: 0xff7abf, mana: 110, cooldown: ultimate, look: 'meadow',
+        zone: { range: 15, radius: 9, seconds: 6, every: 0.5, hit: { damage: [20, 30, 40, 50], slow: { by: 0.35, seconds: 0.7 } }, boost: { seconds: 0.7, regen: [20, 30, 40, 50] } } },
+    },
+  },
+  marrow: {
+    name: 'Old Marrow', title: 'the Bogseer', role: 'Summoner', about: 'Hexes, totems and patience',
+    hp: 520, damage: 33, attackEvery: 1.05, range: 11, speed: 12,
+    abilities: {
+      q: { name: 'Hex', kind: 'debuff', takes: 0.55, about: 'One enemy forgets how to cast, and how to run', color: 0xd08aff, mana: 45, cooldown: slow,
+        shape: { kind: 'one', range: 13 }, hit: { damage: [40, 65, 90, 115], silence: [1.4, 1.7, 2, 2.3], slow: { by: 0.5, seconds: 2 } } },
+      w: { name: 'Mending Totem', kind: 'buff', takes: 0.8, about: 'Friends near the totem heal', color: 0x7affc0, mana: 45, cooldown: [18, 17, 16, 15],
+        zone: { range: 10, radius: 8, seconds: 7, every: 0.5, boost: { seconds: 0.7, regen: [16, 24, 32, 40] } } },
+      e: { name: 'Spirit Lash', kind: 'instant', takes: 0.8, about: 'Ghosts leap from one enemy to the next', color: 0xa0b0ff, mana: 35, cooldown: basic,
+        shape: { kind: 'one', range: 13, jumps: 2 }, hit: { damage: [55, 85, 115, 145], weak: { by: 0.1, seconds: 2.5 } } },
+      r: { name: 'Serpent Ring', kind: 'instant', takes: 1.2, about: 'Raise a ring of spitting serpents', color: 0x9ae04a, mana: 110, cooldown: ultimate,
+        summon: { kind: 'serpent', count: [3, 4, 5, 6], seconds: 14 } },
+    },
+  },
+  caelia: {
+    name: 'Caelia', title: 'the Lightbearer', role: 'Support', about: 'An angel who arrives exactly in time',
+    hp: 520, damage: 35, attackEvery: 1, range: 4.8, speed: 12.6,
+    abilities: {
+      q: { name: 'Sunlance', kind: 'instant', takes: 1.2, about: 'Hurl your burning lance through everyone in its way, and draw a new one from the heavens', color: 0xff9a2a, mana: 30, cooldown: quick, windup: 0.45, look: 'lance',
+        shape: { kind: 'shot', range: 20, width: 2.2, speed: 44, pierce: true }, hit: { damage: [45, 75, 105, 135] } },
+      w: { name: 'Grace', kind: 'buff', takes: 1, about: 'Heal a friend or yourself and quicken their step', color: 0xfff4c8, mana: 45, cooldown: [13, 12, 11, 10], look: 'grace',
+        gives: { friend: 20 }, boost: { seconds: 2.5, heal: [70, 105, 140, 175], speed: 0.2 } },
+      e: { name: 'Glide', kind: 'instant', takes: 1.05, about: 'Rise into the air and swoop down lance first, dazzling those you land beside', color: 0xffffff, mana: 40, cooldown: escape, windup: 0.5, look: 'swoop',
+        dash: [11, 12, 13, 14], shape: { kind: 'nova', radius: 5 }, hit: { damage: [30, 50, 70, 90], weak: { by: 0.12, seconds: 2.5 }, slow: { by: 0.25, seconds: 1.5 } } },
+      r: { name: 'Intervention', kind: 'buff', takes: 1.45, about: 'For a moment almost nothing can harm a friend or you, and nothing can hold them', color: 0xffd86a, mana: 100, cooldown: ultimate,
+        gives: { friend: 24 }, boost: { seconds: 3, heal: [120, 180, 240, 300], tough: 0.8, immune: true } },
+    },
+  },
+  vorgath: {
+    name: 'Vorgath', title: 'the Crimson Count', role: 'Fighter', about: 'Every wound he gives closes one of his own',
+    hp: 580, damage: 38, attackEvery: 0.95, range: 7, speed: 12.4,
+    abilities: {
+      q: { name: 'Sanguine Kiss', kind: 'instant', takes: 0.7, about: 'Drain blood from one enemy', color: 0xff3a5a, mana: 25, cooldown: [7, 6.5, 6, 5.5],
+        shape: { kind: 'one', range: 9.5 }, hit: { damage: [45, 72, 99, 126], drain: 0.5 } },
+      w: { name: 'Blood Pool', kind: 'channeled', takes: 2, about: 'Melt into a pool that slides away and is hard to hurt', color: 0xa01a2a, mana: 45, cooldown: [20, 18, 16, 14],
+        gives: 'self', boost: { seconds: 2, tough: 0.7, speed: 0.3, immune: true }, zone: { range: 0, radius: 4.5, seconds: 2, every: 0.5, hit: { damage: [14, 22, 30, 38], slow: { by: 0.3, seconds: 0.7 } } } },
+      e: { name: 'Bat Swarm', kind: 'instant', takes: 0.4, about: 'Bats tear through a line of enemies', color: 0x8a3a5a, mana: 35, cooldown: basic,
+        shape: { kind: 'shot', range: 18, width: 3.6, speed: 30, pierce: true }, hit: { damage: [50, 82, 114, 146] } },
+      r: { name: 'Crimson Feast', kind: 'instant', takes: 0.9, about: 'Drink from everyone around you at once', color: 0xe00a2a, mana: 100, cooldown: ultimate,
+        shape: { kind: 'nova', radius: 9 }, hit: { damage: [120, 180, 240, 300], drain: 0.5, weak: { by: 0.12, seconds: 3 } } },
+    },
+  },
+} satisfies Record<string, Warden>;
+export type WardenId = keyof typeof WARDENS;
+export const WARDEN_IDS = Object.keys(WARDENS) as WardenId[];
+/** A warden for everyone: what they chose, and for the rest a random one that nobody has. */
+export function draft(chosen: ReadonlyArray<WardenId | null>, random = Math.random): WardenId[] {
+  const free = WARDEN_IDS.filter((id) => !chosen.includes(id));
+  return chosen.map((id) => id ?? free.splice(Math.floor(random() * free.length), 1)[0]);
+}
+export const wardenOf = (id: WardenId): Warden => WARDENS[id];
+
+/** Summoned creatures. Each rank after the first adds a third to their health and damage. */
+export const PETS = {
+  wolf: { hp: 170, damage: 15, attackEvery: 0.9, range: 1.4, speed: 14, radius: 0.8, aggro: 14, bounty: 5 },
+  carnation: { hp: 190, damage: 12, attackEvery: 1.2, range: 1.4, speed: 9, radius: 0.9, aggro: 13, bounty: 5 },
+  sentry: { hp: 200, damage: 17, attackEvery: 0.8, range: 13, speed: 0, radius: 1, aggro: 13, bounty: 8 },
+  serpent: { hp: 110, damage: 14, attackEvery: 1.1, range: 12, speed: 0, radius: 0.7, aggro: 12, bounty: 5 },
+} satisfies Record<PetKind, object>;
+export const PET_GROWTH = 1 / 3;
+
+const list = (v: readonly number[], unit = '') => (new Set(v).size === 1 ? `${v[0]}${unit}` : `${v.join(' / ')}${unit}`);
+const percent = (v: number) => `${Math.round(v * 100)}%`;
+const hitText = (h: Hit, every?: number): string[] => {
+  const out: string[] = [];
+  if (h.damage) out.push(`Damage ${list(h.damage)}${every ? ` every ${every} s` : ''}`);
+  if (h.share) out.push(`${percent(h.share)} of their full health`);
+  if (h.missing) out.push(`plus ${list(h.missing.map((m) => Math.round(m * 100)), '%')} of the health they are missing`);
+  if (h.below) out.push(`kills below ${percent(h.below)} health`);
+  if (h.burn) out.push(`${list(h.burn.each)} more each second for ${h.burn.seconds} s`);
+  if (h.stun) out.push(`stuns ${list(h.stun, ' s')}`);
+  if (h.root) out.push(`roots ${list(h.root, ' s')}`);
+  if (h.silence) out.push(`silences ${list(h.silence, ' s')}`);
+  if (h.slow) out.push(`slows by ${percent(h.slow.by)}`);
+  if (h.weak) out.push(`they take ${percent(h.weak.by)} more damage`);
+  if (h.push) out.push(h.push > 0 ? 'knocks back' : 'pulls in');
+  if (h.drain) out.push(`heals you for ${percent(h.drain)} of it`);
+  return out;
+};
+const boostText = (b: Boost): string[] => {
+  const out: string[] = [];
+  if (b.heal) out.push(`Heals ${list(b.heal)}`);
+  if (b.shield) out.push(`shield of ${list(b.shield)}`);
+  if (b.regen) out.push(`heals ${list(b.regen)} each second`);
+  if (b.tough) out.push(`${percent(b.tough)} less damage taken`);
+  if (b.speed) out.push(`${percent(b.speed)} faster walking`);
+  if (b.rage) out.push(`${percent(b.rage)} harder attacks`);
+  if (b.frenzy) out.push(`${percent(b.frenzy)} faster attacks`);
+  if (b.leech) out.push(`attacks heal you for ${percent(b.leech)}`);
+  if (b.immune) out.push('can\'t be stunned, held or slowed');
+  if (b.seconds > 1) out.push(`for ${b.seconds} s`);
+  return out;
+};
+/** The numbers behind an ability, in words. */
+export function abilityFacts(a: Ability): string {
+  const facts = [
+    ...(a.shape?.kind === 'shot' && a.shape.fan ? [`${a.shape.fan.count} arrows`] : []),
+    ...(a.hit ? hitText(a.hit) : []), ...(a.zone?.hit ? hitText(a.zone.hit, a.zone.every) : []), ...(a.boost ? boostText(a.boost) : []),
+    ...(a.zone?.boost ? boostText(a.zone.boost) : []), ...(a.zone ? [`lasts ${a.zone.seconds} s`] : []),
+    ...(a.dash ?? a.blink ? [`distance ${list((a.dash ?? a.blink)!)}`] : []),
+    ...(a.summon ? [`${list(a.summon.count)} for ${a.summon.seconds} s, stronger with each rank`] : []),
+  ].join(', ');
+  const kind = `${a.kind[0].toUpperCase()}${a.kind.slice(1)}${a.kind === 'channeled' ? `, ${a.takes} s` : ''}`;
+  return `${kind}. ${facts[0].toUpperCase()}${facts.slice(1)}. ${a.mana} mana, ${list(a.cooldown, ' s')} wait`;
+}
+

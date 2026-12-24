@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { SIGHT } from '../src/sim/balance';
+import { FOUNTAIN, SIGHT } from '../src/sim/balance';
 import { createGame, heroOf, step, type GameState } from '../src/sim/game';
-import { HALF, LANES, SCALE, dist, groundAt, type Point } from '../src/sim/map';
+import { FOUNTAINS, HALF, LANES, SCALE, dist, groundAt, openness, type Point } from '../src/sim/map';
 import { findPath, isBlocked } from '../src/sim/nav';
-import { SIGHT_SIZE, canSee, grassAt, isHidden, lookAround } from '../src/sim/sight';
+import { SIGHT_SIZE, canSee, grassAt, isHidden, lookAround, seesPoint } from '../src/sim/sight';
 
 const squares = Array.from({ length: SIGHT_SIZE ** 2 }, (_, i) => ({ x: ((i % SIGHT_SIZE) + 0.5) * SCALE - HALF, z: (Math.floor(i / SIGHT_SIZE) + 0.5) * SCALE - HALF }));
 
@@ -78,8 +78,8 @@ describe('tall grass', () => {
   it('gives a hero away when they strike, and hides them again after', () => {
     const s = duel(ambush.grass, ambush.out);
     const me = heroOf(s, 0);
-    s.players[0].spells.cleave = 1;
-    step(s, [{ player: 0, type: 'cast', spell: 'cleave', ...ambush.out }]);
+    s.players[0].spells.q = 1;
+    step(s, [{ player: 0, type: 'cast', spell: 'q', ...ambush.out }]);
     expect(canSee(s, 'evil', me)).toBe(true);
     Object.assign(heroOf(s, 1), { x: 0, z: 0, order: { kind: 'idle' }, path: [] });
     for (let i = 0; i < 60; i++) step(s, []);
@@ -89,6 +89,57 @@ describe('tall grass', () => {
     const beside = squares.find((p) => dist(p, ambush.grass) > 0.1 && grassAt(p) === grassAt(ambush.grass));
     const s = duel(ambush.grass, beside ?? ambush.grass);
     expect(canSee(s, 'evil', heroOf(s, 0))).toBe(true);
+  });
+});
+
+describe('sight past tall grass', () => {
+  /** A straight line of open squares, along x, with one patch of tall grass in the middle. */
+  const across = (() => {
+    for (const a of squares) {
+      if (grassAt(a) || isBlocked(a)) continue;
+      const row = Array.from({ length: 11 }, (_, i) => ({ x: a.x + i * SCALE, z: a.z }));
+      const inside = row.filter((p) => grassAt(p));
+      if (!inside.length || grassAt(row[10]) || isBlocked(row[10]) || new Set(inside.map(grassAt)).size > 1) continue;
+      if (row.some((p) => groundAt(p.x, p.z) === 'high')) continue;
+      return { a: row[0], inside: inside[0], b: row[10] };
+    }
+    throw new Error('No tall grass with open ground on both sides');
+  })();
+  it('is blocked from outside, for everyone and everything', () => {
+    const s = duel(across.a, across.b);
+    expect(canSee(s, 'good', heroOf(s, 1))).toBe(false);
+    expect(canSee(s, 'evil', heroOf(s, 0))).toBe(false);
+    expect(seesPoint(s, 'good', across.inside)).toBe(false);
+    // Workers can't be seen in there either.
+    const worker = { ...heroOf(s, 1), kind: 'worker' as const, ...across.inside };
+    expect(canSee(s, 'good', worker)).toBe(false);
+  });
+  it('is open from inside, in every direction', () => {
+    const s = duel(across.inside, across.b);
+    expect(canSee(s, 'good', heroOf(s, 1))).toBe(true);
+    expect(seesPoint(s, 'good', across.a)).toBe(true);
+    expect(canSee(s, 'evil', heroOf(s, 0))).toBe(false);
+  });
+  it('shares what a friend inside sees', () => {
+    const s = createGame(['good', 'good', 'evil']);
+    s.units = s.units.filter((u) => u.kind === 'hero');
+    for (const [id, at] of [[0, across.a], [1, across.inside], [2, across.b]] as const) Object.assign(heroOf(s, id), at);
+    lookAround(s);
+    expect(canSee(s, 'good', heroOf(s, 2))).toBe(true);
+  });
+});
+
+describe('the fountains', () => {
+  it('are ringed by high ground, except for the way to the base', () => {
+    for (const [team, turn] of [['good', 0], ['evil', Math.PI]] as const) {
+      const f = FOUNTAINS[team];
+      const at = (degrees: number, r: number) => openness({ x: f.x + Math.cos((degrees * Math.PI) / 180 + turn) * r, z: f.z + Math.sin((degrees * Math.PI) / 180 + turn) * r });
+      for (let a = 5; a <= 265; a += 5) {
+        expect(at(a, FOUNTAIN.reach - 0.6), `${team} ${a} inside`).toBeGreaterThan(0);
+        expect(at(a, FOUNTAIN.reach + 0.6), `${team} ${a} outside`).toBeLessThan(0);
+      }
+      for (let a = 280; a <= 350; a += 10) expect(at(a, FOUNTAIN.reach + 1), `${team} ${a} way out`).toBeGreaterThan(0);
+    }
   });
 });
 

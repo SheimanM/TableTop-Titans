@@ -2,7 +2,7 @@
 // at a time. The map never changes, so the grid is built once.
 
 import { BASE_RADIUS } from './balance';
-import { BASES, HALF, NODES, dist, openness, type Point } from './map';
+import { BASES, FORT, FORTS, HALF, NODES, dist, distToLine, openness, type Point } from './map';
 
 const SIZE = HALF * 2;
 /** Wide enough that a hero doesn't sink into walls. */
@@ -15,13 +15,16 @@ const centre = (i: number): Point => ({ x: (i % SIZE) - HALF + 0.5, z: Math.floo
 
 {
   const solids = [
-    ...NODES,
+    ...NODES, ...FORTS.map((f) => ({ x: f.x, z: f.z, radius: FORT.cave })),
     { ...BASES.good, radius: BASE_RADIUS }, { ...BASES.evil, radius: BASE_RADIUS },
   ];
+  const walls = FORTS.flatMap((f) => f.walls);
+  /** Half as thick as a palisade. */
+  const thick = 0.6;
   for (let i = 0; i < blocked.length; i++) {
     const c = centre(i);
     if (Math.max(Math.abs(c.x), Math.abs(c.z)) > HALF - 1.5) blocked[i] = 1;
-    else if (openness(c) < CLEARANCE || solids.some((s) => dist(c, s) < s.radius + CLEARANCE)) blocked[i] = 1;
+    else if (openness(c) < CLEARANCE || solids.some((s) => dist(c, s) < s.radius + CLEARANCE) || walls.some(([a, b]) => distToLine(c, a, b) < thick + CLEARANCE)) blocked[i] = 1;
   }
 }
 

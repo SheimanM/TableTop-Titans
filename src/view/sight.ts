@@ -6,7 +6,7 @@ import type { Building, GameState, Unit } from '../sim/game';
 import { HALF, SCALE, NODES, type Point, type Team } from '../sim/map';
 import { SIGHT_SIZE, canSee, isWall, seesPoint, viewerSees, viewersOf } from '../sim/sight';
 
-export interface Remembered extends Point { id: number; kind: BuildingKind; team: Team; owner: number | null; built: number }
+export interface Remembered extends Point { id: number; kind: BuildingKind; team: Building['team']; owner: number | null; built: number; camp: number | null }
 
 /** Shared by every material that stands on the board, so they all gray out together. */
 const seenMap = { value: null as THREE.DataTexture | null };
@@ -69,14 +69,15 @@ export class TeamSight {
   }
 
   private remember(b: Building) {
-    this.known.set(b.id, { id: b.id, kind: b.kind, team: b.team, owner: b.owner, x: b.x, z: b.z, built: b.built });
+    this.known.set(b.id, { id: b.id, kind: b.kind, team: b.team, owner: b.owner, x: b.x, z: b.z, built: b.built, camp: b.camp });
   }
 
   /** Call after each game step. */
   sync(state: GameState) {
     this.state = state;
     const standing = new Set(state.buildings.map((b) => b.id));
-    for (const b of state.buildings) if (this.sees(b)) this.remember(b);
+    // Everyone hears when a halfway tower or an outpost changes hands.
+    for (const b of state.buildings) if (b.claim !== null || this.sees(b)) this.remember(b);
     for (const k of this.known.values()) if (!standing.has(k.id) && (k.team === this.team || this.seesAt(k))) this.known.delete(k.id);
     NODES.forEach((n, i) => { if (this.nodes[i] !== state.nodes[i].amount && this.seesAt(n)) this.nodes[i] = state.nodes[i].amount; });
     if (Math.abs(state.tick - this.lastLook) >= REFRESH) this.look(state);

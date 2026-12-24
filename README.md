@@ -1,9 +1,10 @@
 # TableTop Titans
 
 A two-lane 2v2 mix of real-time strategy and MOBA, in Three.js. Play alone
-against computer players, or with up to three friends by room code. The shapes are placeholders for now.
-Teams share their sight, fog covers the rest, and tall bushes hide heroes.
-Gather, build, send soldiers down the lanes, level up your hero's four spells and destroy the enemy keep.
+against computer players, or with up to three friends by room code.
+Drag a box around your workers, or click one, and right-click a resource or a place to send them; after that you control your warden again.
+Teams share their sight, fog covers the rest, and tall grass blocks sight for anyone outside it.
+Gather from small resources that run out and large ones that never do, build in the small stone circles, send soldiers down the lanes, claim the wizard towers halfway, capture mercenary camps, raider camps and gold forts in the jungle, kill the boss at the center for a gem, level up your warden's four abilities and destroy the enemy keep.
 
 ## Play
 
@@ -34,13 +35,16 @@ With [Node.js](https://nodejs.org) 22.12 or newer:
 ## Where things are
 
 - `src/sim/` holds the rules. It never touches graphics, so the same match can run in several browsers at once.
-  - `balance.ts`: speeds, health, costs, counters, spells and every other number to tune
+  - `balance.ts`: speeds, health, costs, counters and every other number to tune
+  - `wardens.ts`: the 20 playable wardens as plain data: health, attacks and what their four abilities do. Each ability is instant, channeled, a buff or a debuff, and `takes` says how long the warden is busy with it: nothing but death cuts it short and no other ability can start meanwhile. A new one needs an entry here, a model in `src/assets/` and its moves in `src/view/troops.ts`
+  - `spells.ts`: how abilities work: who is hit, what flies, what lies on the ground, summons and lasting effects
   - `layout.ts`: the shape of the map, drawn in text, plus where everything stands. Edit this to change the map
   - `map.ts`: turns the layout into both halves of the battlefield. `SCALE` sets its size
   - `nav.ts`: path finding
-  - `sight.ts`: what each team sees, and who the bushes hide
+  - `sight.ts`: what each team sees, and what tall grass hides
   - `game.ts`: what happens each tick
   - `bot.ts`: the computer players. They give the same orders a person can
 - `src/net/` connects friends: `room.ts` (seats, and keeping every copy of a match the same), `check.ts` (what is let in from other browsers) and `peer.ts` (finding and reaching each other)
-- `src/view/` draws the game: `models.ts` (shapes), `terrain.ts` (the board), `scene.ts` (3D view), `hud.ts` (panels and minimap), `menu.ts` (start and room screens)
+- `src/view/` draws the game: `models.ts` (shapes), `forts.ts` (the palisade forts), `troops.ts` (the real 3D models of the foot soldiers and wardens, and which move each spell plays), `fire.ts` (flames and burning bodies), `cracks.ts` (ground that splits open), `brawler.ts` (thrown axes, blood, slashes and red skin), `terrain.ts` (the board), `scene.ts` (3D view), `hud.ts` (panels and minimap), `menu.ts` (start and room screens)
 - `src/main.ts` handles mouse, keyboard and the game loop
+- `stress/` is the stress test: far more wardens, soldiers and spells than a match can hold, with the minimum, maximum and average frame rate. It is published at `/stress/` next to the game. `npm run build` puts it in `dist/stress/index.html`

@@ -9,7 +9,8 @@
 import { botCommands, type Skill } from '../sim/bot';
 import { createGame, step, type Command, type GameState } from '../sim/game';
 import type { Team } from '../sim/map';
-import { cleanCommand, cleanName, isGameState } from './check';
+import { draft, type WardenId } from '../sim/wardens';
+import { cleanCommand, cleanName, cleanWarden, isGameState } from './check';
 
 export interface Link {
   send(text: string): void;
@@ -21,7 +22,8 @@ export interface Link {
 export const SEAT_TEAMS: Team[] = ['good', 'good', 'evil', 'evil'];
 export interface Lobby {
   code: string;
-  seats: Array<{ name: string; here: boolean } | null>;
+  /** Who sits where, and the warden they chose. Null is a surprise, drawn when the match starts. */
+  seats: Array<{ name: string; here: boolean; warden: WardenId | null } | null>;
   /** Computer players take the empty seats. */
   fill: boolean;
   skill: Skill;
@@ -32,6 +34,7 @@ export interface Match { state: GameState; me: number; names: string[] }
 type ToHost =
   | { t: 'hello'; name: string; token: string; v: number }
   | { t: 'seat'; seat: number }
+  | { t: 'warden'; warden: WardenId | null }
   | { t: 'cmd'; list: unknown[] }
   | { t: 'resync' }
   | { t: 'ping' };
@@ -44,7 +47,7 @@ type ToGuest =
   | { t: 'no'; why: string };
 
 /** Raise this whenever the rules or messages change. Two versions can't play one match. */
-export const VERSION = 2;
+export const VERSION = 9;
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest
@@ -64,8 +67,10 @@ export function checksum(s: GameState): number {
   add(s.tick);
   for (const u of s.units) { add(u.id); add(u.x); add(u.z); add(u.hp); }
   for (const b of s.buildings) { add(b.id); add(b.hp); add(b.built); }
-  for (const t of ['good', 'evil'] as const) { add(s.stock[t].food); add(s.stock[t].wood); add(s.stock[t].gold); }
+  for (const t of ['good', 'evil'] as const) { add(s.stock[t].food); add(s.stock[t].wood); add(s.stock[t].gold); add(s.gems[t]); }
+  add(s.bosses);
   for (const p of s.players) { add(p.xp); add(p.mana); }
+  for (const m of [...s.shots, ...s.zones]) { add(m.id); add(m.x); add(m.z); add(m.left); add(m.wait); }
   return h >>> 0;
 }
 
@@ -101,7 +106,7 @@ export class HostRoom {
   private seatOfPlayer: number[] = [];
 
   constructor(code: string, name: string) {
-    this.lobby = { code, seats: [{ name: cleanName(name), here: true }, null, null, null], fill: true, skill: 'easy', playing: false };
+    this.lobby = { code, seats: [{ name: cleanName(name), here: true, warden: null }, null, null, null], fill: true, skill: 'easy', playing: false };
   }
 
   get mySeat() { return this.hostSeat; }
@@ -123,6 +128,7 @@ export class HostRoom {
       if (guest) guest.heard = time;
       if (m.t === 'hello' && !guest) guest = this.welcome(link, m, time);
       else if (m.t === 'seat' && guest) this.move(guest, m.seat);
+      else if (m.t === 'warden' && guest) this.choose(guest, m.warden);
       else if (m.t === 'resync' && guest) guest.wantsState = true;
       else if (m.t === 'cmd' && guest && this.match && Array.isArray(m.list)) this.queue(guest, m.list);
     };
@@ -171,7 +177,7 @@ export class HostRoom {
     const guest: Guest = { link, token, seat, heard: now, sent: [], wantsState: false, stateAt: -RESYNC_EVERY };
     this.guests.push(guest);
     this.tokens[seat] = token;
-    seats[seat] = { name: cleanName(m.name), here: true };
+    seats[seat] = { name: cleanName(m.name), here: true, warden: seats[seat]?.warden ?? null };
     this.changed();
     if (this.match) this.tellStart(guest);
     return guest;
@@ -215,6 +221,15 @@ export class HostRoom {
     this.changed();
   }
   takeSeat(seat: number) { this.move(null, seat); }
+  /** Two people can't play the same warden. The first to choose has it. */
+  private choose(g: Guest | null, raw: unknown) {
+    const warden = cleanWarden(raw);
+    const mine = this.lobby.seats[g ? g.seat : this.hostSeat];
+    if (this.lobby.playing || !mine || (g && !this.guests.includes(g)) || (warden && this.lobby.seats.some((s) => s !== mine && s?.warden === warden))) return;
+    mine.warden = warden;
+    this.changed();
+  }
+  chooseWarden(warden: WardenId | null) { this.choose(null, warden); }
   set(options: Partial<Pick<Lobby, 'fill' | 'skill'>>) {
     if (this.lobby.playing) return;
     Object.assign(this.lobby, options);
@@ -233,7 +248,8 @@ export class HostRoom {
     this.seatOfPlayer = [0, 1, 2, 3].filter((i) => this.lobby.seats[i] || this.lobby.fill);
     const names = this.seatOfPlayer.map((i) => this.lobby.seats[i]?.name ?? 'Computer');
     this.lobby.playing = true;
-    this.match = { state: createGame(this.seatOfPlayer.map((i) => SEAT_TEAMS[i])), me: this.seatOfPlayer.indexOf(this.hostSeat), names };
+    const wardens = draft(this.seatOfPlayer.map((i) => this.lobby.seats[i]?.warden ?? null));
+    this.match = { state: createGame(this.seatOfPlayer.map((i) => SEAT_TEAMS[i]), wardens), me: this.seatOfPlayer.indexOf(this.hostSeat), names };
     this.changed();
     for (const g of this.guests) this.tellStart(g);
   }
@@ -319,7 +335,7 @@ export class GuestRoom {
       if (!Array.isArray(lobby?.seats)) return;
       this.lobby = {
         code: cleanName(lobby.code), fill: !!lobby.fill, skill: lobby.skill === 'normal' ? 'normal' : 'easy', playing: !!lobby.playing,
-        seats: [0, 1, 2, 3].map((i) => { const s = lobby.seats[i]; return s ? { name: cleanName(s.name), here: !!s.here } : null; }),
+        seats: [0, 1, 2, 3].map((i) => { const s = lobby.seats[i]; return s ? { name: cleanName(s.name), here: !!s.here, warden: cleanWarden(s.warden) } : null; }),
       };
       this.mySeat = [0, 1, 2, 3].indexOf(m.you);
       if (!lobby.playing) { this.match = null; this.queue = []; }
@@ -374,6 +390,7 @@ export class GuestRoom {
 
   send(list: Command[]) { if (list.length) this.tell({ t: 'cmd', list }); }
   takeSeat(seat: number) { this.tell({ t: 'seat', seat }); }
+  chooseWarden(warden: WardenId | null) { this.tell({ t: 'warden', warden }); }
   ping() { this.tell({ t: 'ping' }); }
   close() { this.link.onClose = () => {}; this.link.close(); }
   private tell(m: ToHost) { this.link.send(JSON.stringify(m)); }

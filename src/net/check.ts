@@ -1,14 +1,17 @@
 // Nothing another browser sends is trusted. Commands are rebuilt from checked parts, and a whole
 // match state is only accepted when every field holds something the rules could have put there.
 
-import { BUFFS, BUILDABLE, BUILDINGS, LEVEL_MAX, QUEUE_MAX, RESOURCES, SOLDIERS, SPELL_KINDS, SPELL_RANKS, UPGRADES, UPGRADE_MAX, WORKER } from '../sim/balance';
-import type { Command, GameState } from '../sim/game';
+import { BOSSES, BUFFS, BUILDABLE, BUILDINGS, LEVEL_MAX, QUEUE_MAX, RESOURCES, SOLDIERS, UPGRADES, UPGRADE_MAX, WORKER, isBoss } from '../sim/balance';
+import { claimOf, type Command, type GameState } from '../sim/game';
 import { CAMPS, HALF, LANES, NODES } from '../sim/map';
+import { FX, PETS, SLOTS, SPELL_RANKS, WARDENS, WARDEN_IDS, wardenOf, type WardenId } from '../sim/wardens';
 
 const TEAMS = ['good', 'evil'] as const;
 const LANE_NAMES = ['top', 'bottom'] as const;
 const SOLDIER_KINDS = Object.keys(SOLDIERS) as Array<keyof typeof SOLDIERS>;
 const UPGRADE_KINDS = Object.keys(UPGRADES) as Array<keyof typeof UPGRADES>;
+const PET_KINDS = Object.keys(PETS);
+const OUTPOSTS: readonly string[] = ['mercs', 'raiders', 'guardhouse', 'supplies'];
 const BUILDING_KINDS = Object.keys(BUILDINGS) as Array<keyof typeof BUILDINGS>;
 
 /** Plain text only: a number or an object here never becomes a name. */
@@ -26,6 +29,10 @@ export function cleanCommand(raw: unknown, player: number): Command | null {
     return typeof v === 'number' && Number.isFinite(v) ? Math.max(-HALF * 4, Math.min(HALF * 4, v)) + 0 : null;
   };
   const one = <T extends string>(k: string, list: readonly T[]) => list.find((v) => v === c[k]) ?? null;
+  const crew = () => {
+    const v = c.workers;
+    return Array.isArray(v) && v.length > 0 && v.length <= WORKER.max && v.every((n) => Number.isSafeInteger(n)) ? (v.slice() as number[]) : null;
+  };
   const [x, z] = [spot('x'), spot('z')];
   switch (c.type) {
     case 'stop': case 'recall': case 'trainWorker': return { player, type: c.type };
@@ -33,19 +40,23 @@ export function cleanCommand(raw: unknown, player: number): Command | null {
     case 'attack': { const target = id('target'); return target === null ? null : { player, type: 'attack', target }; }
     case 'gather': { const node = id('node'); return node === null || !NODES[node] ? null : { player, type: 'gather', node }; }
     case 'assignWorker': { const job = one('job', RESOURCES); return job && { player, type: 'assignWorker', job }; }
+    case 'sendWorkers': { const workers = crew(); return !workers || x === null || z === null ? null : { player, type: 'sendWorkers', workers, x, z }; }
+    case 'workersGather': { const [workers, node] = [crew(), id('node')]; return !workers || node === null || !NODES[node] ? null : { player, type: 'workersGather', workers, node }; }
     case 'build': {
       const kind = one('kind', BUILDABLE);
       const lane = one('lane', LANE_NAMES);
       return !kind || x === null || z === null ? null : { player, type: 'build', kind, x, z, ...(lane && { lane }) };
     }
     case 'upgrade': { const kind = one('kind', UPGRADE_KINDS); return kind && { player, type: 'upgrade', kind }; }
-    case 'learn': { const spell = one('spell', SPELL_KINDS); return spell && { player, type: 'learn', spell }; }
-    case 'cast': { const spell = one('spell', SPELL_KINDS); return !spell || x === null || z === null ? null : { player, type: 'cast', spell, x, z }; }
+    case 'learn': { const spell = one('spell', SLOTS); return spell && { player, type: 'learn', spell }; }
+    case 'cast': { const spell = one('spell', SLOTS); return !spell || x === null || z === null ? null : { player, type: 'cast', spell, x, z }; }
   }
   const building = id('building');
   if (building === null) return null;
   const unit = one('unit', SOLDIER_KINDS);
   if (c.type === 'train') return unit && { player, type: 'train', building, unit };
+  if (c.type === 'hire') return unit && { player, type: 'hire', building, unit };
+  if (c.type === 'raid') { const target = id('target'); return target === null ? null : { player, type: 'raid', building, target }; }
   if (c.type === 'repeat') return { player, type: 'repeat', building, unit };
   if (c.type === 'setLane') { const lane = one('lane', LANE_NAMES); return lane && { player, type: 'setLane', building, lane }; }
   return null;
@@ -87,11 +98,15 @@ const ORDERS: Record<UnitState['order']['kind'], Check> = {
   attack: obj({ kind: word(['attack']), target: ID }),
   gather: obj({ kind: word(['gather']), node: int(0, NODES.length - 1) }),
   build: obj({ kind: word(['build']), building: ID }),
+  raid: obj({ kind: word(['raid']), target: ID, home: ID }),
   march: (v) => {
     const o = v as { lane: 'top' | 'bottom'; next: number };
     return obj({ kind: word(['march']), lane: word(LANE_NAMES), next: int(0, 1000) })(v) && o.next < LANES[o.lane].length;
   },
 };
+const LAND = obj<{ slot: string; rank: number }>({ slot: word(SLOTS), rank: int(1, SPELL_RANKS) });
+const fx: Check = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
+  && Object.entries(v).every(([k, e]) => (FX as readonly string[]).includes(k) && obj({ left: SECONDS, power: num(0, 1e4), by: int(0, 1e9) })(e));
 const order: Check = (v) => {
   const kind = (v as { kind?: unknown } | null)?.kind;
   return typeof kind === 'string' && Object.hasOwn(ORDERS, kind) && ORDERS[kind as keyof typeof ORDERS](v);
@@ -100,28 +115,39 @@ const buffs: Check = (v) => typeof v === 'object' && v !== null && !Array.isArra
   && Object.entries(v).every(([k, left]) => Object.hasOwn(BUFFS, k) && SECONDS(left));
 
 const UNIT = obj<UnitState>({
-  id: ID, kind: word(['hero', 'worker', 'goblin', 'ogre', ...SOLDIER_KINDS]), team: word([...TEAMS, 'neutral']), owner: maybe(OWNER),
+  id: ID, kind: word(['hero', 'worker', 'goblin', 'brute', 'lookout', ...Object.keys(BOSSES), ...SOLDIER_KINDS, ...PET_KINDS]), team: word([...TEAMS, 'neutral']), owner: maybe(OWNER),
   x: AT, z: AT, facing: num(-7, 7), hp: num(-1e6, 1e6), maxHp: num(1, 1e6), order, path: list(POINT, 0, 2000),
   repath: SECONDS, goal: maybe(POINT), cooldown: SECONDS, respawn: SECONDS,
-  carry: maybe(obj({ res: word(RESOURCES), amount: num(0, 1000) })), returning: bool, working: bool, job: maybe(word(RESOURCES)),
+  carry: maybe(obj({ res: word(RESOURCES), amount: num(0, 1000) })), returning: bool, working: bool, job: maybe(word(RESOURCES)), post: maybe(POINT),
   camp: maybe(int(0, CAMPS.length - 1)), target: maybe(ID), buffs,
-  dash: maybe(obj({ x: num(-1.01, 1.01), z: num(-1.01, 1.01), left: num(-1, 100) })), recall: SECONDS, revealed: SECONDS,
+  dash: maybe(obj({ x: num(-1.01, 1.01), z: num(-1.01, 1.01), left: num(-1, 100), speed: num(0, 100), land: maybe(LAND) })), recall: SECONDS, revealed: SECONDS,
+  fx, warden: maybe(word(WARDEN_IDS)),
 });
 const BUILDING = obj<Of<'buildings'>>({
-  id: ID, kind: word(BUILDING_KINDS), team: word(TEAMS), owner: maybe(OWNER), x: AT, z: AT, hp: num(-1e6, 1e6), built: num(0, 1),
+  id: ID, kind: word(BUILDING_KINDS), team: word([...TEAMS, 'neutral']), owner: maybe(OWNER), x: AT, z: AT, hp: num(-1e6, 1e6), built: num(0, 1),
   lane: word(LANE_NAMES), queue: list(obj({ unit: word(SOLDIER_KINDS), left: SECONDS }), 0, QUEUE_MAX), repeat: maybe(word(SOLDIER_KINDS)), cooldown: SECONDS,
+  claim: maybe(num(-1, 1)), camp: maybe(int(0, CAMPS.length - 1)),
 });
 const PLAYER = obj<Of<'players'>>({
   id: OWNER, team: word(TEAMS), heroId: ID, training: list(SECONDS, 0, WORKER.max), upgrades: each(UPGRADE_KINDS, int(0, UPGRADE_MAX)),
   gathered: STOCK, spent: STOCK, kills: int(0, 1e6), deaths: int(0, 1e6), mana: num(0, 1e4),
-  level: int(1, LEVEL_MAX), xp: num(0, 1e6), points: int(0, LEVEL_MAX), spells: each(SPELL_KINDS, int(0, SPELL_RANKS)), cooldowns: each(SPELL_KINDS, SECONDS),
+  level: int(1, LEVEL_MAX), xp: num(0, 1e6), points: int(0, LEVEL_MAX), warden: word(WARDEN_IDS), spells: each(SLOTS, int(0, SPELL_RANKS)), cooldowns: each(SLOTS, SECONDS),
+  busy: maybe(obj({ slot: word(SLOTS), left: num(0, 10) })),
 });
 const STATE = obj<GameState>({
   tick: int(0, 1e8), nextId: ID, winner: maybe(word(TEAMS)), players: list(PLAYER, 1, 4), stock: each(TEAMS, STOCK),
+  gems: each(TEAMS, int(0, 1e6)), bosses: int(0, 1e6),
   units: list(UNIT, 1, 500), buildings: list(BUILDING, 0, 500),
   meteors: list(obj<Of<'meteors'>>({ id: ID, x: AT, z: AT, team: word(TEAMS), by: ID, left: SECONDS }), 0, 50),
-  nodes: list(obj({ amount: num(0, 1e5), regrow: SECONDS }), NODES.length, NODES.length),
-  camps: list(obj({ respawn: SECONDS }), CAMPS.length, CAMPS.length),
+  shots: list(obj<Of<'shots'>>({
+    id: ID, x: AT, z: AT, by: ID, player: OWNER, slot: word(SLOTS), rank: int(1, SPELL_RANKS),
+    dx: num(-1.01, 1.01), dz: num(-1.01, 1.01), left: num(-1, 500), wait: SECONDS, hit: list(ID, 0, 500),
+  }), 0, 100),
+  zones: list(obj<Of<'zones'>>({
+    id: ID, x: AT, z: AT, by: ID, player: OWNER, slot: word(SLOTS), rank: int(1, SPELL_RANKS), lands: bool, left: SECONDS, wait: SECONDS,
+  }), 0, 100),
+  nodes: list(obj({ amount: num(0, 1e5) }), NODES.length, NODES.length),
+  camps: list(obj({ respawn: SECONDS, cleared: bool }), CAMPS.length, CAMPS.length),
   events: list(() => false, 0, 0),
 });
 
@@ -131,15 +157,31 @@ export function isGameState(raw: unknown): raw is GameState {
   const s = raw as GameState;
   const ids = [...s.units, ...s.buildings].map((t) => t.id);
   if (new Set(ids).size !== ids.length || ids.some((id) => id >= s.nextId)) return false;
+  // Whatever flies or lies on the ground must come from an ability that makes such things.
+  const made = (m: { player: number; slot: 'q' | 'w' | 'e' | 'r' }) => { const p = s.players[m.player]; return p && wardenOf(p.warden).abilities[m.slot]; };
+  const throwable = (m: (typeof s.shots)[number]) => {
+    const a = made(m);
+    return a?.shape?.kind === 'shot' ? m.wait <= (a.windup ?? 0) : (a?.shape?.kind === 'line' || a?.shape?.kind === 'nova') && m.wait > 0 && m.wait <= (a.windup ?? 0);
+  };
+  if (!s.shots.every(throwable) || !s.zones.every((z) => (z.lands ? made(z)?.shape?.kind === 'area' || !!made(z)?.summon?.throw : !!made(z)?.zone))) return false;
   const ownerFits = (t: { owner: number | null; team: string }) => t.owner === null || s.players[t.owner]?.team === t.team;
-  return s.players.every((p, i) => p.id === i && s.units.some((u) => u.id === p.heroId && u.kind === 'hero' && u.owner === i))
+  return s.players.every((p, i) => p.id === i && (!p.busy || p.busy.left <= wardenOf(p.warden).abilities[p.busy.slot].takes) && s.units.some((u) => u.id === p.heroId && u.kind === 'hero' && u.owner === i && u.warden === p.warden))
     && s.units.every((u) => {
       if (!ownerFits(u)) return false;
       const hero = u.kind === 'hero';
-      if (!hero && (u.respawn !== 0 || u.dash || u.recall !== 0 || u.revealed !== 0 || Object.keys(u.buffs).length)) return false;
+      if (u.post && u.kind !== 'worker') return false;
+      if (!hero && (u.respawn !== 0 || u.warden !== null || u.dash?.land || u.recall !== 0 || Object.keys(u.buffs).length)) return false;
       // Monsters belong to a camp and nobody else does. Everyone else has an owner.
-      if (u.kind === 'goblin' || u.kind === 'ogre') return u.camp !== null && u.team === 'neutral' && u.owner === null;
-      return u.camp === null && u.owner !== null && (!hero || s.players[u.owner].heroId === u.id);
+      if (u.kind === 'lookout') return u.camp !== null && CAMPS[u.camp].outpost === 'guardhouse' && u.owner === null;
+      if (u.camp !== null) return (CAMPS[u.camp].kind === 'boss' ? isBoss(u.kind) : u.kind === CAMPS[u.camp].kind) && u.team === 'neutral' && u.owner === null;
+      if (u.kind === 'goblin' || isBoss(u.kind) || u.kind === 'brute') return false;
+      return u.owner !== null && (!hero || s.players[u.owner].heroId === u.id);
     })
-    && s.buildings.every(ownerFits);
+    // Only halfway wizard towers and outposts can be claimed, and only they can be nobody's.
+    && s.buildings.every((b) => ownerFits(b) && (b.claim === null ? b.team !== 'neutral' : b.owner === null && (b.kind === 'guardhouse' || !!claimOf(b.kind)))
+      && (b.camp === null ? !OUTPOSTS.includes(b.kind) : CAMPS[b.camp].outpost === b.kind && b.claim !== null))
+    && CAMPS.every((c) => s.buildings.filter((b) => b.camp === c.id).length <= 1);
 }
+
+/** A warden someone chose, or null for a surprise. */
+export const cleanWarden = (raw: unknown): WardenId | null => (typeof raw === 'string' && Object.hasOwn(WARDENS, raw) ? (raw as WardenId) : null);

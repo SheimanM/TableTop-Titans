@@ -3,17 +3,19 @@
 // That lets the same code run on a server when the game goes online.
 
 import {
-  ARMY_MAX, BUFFS, BUILDABLE, BUILDINGS, BUILD_GAP, CAMP_RESPAWN, DT, FOUNTAIN, GOBLIN, GUARD_RADIUS, HERO, LEVEL_MAX, METEOR,
-  NODE, OGRE, QUEUE_MAX, RECALL_SECONDS, RESOURCES, REVEAL_SECONDS, RICH_MULTIPLIER, SIGHT, SOLDIERS, SPELLS, SPELL_KINDS, SPELL_RANKS, START_STOCK,
+  ARMY_MAX, BOSSES, BOSS_CAMP, BRUTE, BUFFS, BUILDABLE, BUILDINGS, BUILD_GAP, CAMP_RESPAWN, CAPTURE, CLAIM, DT, FORT_GOLD, FOUNTAIN, GOBLIN, GUARDS_RETURN,
+  GUARD_RADIUS, HERO, HIRE_WAIT, LARGE_NODE, LEVEL_MAX, LOOKOUT, MERCS, METEOR, QUEUE_MAX, RAID_WAIT, RECALL_SECONDS, RESOURCES, REVEAL_SECONDS, SIGHT, SOLDIERS, START_STOCK, SUPPLIES, SUPPLIES_RETURN, TICK_RATE,
   UPGRADES, UPGRADE_MAX, WORKER, XP, XP_ARMY_SHARE, counter, upgradeCost, xpToNext,
-  type BuffKind, type BuildingKind, type Resource, type SoldierKind, type SpellKind, type Stock, type UpgradeKind,
+  isBoss, type BossKind, type BuffKind, type BuildingKind, type Resource, type SoldierKind, type Stock, type UpgradeKind,
 } from './balance';
-import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALF, LANES, NODES, dist, openness, towerSpot, type Point, type Team } from './map';
+import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALFWAY_SITES, LANES, NODES, circleAt, dist, fortOf, type Point, type Team } from './map';
 import { findPath, isBlocked, nearestFree } from './nav';
 import { canSee, isHidden, lookAround } from './sight';
+import { cast, has, isWindingUp, landDash, leapOf, power, runFx, runShots, runZones, soak, stillBusy, thinkPet } from './spells';
+import { PETS, SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, wardenOf, type FxKind, type PetKind, type Slot, type WardenId } from './wardens';
 
-export type MonsterKind = 'goblin' | 'ogre';
-export type UnitKind = 'hero' | 'worker' | SoldierKind | MonsterKind;
+export type MonsterKind = 'goblin' | 'brute' | 'lookout' | BossKind;
+export type UnitKind = 'hero' | 'worker' | SoldierKind | MonsterKind | PetKind;
 export type Lane = keyof typeof LANES;
 export type Order =
   | { kind: 'idle' }
@@ -21,7 +23,8 @@ export type Order =
   | { kind: 'attack'; target: number }
   | { kind: 'gather'; node: number }
   | { kind: 'build'; building: number }
-  | { kind: 'march'; lane: Lane; next: number };
+  | { kind: 'march'; lane: Lane; next: number }
+  | { kind: 'raid'; target: number; home: number }; // two buildings: the camp to break, and where to go afterwards
 
 export interface Unit {
   id: number;
@@ -42,19 +45,24 @@ export interface Unit {
   carry: { res: Resource; amount: number } | null;
   returning: boolean;
   working: boolean; // gathering or building right now
-  job: Resource | null; // workers only
-  camp: number | null; // camp monsters only
+  camp: number | null; // camp monsters only, and the lookouts of a captured fort
+  job: Resource | null; // workers only. Null while an idle one walks to a new place, where it takes the nearest work
+  post: Point | null; // workers only: where their player sent them. They gather as near to it as they can
   target: number | null; // lane units only: who they have stopped to fight
   buffs: Partial<Record<BuffKind, number>>; // heroes only: seconds left
-  dash: { x: number; z: number; left: number } | null; // heroes only: direction and distance still to go
+  /** Being moved: a direction, the distance still to go, and what happens where it ends. */
+  dash: { x: number; z: number; left: number; speed: number; land: { slot: Slot; rank: number } | null } | null;
+  /** Effects at work: seconds left, how strong, and the unit that caused it. */
+  fx: Partial<Record<FxKind, { left: number; power: number; by: number }>>;
+  warden: WardenId | null; // heroes only
   recall: number; // heroes only: seconds until they are sent home, 0 when not recalling
-  revealed: number; // heroes only: seconds that tall grass won't hide them
+  revealed: number; // seconds that tall grass won't hide them, after they strike
 }
 
 export interface Building {
   id: number;
   kind: BuildingKind;
-  team: Team;
+  team: Team | 'neutral'; // only what can be claimed is ever neutral
   owner: number | null;
   x: number;
   z: number;
@@ -64,6 +72,8 @@ export interface Building {
   queue: Array<{ unit: SoldierKind; left: number }>;
   repeat: SoldierKind | null; // keeps training this while there are resources
   cooldown: number;
+  claim: number | null; // halfway towers and camps only: 1 is all Good's, -1 all Evil's, 0 nobody's
+  camp: number | null; // the camp that guards it, for what stands at one
 }
 
 export interface Player {
@@ -80,12 +90,20 @@ export interface Player {
   level: number;
   xp: number; // towards the next level
   points: number; // spell ranks not chosen yet
-  spells: Record<SpellKind, number>; // rank, 0 when not learned
-  cooldowns: Record<SpellKind, number>; // seconds left
+  warden: WardenId;
+  spells: Record<Slot, number>; // rank, 0 when not learned
+  cooldowns: Record<Slot, number>; // seconds left
+  /** The ability they are in the middle of. No other can start until it is done. */
+  busy: { slot: Slot; left: number } | null;
 }
 
 /** A meteor on its way down. */
 export interface Meteor extends Point { id: number; team: Team; by: number; left: number }
+
+/** Something thrown, still flying. While `wait` runs it is still in the caster's hands. */
+export interface Shot extends Point { id: number; by: number; player: number; slot: Slot; rank: number; dx: number; dz: number; left: number; wait: number; hit: number[] }
+/** An ability at work on the ground: about to land, or lasting. */
+export interface Zone extends Point { id: number; by: number; player: number; slot: Slot; rank: number; lands: boolean; left: number; wait: number }
 
 export interface GameState {
   tick: number;
@@ -94,21 +112,32 @@ export interface GameState {
   players: Player[];
   /** One stockpile per team. Every teammate adds to it and may spend from it. */
   stock: Record<Team, Stock>;
+  /** Dropped by bosses, and shared by the team like the stockpile. */
+  gems: Record<Team, number>;
+  /** How many bosses have arrived so far, which says who is next in the queue. */
+  bosses: number;
   units: Unit[];
   buildings: Building[];
   meteors: Meteor[];
-  nodes: Array<{ amount: number; regrow: number }>; // same order as NODES
-  camps: Array<{ respawn: number }>; // same order as CAMPS
+  shots: Shot[];
+  zones: Zone[];
+  nodes: Array<{ amount: number }>; // same order as NODES
+  /** Same order as CAMPS. `cleared` is true while the guards of an outpost are dead and it can be captured. */
+  camps: Array<{ respawn: number; cleared: boolean }>;
   events: GameEvent[]; // what happened during the last step
 }
 
 export type GameEvent =
   | { type: 'deliver'; team: Team; player: number; res: Resource; amount: number; x: number; z: number }
+  | { type: 'gem'; team: Team; amount: number; x: number; z: number }
   | { type: 'hit'; target: number; by: number; ranged: boolean }
   | { type: 'death'; id: number; kind: UnitKind | BuildingKind; team: Unit['team']; owner: number | null; by: number | null; x: number; z: number }
   | { type: 'built'; id: number; kind: BuildingKind; owner: number | null }
-  | { type: 'cast'; player: number; spell: SpellKind; x: number; z: number; facing: number; reach: number; to: Point }
+  | { type: 'cast'; player: number; spell: Slot; rank: number; x: number; z: number; facing: number; to: Point }
+  | { type: 'zap'; player: number; spell: Slot; x: number; z: number; to: Point } // from one place to another in an instant
+  | { type: 'boom'; player: number; spell: Slot; x: number; z: number } // an area or a landing goes off
   | { type: 'meteor'; x: number; z: number }
+  | { type: 'claimed'; kind: BuildingKind; team: Building['team']; from: Building['team']; x: number; z: number }
   | { type: 'level'; player: number; level: number }
   | { type: 'recalled'; player: number }
   | { type: 'buff'; player: number; buff: BuffKind }
@@ -120,22 +149,41 @@ export type Command = { player: number } & (
   | { type: 'gather'; node: number }
   | { type: 'stop' }
   | { type: 'assignWorker'; job: Resource }
+  | { type: 'sendWorkers'; workers: number[]; x: number; z: number }
+  | { type: 'workersGather'; workers: number[]; node: number }
   | { type: 'trainWorker' }
   | { type: 'build'; kind: BuildingKind; x: number; z: number; lane?: Lane }
   | { type: 'train'; building: number; unit: SoldierKind }
   | { type: 'repeat'; building: number; unit: SoldierKind | null }
   | { type: 'setLane'; building: number; lane: Lane }
+  | { type: 'hire'; building: number; unit: SoldierKind }
+  | { type: 'raid'; building: number; target: number }
   | { type: 'upgrade'; kind: UpgradeKind }
-  | { type: 'learn'; spell: SpellKind }
-  | { type: 'cast'; spell: SpellKind; x: number; z: number }
+  | { type: 'learn'; spell: Slot }
+  | { type: 'cast'; spell: Slot; x: number; z: number }
   | { type: 'recall' }
 );
 
-const STATS = { hero: HERO, worker: WORKER, goblin: GOBLIN, ogre: OGRE, ...SOLDIERS };
-export const statsOf = (u: Unit) => STATS[u.kind];
+const STATS = { worker: WORKER, goblin: GOBLIN, brute: BRUTE, lookout: LOOKOUT, ...BOSSES, ...SOLDIERS, ...PETS };
+const heroStats = (id: WardenId) => {
+  const { hp, damage, attackEvery, range, speed } = wardenOf(id);
+  return { hp, damage, attackEvery, range, speed, radius: HERO.radius, aggro: Math.max(9, range + 3) };
+};
+const WARDEN_STATS = new Map<WardenId, ReturnType<typeof heroStats>>();
+export function statsOf(u: Unit) {
+  if (u.kind !== 'hero') return STATS[u.kind];
+  let st = WARDEN_STATS.get(u.warden!);
+  if (!st) WARDEN_STATS.set(u.warden!, (st = heroStats(u.warden!)));
+  return st;
+}
 export const isBuilding = (t: Unit | Building): t is Building => 'built' in t;
 export const isMonster = (u: Unit) => u.camp !== null;
 export const isSoldier = (u: Unit): u is Unit & { kind: SoldierKind } => u.kind in SOLDIERS;
+/** Nobody can hurt what is unclaimed. The guardhouse of a fort is different: breaking it is how a team takes it. */
+export const isUnclaimed = (t: Unit | Building) => isBuilding(t) && t.team === 'neutral' && t.kind !== 'guardhouse';
+/** Raiders at home leave everyone alone until someone strikes them. */
+const isPeaceful = (u: Unit) => u.kind === 'raider' && u.camp !== null && u.order.kind !== 'attack';
+export const isPet = (u: Unit) => u.kind in PETS;
 export const isAlive = (t: Unit | Building) => t.hp > 0;
 export const radiusOf = (t: Unit | Building) => (isBuilding(t) ? BUILDINGS[t.kind].radius : statsOf(t).radius);
 export const maxHpOf = (t: Unit | Building) => (isBuilding(t) ? BUILDINGS[t.kind].hp : t.maxHp);
@@ -148,33 +196,43 @@ export const targetById = (s: GameState, id: number): Unit | Building | undefine
 export const heroOf = (s: GameState, player: number) => unitById(s, s.players[player].heroId)!;
 export const keepOf = (s: GameState, team: Team) => s.buildings.find((b) => b.kind === 'keep' && b.team === team);
 export const workersOf = (s: GameState, player: number) => s.units.filter((u) => u.kind === 'worker' && u.owner === player);
-export const armyOf = (s: GameState, player: number) => s.units.filter((u) => isSoldier(u) && u.owner === player);
+export const armyOf = (s: GameState, player: number) => s.units.filter((u) => isSoldier(u) && u.kind !== 'raider' && u.owner === player);
 export const armySize = (s: GameState, player: number) => armyOf(s, player).length
-  + s.buildings.reduce((n, b) => n + (b.owner === player ? b.queue.length : 0), 0);
+  + s.buildings.reduce((n, b) => n + (b.owner === player ? b.queue.reduce((m, q) => m + SOLDIERS[q.unit].squad, 0) : 0), 0);
 
 // ---------------------------------------------------------------- setting up
 
-export function createGame(teams: Team[]): GameState {
+/** One player per entry. Anyone without a choice gets the first warden. */
+export function createGame(teams: Team[], wardens: readonly WardenId[] = []): GameState {
   const s: GameState = {
     tick: 0, nextId: 1, winner: null, players: [],
     stock: { good: { ...START_STOCK }, evil: { ...START_STOCK } },
-    units: [], buildings: [], meteors: [],
-    nodes: NODES.map((n) => ({ amount: n.amount, regrow: 0 })),
-    camps: CAMPS.map(() => ({ respawn: 0 })),
+    gems: { good: 0, evil: 0 }, bosses: 0,
+    units: [], buildings: [], meteors: [], shots: [], zones: [],
+    nodes: NODES.map((n) => ({ amount: n.amount })),
+    camps: CAMPS.map(() => ({ respawn: 0, cleared: false })),
     events: [],
   };
   for (const team of ['good', 'evil'] as const) addBuilding(s, 'keep', team, null, BASES[team], 'top').built = 1;
   // Each base starts with a wizard tower at both of its gates.
   for (const p of GATE_SITES) addBuilding(s, 'wizard', nearerTeam(p), null, p, 'top').built = 1;
+  // The ones halfway along the lanes wait for whoever claims them first.
+  for (const p of HALFWAY_SITES) Object.assign(addBuilding(s, 'wizard', 'neutral', null, p, 'top'), { built: 1, claim: 0 });
+  for (const c of CAMPS) {
+    if (!c.outpost) continue;
+    const at = c.outpost === 'guardhouse' ? fortOf(c.id).guardhouse : c;
+    Object.assign(addBuilding(s, c.outpost, 'neutral', null, at, c.x + c.z < 0 ? 'top' : 'bottom'), { built: 1, claim: 0, camp: c.id });
+  }
   for (const b of s.buildings) b.hp = BUILDINGS[b.kind].hp;
   teams.forEach((team, id) => {
     const seat = teams.slice(0, id).filter((t) => t === team).length;
-    const hero = addUnit(s, 'hero', team, id, fountainPoint(team, seat));
+    const warden = wardens[id] ?? 'brannoc';
+    const hero = addUnit(s, 'hero', team, id, fountainPoint(team, seat), warden);
     s.players.push({
       id, team, heroId: hero.id, training: [], upgrades: { weapon: 0, armor: 0, vigor: 0, boots: 0 },
       gathered: emptyStock(), spent: emptyStock(), kills: 0, deaths: 0,
       mana: HERO.mana, level: 1, xp: 0, points: 1,
-      spells: { cleave: 0, thrust: 0, dash: 0, execute: 0 }, cooldowns: { cleave: 0, thrust: 0, dash: 0, execute: 0 },
+      warden, spells: { q: 0, w: 0, e: 0, r: 0 }, cooldowns: { q: 0, w: 0, e: 0, r: 0 }, busy: null,
     });
     for (let i = 0; i < WORKER.startCount; i++) addWorker(s, s.players[id]);
   });
@@ -201,20 +259,22 @@ function fountainPoint(team: Team, seat: number): Point {
   return nearestFree({ x: f.x + side, z: f.z + side });
 }
 
-function addUnit(s: GameState, kind: UnitKind, team: Unit['team'], owner: number | null, at: Point): Unit {
+export function addUnit(s: GameState, kind: UnitKind, team: Unit['team'], owner: number | null, at: Point, warden: WardenId | null = null): Unit {
+  const { hp } = kind === 'hero' ? wardenOf(warden!) : STATS[kind];
   const u: Unit = {
-    id: s.nextId++, kind, team, owner, x: at.x, z: at.z, facing: 0, hp: STATS[kind].hp, maxHp: STATS[kind].hp,
+    id: s.nextId++, kind, team, owner, x: at.x, z: at.z, facing: 0, hp, maxHp: hp,
     order: { kind: 'idle' }, path: [], repath: 0, goal: null, cooldown: 0, respawn: 0,
-    carry: null, returning: false, working: false, job: null, camp: null, target: null, buffs: {}, dash: null, recall: 0, revealed: 0,
+    carry: null, returning: false, working: false, job: null, post: null, camp: null, target: null, buffs: {}, dash: null, recall: 0, revealed: 0,
+    fx: {}, warden,
   };
   s.units.push(u);
   return u;
 }
 
-function addBuilding(s: GameState, kind: BuildingKind, team: Team, owner: number | null, at: Point, lane: Lane): Building {
+function addBuilding(s: GameState, kind: BuildingKind, team: Building['team'], owner: number | null, at: Point, lane: Lane): Building {
   const b: Building = {
     id: s.nextId++, kind, team, owner, x: at.x, z: at.z, hp: BUILDINGS[kind].hp * 0.1, built: 0,
-    lane, queue: [], repeat: null, cooldown: 0,
+    lane, queue: [], repeat: null, cooldown: 0, claim: null, camp: null,
   };
   s.buildings.push(b);
   return b;
@@ -230,14 +290,20 @@ function addWorker(s: GameState, p: Player) {
 
 function fillCamp(s: GameState, camp: number) {
   const c = CAMPS[camp];
+  if (c.outpost === 'guardhouse') {
+    const team = s.buildings.find((b) => b.camp === camp)?.team ?? 'neutral';
+    for (const at of fortOf(camp).lookouts) addUnit(s, 'lookout', team, null, at).camp = camp;
+    if (team !== 'neutral') return; // only the archers serve whoever takes the fort
+  }
   for (let i = 0; i < c.size; i++) {
-    addUnit(s, c.kind, 'neutral', null, monsterHome(camp, i)).camp = camp;
+    const kind = c.kind === 'boss' ? BOSS_CAMP.queue[s.bosses++ % BOSS_CAMP.queue.length] : c.kind;
+    addUnit(s, kind, 'neutral', null, monsterHome(camp, i)).camp = camp;
   }
 }
 function monsterHome(camp: number, i: number): Point {
   const c = CAMPS[camp];
   const a = Math.atan2(-c.z, -c.x) + (i / c.size) * Math.PI * 2;
-  const r = c.size > 1 ? 1.8 : 0;
+  const r = c.outpost === 'guardhouse' ? 9 : c.outpost ? 5.5 : c.size > 1 ? 1.8 : 0;
   return nearestFree({ x: c.x + Math.cos(a) * r, z: c.z + Math.sin(a) * r });
 }
 
@@ -271,23 +337,24 @@ function earn(s: GameState, player: number, res: Resource, amount: number, at: P
 function levelOf(s: GameState, u: Unit, kind: UpgradeKind) {
   return u.kind === 'hero' ? s.players[u.owner!].upgrades[kind] : 0;
 }
-export const heroMaxHp = (p: Player) => HERO.hp + p.upgrades.vigor * 150;
+export const heroMaxHp = (p: Player) => wardenOf(p.warden).hp + p.upgrades.vigor * 150;
 export function damageOf(s: GameState, u: Unit): number {
-  const boost = (u.buffs.power ? 0.3 : 0) + (u.buffs.ogre ? 0.3 : 0);
+  const boost = (u.buffs.power ? 0.3 : 0) + (u.buffs.ogre ? 0.3 : 0) + power(u, 'rage');
   return statsOf(u).damage * (1 + levelOf(s, u, 'weapon') * 0.25) * (1 + boost);
 }
 /** The share of incoming damage that gets through. */
 export function damageTaken(s: GameState, u: Unit): number {
-  return (1 - levelOf(s, u, 'armor') * 0.12) * (u.buffs.armor ? 0.75 : 1);
+  return (1 - levelOf(s, u, 'armor') * 0.12) * (u.buffs.armor ? 0.75 : 1) * (1 - power(u, 'tough')) * (1 + power(u, 'weak'));
 }
 export function speedOf(s: GameState, u: Unit): number {
-  return statsOf(u).speed * (1 + levelOf(s, u, 'boots') * 0.07) * (u.buffs.haste ? 1.25 : 1);
+  if (has(u, 'root') || has(u, 'stun')) return 0;
+  return statsOf(u).speed * (1 + levelOf(s, u, 'boots') * 0.07) * (u.buffs.haste ? 1.25 : 1) * (1 + power(u, 'speed')) * (1 - power(u, 'slow'));
 }
 const healingOf = (s: GameState, u: Unit) => HERO.regen + levelOf(s, u, 'vigor') * 3 + (u.buffs.ogre ? 15 : 0);
 
 // ---------------------------------------------------------------- commands
 
-function setOrder(u: Unit, order: Order) {
+export function setOrder(u: Unit, order: Order) {
   u.order = order;
   u.path = [];
   u.repath = 0;
@@ -296,21 +363,21 @@ function setOrder(u: Unit, order: Order) {
   u.working = false;
 }
 
+/** Why workers can't be sent to gather here, or null if they can. */
+export const gatherProblem = (s: GameState, node: number): string | null =>
+  isGuarded(s, node) ? 'Guards are too close. Clear them out first' : null;
+
+/** Whether a point is in a team's fountain, which fills its whole corner. */
+export const inFountain = (team: Team, p: Point) =>
+  dist(p, FOUNTAINS[team]) < FOUNTAIN.reach;
+
 /** Why a building can't go here, or null if it can. */
 export function placementProblem(s: GameState, team: Team, kind: BuildingKind, at: Point): string | null {
   const r = BUILDINGS[kind].radius;
-  const spot = towerSpot(at);
-  if (kind === 'tower') {
-    if (!spot) return 'Towers go in the stone circles';
-    if (nearerTeam(spot) !== team) return 'Build on your own half of the map';
-    return s.buildings.some((b) => dist(b, spot) < r + radiusOf(b) + BUILD_GAP) ? 'That circle is taken' : null;
-  }
-  if (spot?.large) return 'This circle is kept for a tower';
-  if (nearerTeam(at) !== team || Math.abs(dist(at, BASES.good) - dist(at, BASES.evil)) < 20) return 'Build on your own half of the map';
-  if (Math.max(Math.abs(at.x), Math.abs(at.z)) > HALF - r - 2 || openness(at) < r + BUILD_GAP) return 'Needs more open ground';
-  if (s.buildings.some((b) => dist(b, at) < r + radiusOf(b) + BUILD_GAP)) return 'Too close to another building';
-  if (NODES.some((n) => dist(n, at) < r + n.radius + BUILD_GAP)) return 'Too close to a resource';
-  if (s.units.some((u) => isMonster(u) && dist(u, at) < r + 9)) return 'Clear the monsters first';
+  const spot = circleAt(at);
+  if (!spot || (spot.large && kind !== 'tower')) return kind === 'tower' ? 'Towers go in the stone circles' : 'Buildings go in the small stone circles';
+  if (nearerTeam(spot) !== team) return 'Build on your own half of the map';
+  if (s.buildings.some((b) => dist(b, spot) < r + radiusOf(b) + BUILD_GAP)) return 'That circle is taken';
   return null;
 }
 
@@ -327,6 +394,13 @@ function apply(s: GameState, c: Command) {
     const b = buildingById(s, id);
     return b && b.owner === p.id && b.built >= 1 ? b : null;
   };
+  /** A captured camp serves everyone on the team. */
+  const held = (id: number, kind: BuildingKind) => {
+    const b = buildingById(s, id);
+    return b && b.kind === kind && b.team === p.team ? b : null;
+  };
+  /** The living workers of this player among some units, each once. */
+  const crewOf = (ids: number[]) => workersOf(s, p.id).filter((w) => isAlive(w) && ids.includes(w.id));
   const isLane = (l: unknown): l is Lane => l === 'top' || l === 'bottom';
   const hero = heroOf(s, p.id);
 
@@ -340,11 +414,42 @@ function apply(s: GameState, c: Command) {
       const crew = workersOf(s, p.id);
       const others = crew.filter((w) => w.job !== c.job);
       if (!others.length) return;
-      // Take from the busiest other job, and prefer someone with empty hands.
+      // Take from the busiest other job, and prefer someone the player hasn't placed, with empty hands.
       const hands = (w: Unit) => crew.filter((m) => m.job === w.job).length;
-      others.sort((a, b) => hands(b) - hands(a) || Number(!!a.carry) - Number(!!b.carry) || a.id - b.id);
+      others.sort((a, b) => hands(b) - hands(a) || Number(!!a.post) - Number(!!b.post) || Number(!!a.carry) - Number(!!b.carry) || a.id - b.id);
       others[0].job = c.job;
+      others[0].post = null;
       if (others[0].order.kind !== 'build') setOrder(others[0], { kind: 'idle' });
+      return;
+    }
+    case 'sendWorkers': {
+      if (!Number.isFinite(c.x) || !Number.isFinite(c.z)) return;
+      const crew = crewOf(c.workers);
+      crew.forEach((w, i) => {
+        // Side by side, or a group would end up looking like one worker.
+        const a = (i / crew.length) * Math.PI * 2;
+        const beside = { x: c.x + Math.cos(a) * 1.6, z: c.z + Math.sin(a) * 1.6 };
+        if (isIdle(s, w)) w.job = null;
+        const at = crew.length === 1 || isBlocked(beside) ? { x: c.x, z: c.z } : beside;
+        setOrder(w, { kind: 'move', ...at });
+        w.path = findPath(w, at);
+        w.post = at;
+      });
+      sendBuilders(s, crew);
+      return;
+    }
+    case 'workersGather': {
+      const spot = NODES[c.node];
+      if (!spot) return;
+      const problem = gatherProblem(s, c.node);
+      if (problem) return refuse(problem);
+      const crew = crewOf(c.workers);
+      for (const w of crew) {
+        setOrder(w, { kind: 'gather', node: c.node });
+        w.job = spot.res;
+        w.post = { x: spot.x, z: spot.z };
+      }
+      sendBuilders(s, crew);
       return;
     }
     case 'build': {
@@ -353,8 +458,7 @@ function apply(s: GameState, c: Command) {
       if (problem) return refuse(problem);
       if (!pay(BUILDINGS[c.kind].cost)) return;
       const lane = isLane(c.lane) ? c.lane : c.x + c.z < 0 ? 'top' : 'bottom';
-      // Towers always stand in the middle of their circle.
-      addBuilding(s, c.kind, p.team, p.id, (c.kind === 'tower' && towerSpot(c)) || c, lane);
+      addBuilding(s, c.kind, p.team, p.id, circleAt(c)!, lane);
       return;
     }
     case 'train': {
@@ -368,8 +472,32 @@ function apply(s: GameState, c: Command) {
       return;
     }
     case 'setLane': {
-      const b = mine(c.building);
+      const b = mine(c.building) ?? held(c.building, 'mercs');
       if (b && isLane(c.lane)) b.lane = c.lane;
+      return;
+    }
+    case 'hire': {
+      const b = held(c.building, 'mercs');
+      if (!b || !(MERCS as readonly string[]).includes(c.unit)) return;
+      const { squad, cost } = SOLDIERS[c.unit];
+      if (b.cooldown > 0) refuse(`The next band is ready in ${Math.ceil(b.cooldown)} seconds`);
+      else if (armySize(s, p.id) + squad > ARMY_MAX) refuse(`No room for ${squad} more. Your army holds ${ARMY_MAX}`);
+      else if (pay(cost)) {
+        b.cooldown = HIRE_WAIT;
+        for (const u of deploy(s, b, c.unit, p.id)) setOrder(u, { kind: 'march', lane: b.lane, next: firstStop(b, b.lane, p.team) });
+      }
+      return;
+    }
+    case 'raid': {
+      const b = held(c.building, 'raiders');
+      const target = buildingById(s, c.target);
+      if (!b || !target) return;
+      if (!canRaid(target, p.team)) refuse('Raiders only attack camps the enemy has captured');
+      else if (b.cooldown > 0) refuse(`The next raiding party is ready in ${Math.ceil(b.cooldown)} seconds`);
+      else {
+        b.cooldown = RAID_WAIT;
+        for (const u of deploy(s, b, 'raider', p.id)) setOrder(u, { kind: 'raid', target: target.id, home: b.id });
+      }
       return;
     }
     case 'upgrade': {
@@ -384,7 +512,7 @@ function apply(s: GameState, c: Command) {
       return;
     }
     case 'learn': {
-      if (!Object.hasOwn(SPELLS, c.spell)) return;
+      if (!SLOTS.includes(c.spell)) return;
       const problem = learnProblem(p, c.spell);
       if (problem) return refuse(problem);
       p.points--;
@@ -396,6 +524,7 @@ function apply(s: GameState, c: Command) {
   if (!isAlive(hero)) return;
   if (c.type === 'recall') {
     if (hero.recall > 0) return;
+    if (p.busy) return refuse(stillBusy(p));
     setOrder(hero, { kind: 'idle' });
     hero.recall = RECALL_SECONDS;
     return;
@@ -403,7 +532,7 @@ function apply(s: GameState, c: Command) {
   hero.recall = 0; // any other order breaks it off
   switch (c.type) {
     case 'cast':
-      if (Object.hasOwn(SPELLS, c.spell) && Number.isFinite(c.x) && Number.isFinite(c.z)) cast(s, p, hero, c.spell, c, refuse);
+      if (SLOTS.includes(c.spell) && Number.isFinite(c.x) && Number.isFinite(c.z)) cast(s, p, hero, c.spell, c, refuse);
       return;
     case 'stop':
       setOrder(hero, { kind: 'idle' });
@@ -417,7 +546,7 @@ function apply(s: GameState, c: Command) {
     case 'attack': {
       const t = targetById(s, c.target);
       // Buildings don't move, so one seen before can be attacked again through the fog.
-      if (t && isAlive(t) && t.team !== hero.team && (isBuilding(t) || canSee(s, hero.team, t))) setOrder(hero, { kind: 'attack', target: t.id });
+      if (t && isAlive(t) && t.team !== hero.team && !isUnclaimed(t) && (isBuilding(t) || canSee(s, hero.team, t))) setOrder(hero, { kind: 'attack', target: t.id });
       return;
     }
     case 'gather':
@@ -429,11 +558,11 @@ function apply(s: GameState, c: Command) {
 // ---------------------------------------------------------------- levels and spells
 
 /** Why a player can't raise a spell now, or null if they can. */
-export function learnProblem(p: Player, spell: SpellKind): string | null {
+export function learnProblem(p: Player, spell: Slot): string | null {
   const rank = p.spells[spell];
   if (p.points <= 0) return 'No spell points left. Reach the next level first';
   if (rank >= SPELL_RANKS) return 'Already at the highest rank';
-  if (spell === 'execute' && p.level < SPELLS.execute.needs[rank]) return `Needs hero level ${SPELLS.execute.needs[rank]}`;
+  if (spell === 'r' && p.level < ULTIMATE_LEVELS[rank]) return `Needs level ${ULTIMATE_LEVELS[rank]}`;
   return null;
 }
 
@@ -449,83 +578,36 @@ function gainXp(s: GameState, p: Player, amount: number) {
   if (p.level >= LEVEL_MAX) p.xp = 0;
 }
 
-/** Enemies a spell can touch: units only, never buildings. */
-const spellTargets = (s: GameState, hero: Unit) => s.units.filter((o) => o.team !== hero.team && isAlive(o));
-
-/** The enemy Execute would hit when aimed at a point. */
-export function executeTarget(s: GameState, hero: Unit, aim: Point): Unit | undefined {
-  const near = (o: Unit) => dist(o, aim) - radiusOf(o);
-  return spellTargets(s, hero)
-    .filter((o) => dist(o, hero) - radiusOf(o) - HERO.radius < SPELLS.execute.range && near(o) < 4 && canSee(s, hero.team, o))
-    .sort((a, b) => near(a) - near(b))[0];
-}
-
-/** Who a cleave or thrust would hit when aimed at a point. */
-export function spellHits(s: GameState, hero: Unit, spell: 'cleave' | 'thrust', aim: Point): Unit[] {
-  const a = Math.atan2(aim.x - hero.x, aim.z - hero.z);
-  const [dx, dz] = [Math.sin(a), Math.cos(a)];
-  return spellTargets(s, hero).filter((o) => {
-    const [x, z] = [o.x - hero.x, o.z - hero.z];
-    const r = radiusOf(o);
-    const ahead = x * dx + z * dz;
-    if (spell === 'thrust') return ahead > 0 && ahead - r < SPELLS.thrust.range && Math.abs(x * dz - z * dx) - r < SPELLS.thrust.width / 2;
-    const d = Math.hypot(x, z);
-    return d - r < SPELLS.cleave.range && (d < r + HERO.radius || Math.acos(Math.min(1, ahead / d)) < SPELLS.cleave.arc / 2);
-  });
-}
-
-function cast(s: GameState, p: Player, hero: Unit, spell: SpellKind, aim: Point, refuse: (why: string) => void) {
-  const rank = p.spells[spell];
-  const st = SPELLS[spell];
-  if (!rank) return refuse(`${st.name} is not learned yet`);
-  if (hero.dash) return;
-  if (p.cooldowns[spell] > 0) return refuse(`${st.name} is not ready`);
-  if (p.mana < st.mana) return refuse('Not enough mana');
-  const target = spell === 'execute' ? executeTarget(s, hero, aim) : undefined;
-  if (spell === 'execute' && !target) return refuse('No enemy there in reach');
-  p.mana -= st.mana;
-  p.cooldowns[spell] = st.cooldown[rank - 1];
-  face(hero, target ?? aim);
-  if (spell !== 'dash') hero.revealed = REVEAL_SECONDS;
-  const [dx, dz] = [Math.sin(hero.facing), Math.cos(hero.facing)];
-  const reach = spell === 'dash' ? SPELLS.dash.distance[rank - 1] : SPELLS[spell].range;
-  s.events.push({ type: 'cast', player: p.id, spell, x: hero.x, z: hero.z, facing: hero.facing, reach, to: { x: (target ?? aim).x, z: (target ?? aim).z } });
-
-  if (spell === 'dash') hero.dash = { x: dx, z: dz, left: reach };
-  else if (target) {
-    // The killing blow ignores armor.
-    if (target.hp < target.maxHp * SPELLS.execute.below) blows.push({ by: hero, target, damage: Infinity });
-    else strike(s, hero, target, target.maxHp * SPELLS.execute.share, false);
-  } else if (spell !== 'execute') {
-    for (const o of spellHits(s, hero, spell, aim)) strike(s, hero, o, SPELLS[spell].damage[rank - 1] * counter('hero', o.kind), false);
-  }
-}
-
-/** Dashes pass through units but stop at walls. */
-function runDash(u: Unit) {
+/** Dashes pass through units but stop at walls. Only a leap goes over them. */
+function runDash(s: GameState, u: Unit) {
   const d = u.dash!;
-  let go = Math.min(d.left, SPELLS.dash.speed * DT);
+  const leap = leapOf(s, u);
+  if (leap && leap.off > 1e-9) return;
+  let go = Math.min(d.left, d.speed * DT);
   d.left -= go;
   while (go > 0) {
     const n = Math.min(go, 0.4);
     const at = { x: u.x + d.x * n, z: u.z + d.z * n };
-    if (isBlocked(at)) { d.left = 0; break; }
+    if (!leap && isBlocked(at)) { d.left = 0; break; }
     u.x = at.x;
     u.z = at.z;
     go -= n;
   }
-  if (d.left > 1e-6) return;
+  if (d.left > 1e-6 || (leap && leap.down > 1e-9)) return;
   u.dash = null;
   // Old paths start from the wrong place now.
   u.path = u.order.kind === 'move' ? findPath(u, u.order) : [];
   u.goal = null;
   u.repath = 0;
+  if (d.land) landDash(s, u, d.land.slot, d.land.rank);
 }
 
-/** Wizard towers reach their own surroundings and the ground around their keep. They aim at whoever has the most company, and the spell lands a moment later. */
+/** Wizard towers reach their own surroundings, and those at the gates also the ground around their keep. They aim at whoever has the most company, and the spell lands a moment later. */
 function castMeteor(s: GameState, b: Building) {
-  const foes = s.units.filter((u) => u.team === enemyOf(b.team) && isAlive(u) && canSee(s, b.team, u)
-    && (dist(u, b) - radiusOf(u) < BUILDINGS[b.kind].range || dist(u, BASES[b.team]) < METEOR.keepRange));
+  const { team } = b;
+  if (team === 'neutral') return;
+  const foes = s.units.filter((u) => u.team === enemyOf(team) && isAlive(u) && canSee(s, team, u)
+    && (dist(u, b) - radiusOf(u) < BUILDINGS[b.kind].range || (b.claim === null && dist(u, BASES[team]) < METEOR.keepRange)));
   let best: Unit | undefined;
   let most = 0;
   for (const u of foes) {
@@ -534,19 +616,19 @@ function castMeteor(s: GameState, b: Building) {
   }
   if (!best) return;
   b.cooldown = BUILDINGS[b.kind].attackEvery;
-  s.meteors.push({ id: s.nextId++, x: best.x, z: best.z, team: b.team, by: b.id, left: METEOR.delay });
+  s.meteors.push({ id: s.nextId++, x: best.x, z: best.z, team, by: b.id, left: METEOR.delay });
 }
 
 function dropMeteors(s: GameState) {
   s.meteors = s.meteors.filter((m) => {
     const by = buildingById(s, m.by);
-    if (!by) return false; // the wizard fell first
+    if (by?.team !== m.team) return false; // the wizard fell first
     m.left -= DT;
     if (m.left > 0) return true;
     s.events.push({ type: 'meteor', x: m.x, z: m.z });
     for (const u of s.units) {
       if (u.team !== enemyOf(m.team) || !isAlive(u) || dist(u, m) - radiusOf(u) * 0.5 > METEOR.radius) continue;
-      blows.push({ by, target: u, damage: u.kind === 'hero' ? u.maxHp * METEOR.heroShare : Infinity });
+      blow(by, u, u.kind === 'hero' ? u.maxHp * METEOR.heroShare : Infinity);
     }
     return false;
   });
@@ -557,7 +639,7 @@ const canTrain = (b: Building, unit: SoldierKind) => (BUILDINGS[b.kind].trains a
 function train(s: GameState, p: Player, b: Building, unit: SoldierKind, refuse: (why: string) => void) {
   if (!canTrain(b, unit)) return;
   if (b.queue.length >= QUEUE_MAX) refuse('The queue is full');
-  else if (armySize(s, p.id) >= ARMY_MAX) refuse(`Your army is full at ${ARMY_MAX}`);
+  else if (armySize(s, p.id) + SOLDIERS[unit].squad > ARMY_MAX) refuse(`No room for ${SOLDIERS[unit].squad} more. Your army holds ${ARMY_MAX}`);
   else if (!spend(s, p.id, SOLDIERS[unit].cost)) refuse(shortOf(s, p, SOLDIERS[unit].cost));
   else b.queue.push({ unit, left: SOLDIERS[unit].trainSeconds });
 }
@@ -580,13 +662,15 @@ export function step(s: GameState, commands: Command[] = []) {
     }
   }
   for (const p of s.players) {
-    for (const k of SPELL_KINDS) p.cooldowns[k] = Math.max(0, p.cooldowns[k] - DT);
+    for (const k of SLOTS) p.cooldowns[k] = Math.max(0, p.cooldowns[k] - DT);
+    if (p.busy && (p.busy.left -= DT) <= 1e-9) p.busy = null;
     const h = heroOf(s, p.id);
-    if (!isAlive(h)) continue;
-    const share = dist(h, FOUNTAINS[p.team]) < FOUNTAIN.range ? FOUNTAIN.heal * HERO.mana : 0;
+    if (!isAlive(h)) { p.busy = null; continue; }
+    const share = inFountain(p.team, h) ? FOUNTAIN.heal * HERO.mana : 0;
     p.mana = Math.min(HERO.mana, p.mana + (HERO.manaRegen + share) * DT);
   }
   sendBuilders(s);
+  for (const b of s.buildings) if (b.claim !== null) runClaim(s, b);
   for (const b of s.buildings) if (isAlive(b) && b.built >= 1) runBuilding(s, b);
 
   for (const u of s.units) {
@@ -595,7 +679,9 @@ export function step(s: GameState, commands: Command[] = []) {
       if (u.respawn <= 0) revive(s, u);
     }
     if (!isAlive(u)) continue;
-    u.cooldown = Math.max(0, u.cooldown - DT);
+    runFx(u);
+    if (!isAlive(u)) continue;
+    u.cooldown = Math.max(0, u.cooldown - DT * (1 + power(u, 'frenzy')));
     u.repath = Math.max(0, u.repath - DT);
     u.revealed = Math.max(0, u.revealed - DT);
     u.working = false;
@@ -603,17 +689,21 @@ export function step(s: GameState, commands: Command[] = []) {
       u.buffs[k]! -= DT;
       if (u.buffs[k]! <= 0) delete u.buffs[k];
     }
-    if (isMonster(u)) thinkMonster(s, u);
+    if (u.dash) runDash(s, u);
+    else if (has(u, 'stun') || isWindingUp(s, u)) u.recall = 0;
+    else if (isMonster(u)) thinkMonster(s, u);
+    else if (isPet(u)) thinkPet(s, u);
     else if (u.kind === 'worker') thinkWorker(s, u);
-    else if (u.dash) runDash(u);
     else if (u.recall > 0) runRecall(s, u);
     else if (u.kind === 'hero') thinkHero(s, u);
     else thinkSoldier(s, u);
     if (u.kind === 'hero') u.hp = Math.min(u.maxHp, u.hp + healingOf(s, u) * DT);
-    if (u.team !== 'neutral' && dist(u, FOUNTAINS[u.team]) < FOUNTAIN.range) {
+    if (u.team !== 'neutral' && inFountain(u.team, u)) {
       u.hp = Math.min(u.maxHp, u.hp + u.maxHp * FOUNTAIN.heal * DT);
     }
   }
+  runShots(s);
+  runZones(s);
   dropMeteors(s);
   landBlows(s);
   separate(s);
@@ -621,16 +711,20 @@ export function step(s: GameState, commands: Command[] = []) {
   s.units = s.units.filter((u) => isAlive(u) || u.kind === 'hero');
   s.buildings = s.buildings.filter(isAlive);
 
-  s.nodes.forEach((n, i) => {
-    if (n.amount > 0) return;
-    n.regrow -= DT;
-    if (n.regrow <= 0) { n.amount = NODES[i].amount; n.regrow = 0; }
-  });
+  const guarded = new Set(s.units.map((u) => u.camp));
   s.camps.forEach((c, i) => {
-    if (s.units.some((u) => u.camp === i)) return;
-    if (c.respawn <= 0) c.respawn = CAMP_RESPAWN;
+    if (guarded.has(i)) return;
+    if (CAMPS[i].kind === 'boss') {
+      if (s.tick % (BOSS_CAMP.every * TICK_RATE) === 0) fillCamp(s, i);
+      return;
+    }
+    const post = CAMPS[i].outpost;
+    const b = post && post !== 'guardhouse' ? s.buildings.find((o) => o.camp === i) : undefined;
+    if (b && b.team !== 'neutral') return; // no guards come back while someone holds it
+    if (c.respawn <= 0) { c.respawn = CAMP_RESPAWN; c.cleared = !!b; }
+    if (b?.claim) return; // nor in the middle of a capture
     c.respawn -= DT;
-    if (c.respawn <= 0) { c.respawn = 0; fillCamp(s, i); }
+    if (c.respawn <= 0) { c.respawn = 0; c.cleared = false; fillCamp(s, i); }
   });
 }
 
@@ -660,22 +754,77 @@ function runRecall(s: GameState, u: Unit) {
 
 // ---------------------------------------------------------------- buildings
 
-/** Every unfinished building gets its owner's nearest free worker. */
-function sendBuilders(s: GameState) {
+/** Every unfinished building gets its owner's nearest free worker. Those who were just told to do something else are left out. */
+function sendBuilders(s: GameState, except: Unit[] = []) {
   for (const b of s.buildings) {
     if (b.built >= 1 || b.owner === null) continue;
     if (s.units.some((u) => u.order.kind === 'build' && u.order.building === b.id)) continue;
-    const free = workersOf(s, b.owner).filter((w) => w.order.kind !== 'build');
+    const free = workersOf(s, b.owner).filter((w) => w.order.kind !== 'build' && w.order.kind !== 'move' && !except.includes(w));
     if (!free.length) continue;
     const nearest = free.reduce((a, c) => (dist(c, b) < dist(a, b) ? c : a));
     setOrder(nearest, { kind: 'build', building: b.id });
   }
 }
 
+/** How close to stand and for how long, or null for what isn't won by standing there. */
+export const claimOf = (kind: BuildingKind) => (kind === 'wizard' ? CLAIM : kind === 'mercs' || kind === 'raiders' || kind === 'supplies' ? CAPTURE : null);
+
+/** Heroes in the circle of an unclaimed tower or a cleared camp win it over, unless both teams are there. Left alone, it forgets. */
+function runClaim(s: GameState, b: Building) {
+  const rule = claimOf(b.kind);
+  if (b.team !== 'neutral' || !rule || (b.camp !== null && !s.camps[b.camp].cleared)) return;
+  const here = (team: Team) => s.units.some((u) => u.kind === 'hero' && u.team === team && isAlive(u) && dist(u, b) < rule.range);
+  const [good, evil] = [here('good'), here('evil')];
+  if (good && evil) return;
+  const step = DT / rule.seconds;
+  const claim = b.claim!;
+  b.claim = good ? Math.min(1, claim + step) : evil ? Math.max(-1, claim - step) : Math.sign(claim) * Math.max(0, Math.abs(claim) - step);
+  if (Math.abs(b.claim) > 1 - 1e-9) passOn(s, b, b.claim > 0 ? 'good' : 'evil');
+}
+
+/** A halfway tower or an outpost changes hands. It is never destroyed, only won and lost. */
+function passOn(s: GameState, b: Building, team: Building['team']) {
+  s.events.push({ type: 'claimed', kind: b.kind, team, from: b.team, x: b.x, z: b.z });
+  b.team = team;
+  b.claim = team === 'good' ? 1 : team === 'evil' ? -1 : 0;
+  b.hp = BUILDINGS[b.kind].hp;
+  b.cooldown = b.kind === 'guardhouse' ? FORT_GOLD.seconds : 0;
+  if (b.camp === null) return;
+  s.camps[b.camp] = { respawn: b.kind === 'guardhouse' || team !== 'neutral' ? 0 : b.kind === 'supplies' ? SUPPLIES_RETURN : GUARDS_RETURN, cleared: false };
+  const { holds } = CAMPS[b.camp];
+  if (holds && team !== 'neutral') payTeam(s, team, holds, SUPPLIES[holds], b);
+  if (b.kind !== 'guardhouse') return;
+  // The old garrison leaves, and archers of the new owner take the walls.
+  for (const u of s.units) if (u.camp === b.camp) u.hp = 0;
+  fillCamp(s, b.camp);
+}
+
+/** Whether a team's raiders may go for this. */
+export const canRaid = (b: Building, team: Team) => (b.kind === 'mercs' || b.kind === 'raiders' || b.kind === 'supplies') && b.team === enemyOf(team);
+
+/** Pays the whole team, and it counts as gathered by everyone on it in equal parts. */
+function payTeam(s: GameState, team: Team, res: Resource, amount: number, at: Point) {
+  const crew = s.players.filter((p) => p.team === team);
+  if (!crew.length) return;
+  s.stock[team][res] += amount;
+  for (const p of crew) p.gathered[res] += amount / crew.length;
+  s.events.push({ type: 'deliver', team, player: crew[0].id, res, amount, x: at.x, z: at.z });
+}
+
 function runBuilding(s: GameState, b: Building) {
   const st = BUILDINGS[b.kind];
   b.cooldown = Math.max(0, b.cooldown - DT);
   if (b.kind === 'wizard' && b.cooldown <= 0) castMeteor(s, b);
+  if (b.kind === 'guardhouse') {
+    if (b.team !== 'neutral') { 
+      if (b.cooldown <= 0) {
+        b.cooldown = FORT_GOLD.seconds;
+        payTeam(s, b.team, 'gold', FORT_GOLD.amount, CAMPS[b.camp!]);
+      }
+    }
+    // Its garrison mends it once whoever attacked has gone.
+    else if (b.hp < st.hp && !s.units.some((u) => u.team !== 'neutral' && isAlive(u) && dist(u, b) < 30)) b.hp = Math.min(st.hp, b.hp + st.hp * 0.05 * DT);
+  }
   if (st.damage && b.cooldown <= 0) {
     const t = nearestEnemy(s, b, st.range, (o) => !isBuilding(o));
     if (t) {
@@ -683,20 +832,31 @@ function runBuilding(s: GameState, b: Building) {
       strike(s, b, t, st.damage * counter(b.kind, t.kind), true);
     }
   }
-  if (b.owner === null) return;
+  if (b.owner === null || b.team === 'neutral') return;
   const p = s.players[b.owner];
   if (b.repeat && !b.queue.length) train(s, p, b, b.repeat, () => {});
   if (!b.queue.length) return;
   b.queue[0].left -= DT;
   if (b.queue[0].left > 0) return;
   const { unit } = b.queue.shift()!;
-  const lane = LANES[b.lane];
-  const toward = lane[firstStop(b, b.lane, b.team)];
+  for (const u of deploy(s, b, unit, b.owner)) setOrder(u, { kind: 'march', lane: b.lane, next: firstStop(b, b.lane, b.team) });
+}
+
+/** A squad steps out of a building, on the side of its lane. */
+function deploy(s: GameState, b: Building, unit: SoldierKind, owner: number): Unit[] {
+  const { team } = s.players[owner];
+  const toward = LANES[b.lane][firstStop(b, b.lane, team)];
   const d = Math.max(1, dist(b, toward));
-  const out = st.radius + 2;
-  const at = nearestFree({ x: b.x + ((toward.x - b.x) / d) * out, z: b.z + ((toward.z - b.z) / d) * out });
-  const u = addUnit(s, unit, b.team, b.owner, at);
-  setOrder(u, { kind: 'march', lane: b.lane, next: firstStop(b, b.lane, b.team) });
+  const out = BUILDINGS[b.kind].radius + 2;
+  const [ahead, aside] = [(toward.x - b.x) / d, (toward.z - b.z) / d];
+  const { squad, radius } = SOLDIERS[unit];
+  // Two by two, the front pair first, so nobody appears on top of anyone.
+  return Array.from({ length: squad }, (_, i) => {
+    const far = out + Math.floor((squad - 1 - i) / 2) * radius * 2.4;
+    const side = squad === 1 ? 0 : (i % 2 ? 1.2 : -1.2) * radius;
+    const at = nearestFree({ x: b.x + ahead * far - aside * side, z: b.z + aside * far + ahead * side });
+    return addUnit(s, unit, team, owner, at);
+  });
 }
 
 /** The lane point to head for first: the next one towards the enemy from here. */
@@ -705,6 +865,8 @@ function firstStop(from: Point, lane: Lane, team: Team): number {
   let near = 0;
   points.forEach((p, i) => { if (dist(p, from) < dist(points[near], from)) near = i; });
   const on = team === 'good' ? 1 : -1;
+  // The ends of a lane are the keeps. Nobody sets out for the middle of their own.
+  near = team === 'good' ? Math.max(1, near) : Math.min(points.length - 2, near);
   const next = Math.max(0, Math.min(points.length - 1, near + on));
   // Skip the nearest point only when it is behind us.
   return dist(from, points[next]) < dist(points[near], points[next]) ? next : near;
@@ -715,6 +877,7 @@ function keepOutOfBuildings(s: GameState, u: Unit) {
   for (const b of s.buildings) {
     if (b.kind === 'keep') continue; // path finding already goes around these
     const need = BUILDINGS[b.kind].radius + statsOf(u).radius * 0.8;
+    if (Math.abs(u.x - b.x) >= need || Math.abs(u.z - b.z) >= need) continue;
     const d = dist(u, b);
     if (d >= need) continue;
     const nx = d > 1e-3 ? (u.x - b.x) / d : 1;
@@ -730,7 +893,7 @@ function keepOutOfBuildings(s: GameState, u: Unit) {
 
 // ---------------------------------------------------------------- moving and fighting
 
-function face(u: Unit, p: Point) {
+export function face(u: Unit, p: Point) {
   if (p.x !== u.x || p.z !== u.z) u.facing = Math.atan2(p.x - u.x, p.z - u.z);
 }
 
@@ -754,7 +917,7 @@ function walk(s: GameState, u: Unit) {
 }
 
 /** Walk until within `reach` of a point. True once there. */
-function approach(s: GameState, u: Unit, goal: Point, reach: number): boolean {
+export function approach(s: GameState, u: Unit, goal: Point, reach: number): boolean {
   if (dist(u, goal) <= reach) {
     u.path = [];
     return true;
@@ -771,48 +934,62 @@ function approach(s: GameState, u: Unit, goal: Point, reach: number): boolean {
   return false;
 }
 
-function fight(s: GameState, u: Unit, target: Unit | Building) {
+export function fight(s: GameState, u: Unit, target: Unit | Building) {
   const st = statsOf(u);
   if (!approach(s, u, target, st.range + st.radius + radiusOf(target))) return;
   face(u, target);
   if (u.cooldown > 0) return;
   u.cooldown = st.attackEvery;
-  strike(s, u, target, damageOf(s, u) * counter(u.kind, target.kind), st.range > 5);
+  strike(s, u, target, damageOf(s, u) * counter(u.kind, target.kind), st.range > 5, power(u, 'leech'));
 }
 
-function strike(s: GameState, by: Unit | Building, target: Unit | Building, damage: number, ranged: boolean) {
-  if (!isBuilding(by) && by.kind === 'hero') by.revealed = REVEAL_SECONDS;
-  blows.push({ by, target, damage: damage * (isBuilding(target) ? 1 : damageTaken(s, target)) });
+export function strike(s: GameState, by: Unit | Building, target: Unit | Building, damage: number, ranged: boolean, drain = 0) {
+  if (!isBuilding(by)) {
+    by.revealed = REVEAL_SECONDS;
+    delete by.fx.hidden;
+  }
+  blow(by, target, damage * (isBuilding(target) ? 1 : damageTaken(s, target)), drain);
   s.events.push({ type: 'hit', target: target.id, by: by.id, ranged });
 }
 
 /** Blows struck this tick. They all land together at the end, so nobody gains by acting first. */
-let blows: Array<{ by: Unit | Building; target: Unit | Building; damage: number }> = [];
+let blows: Array<{ by: Unit | Building; target: Unit | Building; damage: number; drain: number }> = [];
+/** Queue plain damage. `drain` is the share of it that heals whoever dealt it. */
+export const blow = (by: Unit | Building, target: Unit | Building, damage: number, drain = 0) => { blows.push({ by, target, damage, drain }); };
 
 function landBlows(s: GameState) {
-  for (const { by, target, damage } of blows) {
-    if (!isAlive(target)) continue;
+  for (const { by, target, damage: full, drain } of blows) {
+    if (!isAlive(target) || isUnclaimed(target)) continue;
+    const damage = isBuilding(target) ? full : soak(target, full);
+    if (drain && !isBuilding(by) && isAlive(by)) by.hp = Math.min(by.maxHp, by.hp + Math.min(damage, target.hp) * drain);
     target.hp -= damage;
     if (!isBuilding(target)) target.recall = 0;
     if (target.hp <= 0) kill(s, target, by);
-    else if (!isBuilding(target) && isMonster(target) && !isBuilding(by) && by.kind === 'hero') rouse(s, target, by);
+    else if (isBuilding(by)) continue;
+    else if (isBuilding(target)) { if (target.team === 'neutral') rouse(s, target.camp!, by); }
+    // The buff camps and bosses only mind heroes.
+    else if (target.team === 'neutral' && (by.kind === 'hero' || CAMPS[target.camp!].outpost)) rouse(s, target.camp!, by, target);
   }
   blows = [];
 }
 
 function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
+  if (isBuilding(t) && t.claim !== null) {
+    if (by.owner !== null) earn(s, by.owner, 'gold', BUILDINGS[t.kind].bounty, t);
+    return passOn(s, t, t.kind === 'guardhouse' ? by.team : 'neutral');
+  }
   t.hp = 0;
   s.events.push({ type: 'death', id: t.id, kind: t.kind, team: t.team, owner: t.owner, by: by.owner, x: t.x, z: t.z });
   const slayer = !isBuilding(by) && by.kind === 'hero' ? by : null;
   if (isBuilding(t)) {
-    if (t.kind === 'keep') s.winner = enemyOf(t.team);
+    if (t.kind === 'keep') s.winner = enemyOf(t.team as Team);
     // Anyone's kill pays for a building, because rams do most of that work.
     // Unfinished ones pay nothing, or they would be free gold.
     else if (by.owner !== null && t.built >= 1) earn(s, by.owner, 'gold', BUILDINGS[t.kind].bounty, t);
     return;
   }
   if (by.owner !== null) {
-    const xp = isSoldier(t) ? SOLDIERS[t.kind].xp : XP[t.kind as keyof typeof XP];
+    const xp = isSoldier(t) ? SOLDIERS[t.kind].xp : isPet(t) ? XP.pet : XP[t.kind as 'hero' | 'worker' | MonsterKind];
     gainXp(s, s.players[by.owner], xp * (slayer ? 1 : XP_ARMY_SHARE));
   }
   if (t.kind === 'hero') {
@@ -822,6 +999,7 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
     t.carry = null;
     t.buffs = {};
     t.dash = null;
+    t.fx = {};
     t.recall = 0;
     t.revealed = 0;
     setOrder(t, { kind: 'idle' });
@@ -831,13 +1009,18 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
     }
     return;
   }
+  // A gem goes to the team, whoever of them landed the blow.
+  if (isBoss(t.kind) && by.team !== 'neutral') {
+    s.gems[by.team] += BOSS_CAMP.gems;
+    s.events.push({ type: 'gem', team: by.team, amount: BOSS_CAMP.gems, x: t.x, z: t.z });
+  }
   // Only a hero's own final blow pays for ordinary kills.
   if (!slayer) return;
-  const bounty = t.kind === 'worker' ? 10 : (STATS[t.kind] as { bounty: number }).bounty;
+  const bounty = t.kind === 'worker' ? 10 : (statsOf(t) as unknown as { bounty: number }).bounty;
   earn(s, slayer.owner!, 'gold', bounty, t);
-  const buff = t.camp === null ? null : CAMPS[t.camp].buff;
+  const buff = isBoss(t.kind) ? BOSSES[t.kind].buff : t.camp === null ? null : CAMPS[t.camp].buff;
   if (buff && !s.units.some((o) => o.camp === t.camp && isAlive(o))) {
-    const lucky = buff === 'ogre' ? s.players.filter((p) => p.team === slayer.team) : [s.players[slayer.owner!]];
+    const lucky = isBoss(t.kind) ? s.players.filter((p) => p.team === slayer.team) : [s.players[slayer.owner!]];
     for (const p of lucky) {
       const h = heroOf(s, p.id);
       if (!isAlive(h)) continue;
@@ -847,18 +1030,27 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
   }
 }
 
-/** The closest enemy in sight whose edge is within range. Camp monsters and lane armies ignore each other. */
-function nearestEnemy(s: GameState, u: Unit | Building, range: number, wanted: (t: Unit | Building) => boolean = () => true) {
+/** The closest enemy in sight whose edge is within range. `minds` says who bothers with camps. */
+export function nearestEnemy(s: GameState, u: Unit | Building, range: number, wanted: (t: Unit | Building) => boolean = () => true) {
   let best: Unit | Building | undefined;
   let bestD = range;
+  const hero = !isBuilding(u) && u.kind === 'hero';
   const consider = (o: Unit | Building) => {
-    if (o.team === u.team || !isAlive(o) || !wanted(o)) return;
+    // Most things are far away, and this is the quickest way to tell. Nothing is wider than a keep.
+    if (Math.abs(o.x - u.x) > bestD + BUILDINGS.keep.radius || Math.abs(o.z - u.z) > bestD + BUILDINGS.keep.radius) return;
+    if (o.team === u.team || isUnclaimed(o) || !isAlive(o) || !wanted(o)) return;
     const d = dist(u, o) - radiusOf(o);
     if (d < bestD && canSee(s, u.team, o)) { best = o; bestD = d; }
   };
-  const neutralSeen = !isBuilding(u) && u.kind === 'hero';
-  for (const o of s.units) if (neutralSeen || o.team !== 'neutral') consider(o);
-  if (u.team !== 'neutral') for (const b of s.buildings) consider(b);
+  /** Heroes pick fights with camps. Everyone else only hits back at the guards of an outpost, and leaves archers on a wall alone. */
+  const minds = (o: Unit) => {
+    if (hero) return !isPeaceful(o);
+    if (o.kind === 'lookout') return !isBuilding(u) && u.team !== 'neutral' && statsOf(u).range > 5 && o.team !== 'neutral';
+    return o.team !== 'neutral' || (o.order.kind === 'attack' && !!CAMPS[o.camp!].outpost);
+  };
+  for (const o of s.units) if (minds(o)) consider(o);
+  // Armies stay on their way: only heroes and raiders go for outposts.
+  if (u.team !== 'neutral') for (const b of s.buildings) if (hero || b.camp === null) consider(b);
   return best;
 }
 
@@ -869,7 +1061,7 @@ function thinkHero(s: GameState, u: Unit) {
     if (!u.path.length) setOrder(u, { kind: 'idle' });
   } else if (o.kind === 'attack') {
     const t = targetById(s, o.target);
-    if (!t || !isAlive(t)) setOrder(u, { kind: 'idle' });
+    if (!t || !isAlive(t) || isUnclaimed(t)) setOrder(u, { kind: 'idle' });
     else if (isBuilding(t) || canSee(s, u.team, t)) fight(s, u, t);
     else if (dist(u, t) > SIGHT.hero * 1.2) setOrder(u, { kind: 'idle' }); // gone home, and nobody saw where
     else {
@@ -888,7 +1080,7 @@ function thinkHero(s: GameState, u: Unit) {
   } else {
     // Striking gives away a hero in tall grass, so they wait for an order.
     const lurking = isHidden(s, u);
-    const t = nearestEnemy(s, u, HERO.aggro, (e) => !lurking || e.team === 'neutral');
+    const t = nearestEnemy(s, u, statsOf(u).aggro, (e) => !lurking || e.team === 'neutral');
     if (t) setOrder(u, { kind: 'attack', target: t.id });
   }
 }
@@ -897,9 +1089,10 @@ function thinkHero(s: GameState, u: Unit) {
 function thinkSoldier(s: GameState, u: Unit) {
   const st = SOLDIERS[u.kind as SoldierKind];
   const o = u.order;
+  if (o.kind === 'raid') return thinkRaid(s, u, o);
   if (o.kind !== 'march') return;
   const current = u.target === null ? undefined : targetById(s, u.target);
-  let target = current && isAlive(current) && canSee(s, u.team, current) && dist(u, current) - radiusOf(current) < st.aggro + 6 ? current : undefined;
+  let target = current && isAlive(current) && !isUnclaimed(current) && canSee(s, u.team, current) && dist(u, current) - radiusOf(current) < st.aggro + 6 ? current : undefined;
   // Look around a few times a second, and always prefer enemies that can fight back over walls.
   if (!target || (isBuilding(target) && u.kind !== 'ram' && (s.tick + u.id) % 8 === 0)) {
     const unit = u.kind === 'ram' ? undefined : nearestEnemy(s, u, st.aggro, (t) => !isBuilding(t));
@@ -921,6 +1114,16 @@ function thinkSoldier(s: GameState, u: Unit) {
   if (approach(s, u, stop, o.next === last ? BUILDINGS.keep.radius + 8 : 5) && o.next !== last) o.next += u.team === 'good' ? 1 : -1;
 }
 
+/** Raiders ride for one camp, only stopping for whoever gets in their way. Once it is broken they go home and leave. */
+function thinkRaid(s: GameState, u: Unit, o: Order & { kind: 'raid' }) {
+  const target = buildingById(s, o.target);
+  if (target && canRaid(target, u.team as Team)) {
+    return fight(s, u, nearestEnemy(s, u, SOLDIERS.raider.aggro, (t) => !isBuilding(t) && t.kind !== 'worker') ?? target);
+  }
+  const home = buildingById(s, o.home);
+  if (!home || approach(s, u, home, radiusOf(home) + 3)) u.hp = 0;
+}
+
 function thinkWorker(s: GameState, u: Unit) {
   if (u.order.kind === 'build') {
     const b = buildingById(s, u.order.building);
@@ -938,12 +1141,23 @@ function thinkWorker(s: GameState, u: Unit) {
     }
     return;
   }
-  if (!u.job) return;
+  if (u.order.kind === 'move') {
+    walk(s, u);
+    if (u.path.length) return;
+    // From here on this is their place, even if walls kept them from the exact spot.
+    u.post = { x: u.x, z: u.z };
+    setOrder(u, { kind: 'idle' });
+  }
+  if (!u.job) {
+    const any = u.post && nodeNearest(s, u.post, null);
+    if (any === null) return;
+    u.job = NODES[any].res;
+  }
   const o = u.order;
   const node = o.kind === 'gather' ? o.node : null;
   const usable = node !== null && NODES[node].res === u.job && s.nodes[node].amount > 0 && !isGuarded(s, node);
   if (!usable) {
-    const next = pickNode(s, u, u.job);
+    const next = nextNode(s, u, u.job);
     if (next !== null) {
       const returning = u.returning;
       setOrder(u, { kind: 'gather', node: next });
@@ -959,7 +1173,7 @@ function thinkWorker(s: GameState, u: Unit) {
 }
 
 export function isGuarded(s: GameState, node: number): boolean {
-  return s.units.some((u) => isMonster(u) && isAlive(u) && dist(u, NODES[node]) < GUARD_RADIUS);
+  return s.units.some((u) => isMonster(u) && isAlive(u) && !isPeaceful(u) && dist(u, NODES[node]) < GUARD_RADIUS);
 }
 
 /** The team's closest place to hand over resources. */
@@ -973,8 +1187,10 @@ function dropOff(s: GameState, team: Team, from: Point): Point & { radius: numbe
   return best;
 }
 
+const LARGE_WALK = (WORKER.carry / WORKER.gatherPerSecond) * (1 / LARGE_NODE.speed - 1) * WORKER.speed / 2;
 /**
  * The best node with something left and no monsters: close to a drop-off, then close to the unit.
+ * A large node counts as farther away, by the walk that takes as long as the extra time spent at it.
  * With `near`, the closest one to that spot instead. Otherwise only on the unit's own half.
  */
 function pickNode(s: GameState, u: Unit, res: Resource, near?: Point): number | null {
@@ -984,9 +1200,36 @@ function pickNode(s: GameState, u: Unit, res: Resource, near?: Point): number | 
   NODES.forEach((n, i) => {
     if (n.res !== res || s.nodes[i].amount <= 0) return;
     if (!near && dist(n, BASES[team]) > dist(n, BASES[enemyOf(team)])) return;
-    const score = near ? dist(n, near) : dist(n, dropOff(s, team, n)) + dist(n, u) * 0.3;
+    const score = near ? dist(n, near) : dist(n, dropOff(s, team, n)) + dist(n, u) * 0.3 + (n.endless ? LARGE_WALK : 0);
     if (score < bestScore && !isGuarded(s, i)) { best = i; bestScore = score; }
   });
+  return best;
+}
+
+const nextNode = (s: GameState, u: Unit, job: Resource) => (u.post ? nodeNearest(s, u.post, job) : pickNode(s, u, job));
+
+/** Whether a worker stands around because there is nothing left for its job. */
+function isIdle(s: GameState, u: Unit): boolean {
+  const o = u.order;
+  if (!u.job || u.carry || o.kind === 'move' || o.kind === 'build') return false;
+  if (o.kind === 'gather' && s.nodes[o.node].amount > 0 && !isGuarded(s, o.node)) return false;
+  return nextNode(s, u, u.job) === null;
+}
+
+/** The node with something left and no monsters that is the shortest walk from a point, wherever on the map it is. Any kind will do when `res` is null. */
+function nodeNearest(s: GameState, from: Point, res: Resource | null): number | null {
+  const open = NODES.filter((n, i) => (!res || n.res === res) && s.nodes[i].amount > 0 && !isGuarded(s, i))
+    .map((n) => ({ n, straight: dist(n, from) }))
+    .sort((a, b) => a.straight - b.straight || a.n.id - b.n.id);
+  let best: number | null = null;
+  let shortest = Infinity;
+  for (const { n, straight } of open) {
+    if (straight >= shortest) break; // no walk is shorter than the straight line
+    let length = 0;
+    let at = from;
+    for (const p of [...findPath(from, n, n.radius + 2.8), n]) { length += dist(at, p); at = p; }
+    if (length < shortest) { best = n.id; shortest = length; }
+  }
   return best;
 }
 
@@ -1012,35 +1255,40 @@ function gather(s: GameState, u: Unit, node: number | null) {
   face(u, spot);
   u.working = true;
   const have = u.carry?.amount ?? 0;
-  const rate = st.gatherPerSecond * (spot.rich ? RICH_MULTIPLIER : 1);
-  const take = Math.min(rate * DT, n.amount, st.carry - have);
-  n.amount -= take;
-  if (n.amount < 1e-6) { n.amount = 0; n.regrow = NODE[spot.res].regrow; }
+  const take = Math.min(st.gatherPerSecond * (spot.endless ? LARGE_NODE.speed : 1) * DT, n.amount, st.carry - have);
+  if (!spot.endless) n.amount -= take;
+  if (n.amount < 1e-6) n.amount = 0;
   u.carry = { res: spot.res, amount: have + take };
   if (u.carry.amount >= st.carry - 1e-6) u.carry.amount = st.carry;
 }
 
-/** A struck camp turns on the hero, so nobody can wear it down from out of its sight. */
-function rouse(s: GameState, struck: Unit, by: Unit) {
-  if (struck.order.kind !== 'idle') return;
-  for (const g of s.units) if (g.camp === struck.camp && isAlive(g) && g.order.kind === 'idle') setOrder(g, { kind: 'attack', target: by.id });
+/** A struck camp turns on whoever did it, so nobody can wear it down from out of its sight. */
+function rouse(s: GameState, camp: number, by: Unit, struck?: Unit) {
+  if (struck && struck.order.kind !== 'idle') return;
+  for (const g of s.units) if (g.camp === camp && g.kind !== 'lookout' && isAlive(g) && g.order.kind === 'idle') setOrder(g, { kind: 'attack', target: by.id });
 }
 
-/** Camp monsters only care about heroes, and give up if led too far from home. */
+/** Guards of an outpost attack everyone, other camps only heroes, and raiders only whoever struck them. All give up if led too far from home. */
 function thinkMonster(s: GameState, u: Unit) {
-  const st = STATS[u.kind as MonsterKind];
+  if (u.kind === 'lookout') return thinkLookout(s, u);
+  const st = { leash: GOBLIN.leash, ...(statsOf(u) as { aggro: number; leash?: number }) };
   const home = CAMPS[u.camp!];
   if (u.order.kind === 'move') { // heading home after a chase, healing up
     u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.25 * DT);
-    if (approach(s, u, home, 2.5)) setOrder(u, { kind: 'idle' });
+    // Each has a place of its own, so they stand around the camp and not in a heap.
+    const place = monsterHome(u.camp!, s.units.filter((g) => g.camp === u.camp && g.kind === u.kind && g.id < u.id).length);
+    if (approach(s, u, place, home.outpost ? 1.5 : 2.5)) setOrder(u, { kind: 'idle' });
     return;
   }
   const o = u.order;
-  const t = o.kind === 'attack' ? unitById(s, o.target) : nearestEnemy(s, u, st.aggro, (x) => x.kind === 'hero');
+  // At rest, a few looks around each second are plenty.
+  if (o.kind !== 'attack' && (s.tick + u.id) % 4) return;
+  const t = o.kind === 'attack' ? unitById(s, o.target) : u.kind === 'raider' ? undefined
+    : nearestEnemy(s, u, st.aggro, (x) => x.kind === 'hero' || (!!home.outpost && !isBuilding(x)));
   if (t && !isBuilding(t) && isAlive(t) && dist(t, home) < st.leash) {
     if (o.kind !== 'attack') {
       // The whole camp joins in.
-      for (const g of s.units) if (g.camp === u.camp && g.order.kind === 'idle') setOrder(g, { kind: 'attack', target: t.id });
+      for (const g of s.units) if (g.camp === u.camp && g.kind !== 'lookout' && g.order.kind === 'idle') setOrder(g, { kind: 'attack', target: t.id });
     }
     fight(s, u, t);
   } else if (o.kind === 'attack') {
@@ -1048,9 +1296,19 @@ function thinkMonster(s: GameState, u: Unit) {
   }
 }
 
+/** An archer on a wall shoots whoever comes close and never climbs down. */
+function thinkLookout(s: GameState, u: Unit) {
+  if (u.cooldown > 0 || (s.tick + u.id) % 4) return;
+  const t = nearestEnemy(s, u, LOOKOUT.range, (o) => !isBuilding(o));
+  if (!t) return;
+  face(u, t);
+  u.cooldown = LOOKOUT.attackEvery;
+  strike(s, u, t, damageOf(s, u), true);
+}
+
 /** Nudge overlapping units apart. Workers pass through each other so they never jam. */
 function separate(s: GameState) {
-  const us = s.units.filter((u) => isAlive(u) && u.kind !== 'worker');
+  const us = s.units.filter((u) => isAlive(u) && u.kind !== 'worker' && u.kind !== 'lookout');
   for (let i = 0; i < us.length; i++) {
     for (let j = i + 1; j < us.length; j++) {
       const a = us[i];

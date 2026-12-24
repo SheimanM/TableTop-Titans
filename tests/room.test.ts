@@ -36,6 +36,23 @@ describe('room', () => {
     expect(guest.mySeat).toBe(1);
     expect(guest.lobby!.seats.map((s) => s?.name)).toEqual(['Ann', 'Bo', undefined, undefined]);
   });
+  it('lets everyone choose a warden that nobody else has', () => {
+    const host = new HostRoom('ABCDE', 'Ann');
+    const { guest } = join(host, 'Bo');
+    host.chooseWarden('kiru');
+    guest.chooseWarden('kiru');
+    expect(guest.lobby!.seats[2]!.warden).toBeNull();
+    guest.chooseWarden('morwen');
+    guest.chooseWarden('nobody' as 'morwen');
+    guest.takeSeat(3);
+    expect(guest.lobby!.seats.map((s) => s?.warden)).toEqual(['kiru', undefined, undefined, null]);
+    guest.chooseWarden('morwen');
+    host.start();
+    const picks = host.match!.state.players.map((p) => p.warden);
+    expect([picks[0], picks[3]]).toEqual(['kiru', 'morwen']);
+    expect(new Set(picks).size).toBe(4);
+    expect(guest.match!.state.players.map((p) => p.warden)).toEqual(picks);
+  });
   it('fills empty seats with computer players only when asked to', () => {
     const full = new HostRoom('ABCDE', 'Ann');
     join(full, 'Bo');
@@ -78,12 +95,12 @@ describe('online match', () => {
     const { guest } = join(host, 'Bo');
     host.set({ skill: 'normal' });
     host.start();
-    guest.send([{ player: 0, type: 'move', x: 0, z: 40 }, { player: 0, type: 'learn', spell: 'dash' }]);
+    guest.send([{ player: 0, type: 'move', x: 0, z: 40 }, { player: 0, type: 'learn', spell: 'e' }]);
     play(host, [guest], 3000);
     const [a, b] = [host.match!.state, guest.match!.state];
     // The guest's order moved the guest's own hero, whatever player it claimed to be.
-    expect(b.players[2].spells.dash).toBe(1);
-    expect(a.players[0].spells.dash).toBe(0);
+    expect(b.players[2].spells.e).toBe(1);
+    expect(a.players[0].spells.e).toBe(0);
     while (host.match!.state.tick > guest.match!.state.tick) { guest.heard = 0; guest.advance(() => {}); }
     expect(checksum(b)).toBe(checksum(a));
     expect(b.units.length).toBe(a.units.length);
@@ -105,7 +122,7 @@ describe('online match', () => {
     host.start();
     play(host, [guest], 200);
     link.close();
-    expect(host.lobby.seats[2]).toEqual({ name: 'Bo', here: false });
+    expect(host.lobby.seats[2]).toEqual({ name: 'Bo', here: false, warden: null });
     play(host, [], 1200);
     // A computer player stood in for them.
     expect(host.match!.state.players[2].points).toBe(0);
@@ -134,6 +151,13 @@ describe('messages from other browsers', () => {
     expect(cleanCommand({ type: 'move', x: null, z: 3 }, 1)).toBeNull();
     expect(cleanCommand({ type: 'build', kind: 'keep', x: 1, z: 1 }, 1)).toBeNull();
     expect(cleanCommand({ type: '__proto__' }, 1)).toBeNull();
+    for (const workers of [undefined, 'abc', [], [1.5], ['1'], [{}], Array(500).fill(1)]) {
+      expect(cleanCommand({ type: 'sendWorkers', workers, x: 1, z: 1 }, 1)).toBeNull();
+      expect(cleanCommand({ type: 'workersGather', workers, node: 0 }, 1)).toBeNull();
+    }
+    expect(cleanCommand({ type: 'sendWorkers', workers: [1], x: null, z: 1 }, 1)).toBeNull();
+    expect(cleanCommand({ type: 'workersGather', workers: [1], node: 1e6 }, 1)).toBeNull();
+    expect(cleanCommand({ player: 0, type: 'workersGather', workers: [4, 5], node: 2, extra: 1 }, 1)).toEqual({ player: 1, type: 'workersGather', workers: [4, 5], node: 2 });
     expect(cleanCommand({ player: 0, type: 'stop', extra: 1 }, 1)).toEqual({ player: 1, type: 'stop' });
     expect(cleanName('<img src=x onerror=alert(1)>')).not.toMatch(/[<>=]/);
   });
@@ -190,7 +214,7 @@ describe('messages from other browsers', () => {
     expect(host.lobby.seats.filter(Boolean).length).toBe(2); // Ann, and one nameless Player
     host.start();
     host.sweep(Date.now() + 60_000);
-    expect(host.lobby.seats[2]).toEqual({ name: 'Player', here: false });
+    expect(host.lobby.seats[2]).toEqual({ name: 'Player', here: false, warden: null });
   });
   it('cannot flood the host', () => {
     const host = new HostRoom('ABCDE', 'Ann');

@@ -1,12 +1,13 @@
 import { canSee } from '../src/sim/sight';
 import { describe, expect, it } from 'vitest';
-import { BASE_RADIUS, CAMP_RESPAWN, GOBLIN, HERO, METEOR, RECALL_SECONDS, SOLDIERS, SPELLS, START_STOCK, TICK_RATE, WORKER, type SoldierKind } from '../src/sim/balance';
+import { ARMY_MAX, BASE_RADIUS, CAMP_RESPAWN, GOBLIN, HERO, CLAIM, METEOR, RECALL_SECONDS, SOLDIERS, START_STOCK, TICK_RATE, WORKER, type SoldierKind } from '../src/sim/balance';
 import {
-  armyOf, createGame, damageOf, heroOf, isGuarded, keepOf, placementProblem, spend, step, workersOf, type Command, type GameState, type Unit,
+  armyOf, armySize, createGame, damageOf, heroOf, isGuarded, keepOf, placementProblem, spend, step, unitById, workersOf, type Command, type GameState, type Unit,
 } from '../src/sim/game';
 import { botCommands } from '../src/sim/bot';
-import { BASES, CAMPS, FOUNTAINS, GATE_SITES, LANES, NODES, TOWER_SITES, dist, openness, type NodeSpot } from '../src/sim/map';
-import { findPath, isBlocked } from '../src/sim/nav';
+import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALFWAY_SITES, LANES, NODES, PLOTS, TOWER_SITES, dist, openness, type NodeSpot } from '../src/sim/map';
+import { ULTIMATE_LEVELS, WARDENS } from '../src/sim/wardens';
+import { findPath, isBlocked, nearestFree } from '../src/sim/nav';
 
 const run = (s: GameState, seconds: number, first: Command[] = []) => {
   step(s, first);
@@ -19,7 +20,7 @@ const runUntil = (s: GameState, done: () => boolean, limit = 120) => {
   }
   return done();
 };
-const homeGold = NODES.findIndex((n) => n.res === 'gold' && !n.rich && dist(n, BASES.good) < 180);
+const homeGold = NODES.findIndex((n) => n.res === 'gold' && dist(n, BASES.good) < 180);
 
 describe('map', () => {
   it('is the same for both teams', () => {
@@ -38,7 +39,7 @@ describe('map', () => {
   it('keeps resources on open ground and camps clear', () => {
     for (const n of NODES) expect(openness(n)).toBeGreaterThan(0.4);
     for (const a of NODES) for (const b of NODES) if (a !== b) expect(dist(a, b)).toBeGreaterThan(a.radius + b.radius);
-    for (const c of CAMPS) expect(isBlocked(c)).toBe(false);
+    for (const c of CAMPS) if (c.outpost !== 'guardhouse') expect(isBlocked(c)).toBe(false);
     for (const lane of Object.values(LANES)) for (const p of lane.slice(1, -1)) expect(openness(p)).toBeGreaterThan(4);
   });
 });
@@ -71,7 +72,7 @@ describe('hero', () => {
     const s = createGame(['good']);
     s.units = s.units.filter((u) => u.kind !== 'worker');
     s.stock.good.gold = 0;
-    const camp = CAMPS.findIndex((c) => c.size === 3);
+    const camp = CAMPS.findIndex((c) => c.size === 3 && !c.outpost);
     const alive = () => s.units.filter((u) => u.camp === camp).length;
     // Walk up to it first, because nobody can attack what they can't see.
     step(s, [{ player: 0, type: 'move', x: CAMPS[camp].x, z: CAMPS[camp].z }]);
@@ -90,7 +91,7 @@ describe('hero', () => {
     h.x = g.x + 1; h.z = g.z; h.hp = 1;
     expect(runUntil(s, () => h.hp <= 0, 10)).toBe(true);
     run(s, HERO.respawn + 0.5);
-    expect(h.hp).toBe(HERO.hp);
+    expect(h.hp).toBe(WARDENS.brannoc.hp);
     expect(dist(h, FOUNTAINS.good)).toBeLessThan(6);
   });
 });
@@ -111,12 +112,122 @@ describe('workers', () => {
     expect(s.stock.good.food).toBeGreaterThan(START_STOCK.food);
     expect(s.stock.good.gold).toBeGreaterThan(START_STOCK.gold);
   });
-  it('avoid mines guarded by goblins until the camp is cleared', () => {
+  it('avoid resources guarded by goblins until the camp is cleared', () => {
     const s = createGame(['good']);
-    const rich = NODES.findIndex((n) => n.rich);
-    expect(isGuarded(s, rich)).toBe(true);
+    const near = NODES.findIndex((n) => CAMPS.some((c) => c.outpost === 'mercs' && dist(c, n) < 12));
+    expect(isGuarded(s, near)).toBe(true);
     s.units = s.units.filter((u) => u.kind !== 'goblin');
-    expect(isGuarded(s, rich)).toBe(false);
+    expect(isGuarded(s, near)).toBe(false);
+  });
+  it('empty small nodes for good, and large ones never, at half the speed', () => {
+    const s = createGame(['good']);
+    const h = heroOf(s, 0);
+    const time = (node: NodeSpot) => {
+      s.units = s.units.filter((u) => u === h);
+      Object.assign(h, { ...nearestFree({ x: node.x + node.radius + 3, z: node.z }), carry: null });
+      step(s, [{ player: 0, type: 'gather', node: node.id }]);
+      expect(runUntil(s, () => h.working, 5)).toBe(true);
+      const from = s.tick;
+      expect(runUntil(s, () => h.carry?.amount === HERO.carry, 60)).toBe(true);
+      return s.tick - from;
+    };
+    for (const res of ['food', 'wood', 'gold'] as const) {
+      const [small, large] = [false, true].map((endless) => NODES.find((n) => n.res === res && n.endless === endless)!);
+      expect(time(large) / time(small)).toBeCloseTo(2, 1);
+      expect(s.nodes[large.id].amount).toBe(large.amount);
+      expect(s.nodes[small.id].amount).toBeCloseTo(small.amount - HERO.carry);
+      s.nodes[small.id].amount = 0;
+    }
+    run(s, 125);
+    expect(s.nodes.filter((n) => n.amount === 0)).toHaveLength(3);
+  });
+  it('go over to a large node when the small ones are gone', () => {
+    const s = createGame(['good']);
+    s.units = s.units.filter((u) => u.team !== 'neutral');
+    s.nodes.forEach((n, i) => { if (!NODES[i].endless) n.amount = 0; });
+    run(s, 100);
+    expect(workersOf(s, 0).every((w) => w.carry || w.order.kind === 'gather' && NODES[w.order.node].endless)).toBe(true);
+    for (const r of ['food', 'wood', 'gold'] as const) expect(s.stock.good[r]).toBeGreaterThan(START_STOCK[r]);
+  });
+  /** The nearest nodes of a kind by foot are among these. */
+  const far = { x: BASES.good.x * 0.3, z: BASES.good.z * 0.3 };
+  const nodeOf = (w: Unit) => (w.order.kind === 'gather' ? NODES[w.order.node] : null);
+  it('sent to bare ground, walk there and go on with their last job at the nearest node', () => {
+    const s = createGame(['good']);
+    const w = workersOf(s, 0).find((u) => u.job === 'wood')!;
+    const others = workersOf(s, 0).filter((u) => u !== w);
+    step(s, [{ player: 0, type: 'sendWorkers', workers: [w.id], ...far }]);
+    expect(w.order.kind).toBe('move');
+    expect(others.every((u) => u.order.kind === 'gather')).toBe(true);
+    expect(runUntil(s, () => w.order.kind !== 'move', 60)).toBe(true);
+    expect(dist(w, far)).toBeLessThan(4);
+    step(s);
+    const node = nodeOf(w)!;
+    expect(node.res).toBe('wood');
+    const walkTo = (n: NodeSpot) => [...findPath(far, n, n.radius + 2.8), n].reduce(([len, at], p) => [len + dist(at, p), p] as [number, typeof p], [0, far] as [number, { x: number; z: number }])[0];
+    for (const n of NODES) if (n.res === 'wood' && !isGuarded(s, n.id)) expect(walkTo(n)).toBeGreaterThan(walkTo(node) - 6);
+    // They keep coming back to that place, and don't drift home after the first load.
+    const before = s.players[0].gathered.wood;
+    expect(runUntil(s, () => s.players[0].gathered.wood > before && !!nodeOf(w) && !w.returning, 120)).toBe(true);
+    expect(dist(nodeOf(w)!, far)).toBeLessThan(dist(node, far) + 25);
+  });
+  it('with nothing to do, take the nearest resource of any kind where they are sent', () => {
+    const s = createGame(['good']);
+    const w = workersOf(s, 0).find((u) => u.job === 'wood')!;
+    const busy = workersOf(s, 0).find((u) => u.job === 'gold')!;
+    s.nodes.forEach((n, i) => { if (NODES[i].res === 'wood') n.amount = 0; });
+    run(s, 1);
+    expect([w.working, w.path.length, w.carry]).toEqual([false, 0, null]);
+    const bush = NODES.find((n) => n.res === 'food' && dist(n, BASES.good) < 150 && !isGuarded(s, n.id))!;
+    step(s, [{ player: 0, type: 'sendWorkers', workers: [w.id, busy.id], x: bush.x + 3, z: bush.z + 3 }]);
+    expect(runUntil(s, () => w.order.kind === 'gather' && busy.order.kind === 'gather', 60)).toBe(true);
+    expect([w.job, nodeOf(w)]).toEqual(['food', bush]);
+    expect(busy.job).toBe('gold');
+  });
+  it('told to gather, change jobs, stay at that node, and first deliver what they hold', () => {
+    const s = createGame(['good']);
+    expect(runUntil(s, () => workersOf(s, 0).every((w) => w.carry))).toBe(true);
+    const crew = workersOf(s, 0);
+    const tree = NODES.filter((n) => n.res === 'wood' && !isGuarded(s, n.id)).sort((a, b) => dist(b, BASES.good) - dist(a, BASES.good)).find((n) => dist(n, BASES.good) < 150)!;
+    const gold = s.stock.good.gold;
+    step(s, [{ player: 0, type: 'workersGather', workers: crew.map((w) => w.id), node: tree.id }]);
+    expect(crew.every((w) => w.job === 'wood')).toBe(true);
+    expect(runUntil(s, () => s.stock.good.gold > gold, 60)).toBe(true);
+    const there = new Set<number>();
+    expect(runUntil(s, () => {
+      for (const w of crew) if (nodeOf(w) === tree && w.working) there.add(w.id);
+      return there.size === crew.length;
+    }, 90)).toBe(true);
+  });
+  it('take orders only from their own player, and not to guarded nodes', () => {
+    const s = createGame(['good', 'good', 'evil']);
+    step(s);
+    const w = workersOf(s, 0)[0];
+    const was = JSON.stringify(w.order);
+    for (const player of [1, 2]) {
+      step(s, [{ player, type: 'sendWorkers', workers: [w.id, heroOf(s, 0).id, 99999], ...far }, { player, type: 'workersGather', workers: [w.id], node: 0 }]);
+    }
+    expect(JSON.stringify(w.order)).toBe(was);
+    expect(heroOf(s, 0).order.kind).toBe('idle');
+    step(s, [{ player: 0, type: 'workersGather', workers: [w.id], node: NODES.findIndex((n) => isGuarded(s, n.id)) }]);
+    expect(s.events.some((e) => e.type === 'refused')).toBe(true);
+    expect(JSON.stringify(w.order)).toBe(was);
+  });
+  it('leave a building to someone else when sent away from it', () => {
+    const s = createGame(['good']);
+    const site = PLOTS.filter((p) => dist(p, BASES.good) < 80)[5];
+    step(s, [{ player: 0, type: 'build', kind: 'storehouse', ...site }]);
+    const builder = workersOf(s, 0).find((w) => w.order.kind === 'build')!;
+    step(s, [{ player: 0, type: 'sendWorkers', workers: [builder.id], ...far }]);
+    run(s, 1);
+    expect(builder.order.kind).toBe('move');
+    expect(workersOf(s, 0).filter((w) => w.order.kind === 'build')).toHaveLength(1);
+    // With everyone sent away, the building waits until someone has arrived.
+    step(s, [{ player: 0, type: 'sendWorkers', workers: workersOf(s, 0).map((w) => w.id), ...far }]);
+    expect(workersOf(s, 0).every((w) => w.order.kind === 'move')).toBe(true);
+    expect(runUntil(s, () => s.buildings.some((b) => b.kind === 'storehouse' && b.built >= 1), 120)).toBe(true);
+    step(s);
+    expect(unitById(s, builder.id)!.post).not.toBeNull();
   });
   it('can be trained up to the limit', () => {
     const s = createGame(['good']);
@@ -142,7 +253,7 @@ describe('team stockpile', () => {
 });
 
 describe('buildings and armies', () => {
-  const site = { x: -140, z: 75 };
+  const site = PLOTS.filter((p) => dist(p, BASES.good) < 80)[5];
   const withBarracks = () => {
     const s = createGame(['good', 'evil']);
     s.stock.good = { food: 5000, wood: 5000, gold: 5000 };
@@ -157,11 +268,11 @@ describe('buildings and armies', () => {
     run(s, 1);
     expect(workersOf(s, 0).every((w) => w.order.kind === 'gather')).toBe(true);
   });
-  it('can only stand on open ground on your own half', () => {
+  it('can only stand on small stone circles on your own half', () => {
     const s = createGame(['good', 'evil']);
     expect(placementProblem(s, 'good', 'barracks', site)).toBeNull();
     expect(placementProblem(s, 'evil', 'barracks', site)).toMatch(/half/);
-    expect(placementProblem(s, 'good', 'barracks', { x: -240, z: 0 })).toMatch(/ground/);
+    expect(placementProblem(s, 'good', 'barracks', { x: -140, z: 75 })).toMatch(/small/);
     expect(placementProblem(s, 'good', 'barracks', NODES[0])).not.toBeNull();
     const wood = s.stock.good.wood;
     step(s, [{ player: 0, type: 'build', kind: 'barracks', x: -240, z: 0 }]);
@@ -170,11 +281,11 @@ describe('buildings and armies', () => {
   it('only allow towers in stone circles, one to a circle', () => {
     const s = createGame(['good', 'evil']);
     s.stock.good = { food: 5000, wood: 5000, gold: 5000 };
-    expect(placementProblem(s, 'good', 'tower', site)).toMatch(/circle/);
+    expect(placementProblem(s, 'good', 'tower', { x: -140, z: 75 })).toMatch(/circle/);
     for (const p of TOWER_SITES) {
       const team = dist(p, BASES.good) < dist(p, BASES.evil) ? 'good' : 'evil';
       expect(placementProblem(s, team, 'tower', p)).toBeNull();
-      expect(placementProblem(s, team, 'barracks', p)).toMatch(/tower/);
+      expect(placementProblem(s, team, 'barracks', p)).toMatch(/small/);
     }
     const p = TOWER_SITES[2];
     step(s, [{ player: 0, type: 'build', kind: 'tower', x: p.x + 5, z: p.z - 4 }]);
@@ -196,11 +307,40 @@ describe('buildings and armies', () => {
   it('send trained units down the chosen lane until they reach the enemy base', () => {
     const { s, b } = withBarracks();
     step(s, [{ player: 0, type: 'setLane', building: b.id, lane: 'bottom' }, { player: 0, type: 'train', building: b.id, unit: 'footman' }]);
-    expect(runUntil(s, () => armyOf(s, 0).length === 1, 15)).toBe(true);
+    expect(runUntil(s, () => armyOf(s, 0).length === SOLDIERS.footman.squad, 15)).toBe(true);
     const u = armyOf(s, 0)[0];
     expect(u.order).toMatchObject({ kind: 'march', lane: 'bottom' });
     u.hp = u.maxHp = 1e6;
     expect(runUntil(s, () => dist(u, BASES.evil) < 95, 120)).toBe(true);
+  });
+  it.each(['top', 'bottom'] as const)('send units out to the %s lane from every small circle', (lane) => {
+    const s = createGame(['good', 'good', 'evil', 'evil']);
+    const plots = PLOTS.filter((p) => dist(p, BASES.good) < 80);
+    expect(plots.length).toBeGreaterThan(4);
+    s.units = s.units.filter((u) => u.kind === 'hero');
+    s.stock.good = { food: 5000, wood: 5000, gold: 5000 };
+    for (const p of plots) step(s, [{ player: 0, type: 'build', kind: 'barracks', ...p, lane }]);
+    const all = s.buildings.filter((b) => b.kind === 'barracks');
+    for (const b of all) b.built = 1;
+    step(s, all.map((b) => ({ player: 0, type: 'train', building: b.id, unit: 'footman' })));
+    run(s, SOLDIERS.footman.trainSeconds + 20);
+    const out = armyOf(s, 0);
+    // Some orders are refused once the army is full.
+    expect(out).toHaveLength(Math.min(plots.length, Math.floor(ARMY_MAX / SOLDIERS.footman.squad)) * SOLDIERS.footman.squad);
+    for (const u of out) expect(dist(u, BASES.good)).toBeGreaterThan(40);
+  });
+  it('come in squads, and never past the army limit', () => {
+    const { s, b } = withBarracks();
+    s.stock.good = { food: 5000, wood: 5000, gold: 5000 };
+    step(s, [{ player: 0, type: 'train', building: b.id, unit: 'cavalry' }]);
+    expect(armySize(s, 0)).toBe(SOLDIERS.cavalry.squad);
+    run(s, SOLDIERS.cavalry.trainSeconds + 0.2);
+    const squad = armyOf(s, 0);
+    expect(squad).toHaveLength(SOLDIERS.cavalry.squad);
+    expect(new Set(squad.map((u) => `${u.x},${u.z}`)).size).toBe(squad.length);
+    // Five more squads would fill the queue and the army, so a sixth is refused.
+    step(s, Array.from({ length: 6 }, () => ({ player: 0, type: 'train' as const, building: b.id, unit: 'footman' as const })));
+    expect(armySize(s, 0)).toBe(ARMY_MAX);
   });
   it('ignore commands for buildings that belong to someone else', () => {
     const { s, b } = withBarracks();
@@ -214,7 +354,7 @@ describe('buildings and armies', () => {
       const s = createGame(['good', 'evil']);
       const like = { ...workersOf(s, 0)[0], job: null };
       s.units = s.units.filter((u) => u.kind === 'hero');
-      const price = (k: SoldierKind) => Object.values(SOLDIERS[k].cost).reduce((x, y) => x + y);
+      const price = (k: SoldierKind) => Object.values(SOLDIERS[k].cost).reduce((x, y) => x + y) / SOLDIERS[k].squad;
       const side = (kind: SoldierKind, team: 'good' | 'evil') => {
         for (let i = 0; i < Math.round(900 / price(kind)); i++) {
           const away = team === 'good' ? 12 : -12;
@@ -251,6 +391,35 @@ describe('buildings and armies', () => {
     step(s, [{ player: 1, type: 'move', x: h.x + 14, z: h.z - 14 }]);
     run(s, METEOR.delay);
     expect(h.hp).toBeGreaterThanOrEqual(hp);
+  });
+  it('let a team claim a halfway tower, use it, and lose it again', () => {
+    const s = createGame(['good', 'evil']);
+    expect(HALFWAY_SITES).toHaveLength(2);
+    const [a, b] = [heroOf(s, 0), heroOf(s, 1)];
+    s.units = [a, b];
+    const tower = s.buildings.find((x) => x.claim !== null)!;
+    expect(tower.team).toBe('neutral');
+    Object.assign(a, { x: tower.x - 6, z: tower.z + 6 });
+    Object.assign(b, { x: tower.x + 6, z: tower.z - 6, hp: 1e6, maxHp: 1e6 });
+    a.hp = a.maxHp = 1e6;
+    step(s, [{ player: 0, type: 'attack', target: tower.id }]);
+    expect(a.order).not.toMatchObject({ target: tower.id });
+    run(s, 3);
+    expect(tower.claim).toBe(0); // both teams are there
+    Object.assign(b, { x: FOUNTAINS.evil.x, z: FOUNTAINS.evil.z, order: { kind: 'idle' } });
+    Object.assign(a, { x: tower.x - 6, z: tower.z + 6, order: { kind: 'idle' }, path: [] });
+    expect(runUntil(s, () => tower.team === 'good', CLAIM.seconds + 0.2)).toBe(true);
+    Object.assign(b, { x: tower.x + 8, z: tower.z - 8, order: { kind: 'idle' }, path: [] });
+    Object.assign(a, { x: FOUNTAINS.good.x, z: FOUNTAINS.good.z, order: { kind: 'idle' }, path: [] });
+    step(s);
+    expect(s.meteors).toHaveLength(1);
+    tower.hp = 1;
+    step(s, [{ player: 1, type: 'attack', target: tower.id }]);
+    expect(runUntil(s, () => tower.team === 'neutral', 5)).toBe(true);
+    expect(s.buildings).toContain(tower);
+    step(s);
+    expect(s.meteors).toHaveLength(0);
+    expect(runUntil(s, () => tower.team === 'evil', CLAIM.seconds + 2)).toBe(true);
   });
   it('let wizards protect their keep from a rush', () => {
     const s = createGame(['good', 'evil']);
@@ -295,7 +464,7 @@ describe('hero strength', () => {
     const before = damageOf(s, heroOf(s, 0));
     step(s, [{ player: 0, type: 'upgrade', kind: 'weapon' }, { player: 0, type: 'upgrade', kind: 'vigor' }]);
     expect(damageOf(s, heroOf(s, 0))).toBeCloseTo(before * 1.25);
-    expect(heroOf(s, 0).maxHp).toBe(HERO.hp + 150);
+    expect(heroOf(s, 0).maxHp).toBe(WARDENS.brannoc.hp + 150);
     expect(s.stock.good.gold).toBe(1000 - 80 - 30);
   });
   it('gets a buff for clearing a large camp, which wears off', () => {
@@ -311,32 +480,33 @@ describe('hero strength', () => {
 });
 
 describe('levels and spells', () => {
+  const SPELLS = WARDENS.brannoc.abilities;
   const duel = () => {
     const s = createGame(['good', 'evil']);
     s.units = s.units.filter((u) => u.kind === 'hero');
     const [a, b] = [heroOf(s, 0), heroOf(s, 1)];
     Object.assign(a, { x: -107, z: -30 });
     Object.assign(b, { x: -107, z: -36 });
-    s.players[0].spells = { cleave: 1, thrust: 1, dash: 1, execute: 1 };
+    s.players[0].spells = { q: 1, w: 1, e: 1, r: 1 };
     return { s, a, b };
   };
-  const cast = (spell: 'cleave' | 'thrust' | 'dash' | 'execute', x: number, z: number): Command => ({ player: 0, type: 'cast', spell, x, z });
+  const cast = (spell: 'q' | 'w' | 'e' | 'r', x: number, z: number): Command => ({ player: 0, type: 'cast', spell, x, z });
 
   it('start with one point, and the ultimate waits for a higher level', () => {
     const s = createGame(['good']);
-    step(s, [{ player: 0, type: 'learn', spell: 'execute' }]);
-    expect(s.players[0].spells.execute).toBe(0);
-    step(s, [{ player: 0, type: 'learn', spell: 'cleave' }, { player: 0, type: 'learn', spell: 'dash' }]);
-    expect(s.players[0].spells).toMatchObject({ cleave: 1, dash: 0 });
-    s.players[0].level = SPELLS.execute.needs[0];
+    step(s, [{ player: 0, type: 'learn', spell: 'r' }]);
+    expect(s.players[0].spells.r).toBe(0);
+    step(s, [{ player: 0, type: 'learn', spell: 'q' }, { player: 0, type: 'learn', spell: 'e' }]);
+    expect(s.players[0].spells).toMatchObject({ q: 1, e: 0 });
+    s.players[0].level = ULTIMATE_LEVELS[0];
     s.players[0].points = 1;
-    step(s, [{ player: 0, type: 'learn', spell: 'execute' }]);
-    expect(s.players[0].spells.execute).toBe(1);
+    step(s, [{ player: 0, type: 'learn', spell: 'r' }]);
+    expect(s.players[0].spells.r).toBe(1);
   });
   it('give experience for kills', () => {
     const { s, a, b } = duel();
     b.hp = 1;
-    step(s, [cast('cleave', b.x, b.z)]);
+    step(s, [cast('q', b.x, b.z)]);
     expect(b.hp).toBe(0);
     expect(s.players[0].level).toBeGreaterThan(1);
     expect(s.players[0].points).toBe(s.players[0].level);
@@ -344,44 +514,48 @@ describe('levels and spells', () => {
   });
   it('cleave hits in front only, and costs mana and time', () => {
     const { s, b } = duel();
-    step(s, [cast('cleave', -107, 0)]);
+    step(s, [cast('q', -107, 0)]);
     expect(b.hp).toBe(b.maxHp);
-    expect(s.players[0].mana).toBeCloseTo(HERO.mana - SPELLS.cleave.mana, 0);
-    step(s, [cast('cleave', b.x, b.z)]);
+    expect(s.players[0].mana).toBeCloseTo(HERO.mana - SPELLS.q.mana, 0);
+    step(s, [cast('q', b.x, b.z)]);
     expect(b.hp).toBe(b.maxHp); // still recovering
-    run(s, SPELLS.cleave.cooldown[0]);
+    run(s, SPELLS.q.cooldown[0]);
     b.hp = b.maxHp; b.x = -107; b.z = s.units[0].z - 5;
-    step(s, [cast('cleave', b.x, b.z)]);
-    expect(b.maxHp - b.hp).toBeGreaterThan(SPELLS.cleave.damage[0] - 5);
+    step(s, [cast('q', b.x, b.z)]);
+    expect(b.maxHp - b.hp).toBeGreaterThan(SPELLS.q.hit.damage[0] - 5);
   });
   it('thrust reaches further than cleave', () => {
     const { s, a, b } = duel();
     b.z = a.z - 14;
-    step(s, [cast('cleave', b.x, b.z)]);
+    step(s, [cast('q', b.x, b.z)]);
     expect(b.hp).toBe(b.maxHp);
-    step(s, [cast('thrust', b.x, b.z)]);
+    run(s, SPELLS.q.takes);
+    b.z = a.z - 14;
+    b.hp = b.maxHp;
+    step(s, [cast('w', b.x, b.z)]);
     expect(b.hp).toBeLessThan(b.maxHp - 60);
   });
   it('dash moves quickly and stops at walls', () => {
     const { s, a } = duel();
-    step(s, [cast('dash', -90, -30)]);
+    step(s, [cast('e', -90, -30)]);
     run(s, 0.2);
-    expect(a.x + 107).toBeCloseTo(SPELLS.dash.distance[0], 0);
-    s.players[0].cooldowns.dash = 0;
+    expect(a.x + 107).toBeCloseTo(SPELLS.e.dash[0], 0);
+    s.players[0].cooldowns.e = 0;
     const edge = { x: -230, z: 222 };
     Object.assign(a, edge);
-    step(s, [cast('dash', -400, 222)]);
+    step(s, [cast('e', -400, 222)]);
     run(s, 0.2);
     expect(isBlocked(a)).toBe(false);
   });
   it('execute takes a fifth of full health, or everything below 35%', () => {
     const { s, b } = duel();
-    step(s, [cast('execute', b.x, b.z)]);
+    step(s, [cast('r', b.x, b.z)]);
     expect(b.hp / b.maxHp).toBeCloseTo(0.8, 1);
-    s.players[0].cooldowns.execute = 0;
+    s.players[0].cooldowns.r = 0;
+    s.players[0].busy = null;
     s.players[0].mana = HERO.mana;
     b.hp = b.maxHp * 0.34;
-    step(s, [cast('execute', b.x, b.z)]);
+    step(s, [cast('r', b.x, b.z)]);
     expect(b.hp).toBe(0);
   });
 });
@@ -425,7 +599,7 @@ describe('computer players', () => {
     }
     for (const team of ['good', 'evil']) expect(s.buildings.some((b) => b.team === team && b.kind === 'barracks')).toBe(true);
     expect(deaths).toBeGreaterThan(4);
-  });
+  }, 20_000);
 });
 
 describe('ready for a server', () => {

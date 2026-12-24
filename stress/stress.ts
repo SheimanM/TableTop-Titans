@@ -1,0 +1,292 @@
+// Puts far more on the board than a match ever could and measures the frame rate. Every frame is timed until the
+// graphics card has finished it, so a screen's own limit doesn't hide anything.
+
+import { ARMY_MAX, BUILDINGS, DT, HERO, WORKER, type BuildingKind, type SoldierKind } from '../src/sim/balance';
+import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type Unit } from '../src/sim/game';
+import { BASES, CIRCLES, type Point, type Team } from '../src/sim/map';
+import { SLOTS, WARDEN_IDS, type WardenId } from '../src/sim/wardens';
+import { SceneView } from '../src/view/scene';
+import { TeamSight } from '../src/view/sight';
+import { Terrain } from '../src/view/terrain';
+import { loadTroops } from '../src/view/troops';
+
+interface Round {
+  name: string; about: string; wardens: number;
+  /** Soldiers of both teams together. Whoever dies is replaced at once. */
+  soldiers: number;
+  workers?: number;
+  /** A building on every circle that takes one. */
+  built?: boolean;
+  /** Everyone falls and comes back this often, in seconds. */
+  dies?: number;
+  calm?: boolean;
+}
+const ROUNDS: Round[] = [
+  { name: 'Quiet board', about: 'nobody fights, for comparison', wardens: 4, soldiers: 0, calm: true },
+  { name: 'Fullest real match', about: 'the most the rules allow', wardens: 4, soldiers: ARMY_MAX * 4, workers: WORKER.max, built: true },
+  { name: 'All 20 wardens', about: 'everyone casts everything', wardens: 20, soldiers: 0 },
+  { name: 'Mass deaths', about: 'all 20 die and come back, over and over', wardens: 20, soldiers: 40, dies: 4 },
+  { name: 'Overkill', about: '40 wardens and 400 soldiers in one pile', wardens: 40, soldiers: 400, workers: WORKER.max, built: true },
+];
+const LOWEST = 30; // the ramp stops below this many frames a second
+const RAMP = { wardens: 10, soldiers: 50, steps: 12 };
+interface Result { round: Round; frame: number[]; script: number[]; triangles: number; calls: number }
+
+const MIX: SoldierKind[] = ['footman', 'spearman', 'archer', 'cavalry'];
+/** Open ground beside Good's base. */
+const MIDDLE: Point = { x: -144, z: 144 };
+/** Things that would keep a warden from casting. */
+const HINDERS = ['stun', 'root', 'silence', 'slow'] as const;
+
+const option = (name: string, usual: number) => Number(new RegExp(`${name}=([\\d.]+)`).exec(location.hash)?.[1] ?? usual);
+/** Seconds each round takes. Settings go in the address, such as #seconds=5&sharp=1. */
+const seconds = option('seconds', 15);
+const sharp = option('sharp', 2);
+
+const canvas = document.getElementById('view') as HTMLCanvasElement;
+const box = document.getElementById('box')!;
+const mean = (l: number[]) => l.reduce((a, b) => a + b, 0) / l.length;
+const share = (l: number[], p: number) => [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))];
+const fps = (ms: number) => (1000 / ms).toFixed(ms > 100 ? 1 : 0);
+/** Minimum, maximum and average frame rate. The average is all frames over all the time they took. */
+const rates = (l: number[]) => ({ min: fps(l.reduce((a, b) => Math.max(a, b))), max: fps(l.reduce((a, b) => Math.min(a, b))), average: fps(mean(l)), low: fps(share(l, 0.99)) });
+
+const problems: string[] = [];
+const note = (what: unknown) => { const text = String(what); if (!problems.includes(text)) problems.push(text); };
+addEventListener('error', (e) => note(e.message));
+addEventListener('unhandledrejection', (e) => note(e.reason));
+canvas.addEventListener('webglcontextlost', () => note('The graphics card gave up and dropped the picture'));
+
+await loadTroops();
+const sight = new TeamSight();
+sight.play(createGame(['good', 'good', 'evil', 'evil']), 'good');
+const view = new SceneView(canvas, new Terrain(), sight);
+view['sharpness'] = sharp;
+view['keepUp'] = () => {}; // every round is drawn at the same quality
+view.resize();
+addEventListener('resize', () => view.resize());
+const gl = view.renderer.getContext();
+const pixel = new Uint8Array(4);
+
+function setUp(round: Round) {
+  const teams = Array.from({ length: round.wardens }, (_, i): Team => (i % 2 ? 'evil' : 'good'));
+  const wardens = teams.map((_, i): WardenId => WARDEN_IDS[i % WARDEN_IDS.length]);
+  const s = createGame(teams, wardens);
+  const homes = new Map<number, Point>();
+  s.players.forEach((p, i) => {
+    // Two crowds facing each other, a few rows deep.
+    const [row, seat] = [Math.floor(i / 2 / 5), Math.floor(i / 2) % 5];
+    const side = p.team === 'good' ? -1 : 1;
+    const home = { x: MIDDLE.x + side * (5 + row * 4.5), z: MIDDLE.z + (seat - (Math.min(round.wardens / 2, 5) - 1) / 2) * 5 };
+    const hero = heroOf(s, p.id);
+    homes.set(hero.id, home);
+    Object.assign(hero, home, { facing: (-side * Math.PI) / 2 });
+    p.level = 10;
+    for (const k of SLOTS) p.spells[k] = 1;
+    // No match has more than four players' worth of workers.
+    if (i < 4) for (let w = WORKER.startCount; w < (round.workers ?? 0); w++) addUnit(s, 'worker', p.team, p.id, BASES[p.team]);
+  });
+  if (round.wardens > 4) s.units = s.units.filter((u) => u.kind !== 'worker' || u.owner! < 4);
+  if (round.built) for (const c of CIRCLES) {
+    const kinds: BuildingKind[] = c.large ? ['tower'] : ['barracks', 'workshop', 'storehouse'];
+    const kind = kinds[CIRCLES.indexOf(c) % kinds.length];
+    const team: Team = Math.hypot(c.x - BASES.good.x, c.z - BASES.good.z) < Math.hypot(c.x - BASES.evil.x, c.z - BASES.evil.z) ? 'good' : 'evil';
+    if (s.buildings.some((b) => Math.hypot(b.x - c.x, b.z - c.z) < c.radius)) continue;
+    s.buildings.push({ id: s.nextId++, kind, team, owner: team === 'good' ? 0 : 1, x: c.x, z: c.z, hp: BUILDINGS[kind].hp, built: 1, lane: 'top', queue: [], repeat: null, cooldown: 0, claim: null, camp: null });
+  }
+  sight.play(s, 'good');
+  view.play(0, 'good');
+  Object.assign(view.focus, MIDDLE);
+  return { s, round, homes, time: 0, turns: s.players.map((_, i) => ({ next: i % 4, waited: 0 })) };
+}
+type Match = ReturnType<typeof setUp>;
+
+const soldiersOf = (m: Match) => m.s.units.filter((u) => isAlive(u) && u.owner === null && MIX.includes(u.kind as SoldierKind) && u.camp === null);
+
+/** Keeps both crowds full, healthy and fighting. */
+function orders(m: Match): Command[] {
+  const { s, round, homes, turns } = m;
+  m.time += DT;
+  for (const b of s.buildings) b.hp = BUILDINGS[b.kind].hp; // the match must not end
+  if (round.calm) return [];
+
+  const soldiers = soldiersOf(m);
+  for (let n = soldiers.length; n < round.soldiers; n++) {
+    const team: Team = soldiers.filter((u) => u.team === 'good').length * 2 <= soldiers.length ? 'good' : 'evil';
+    const side = team === 'good' ? -1 : 1;
+    const u = addUnit(s, MIX[n % MIX.length], team, null, { x: MIDDLE.x + side * (2 + Math.random() * 16), z: MIDDLE.z + (Math.random() - 0.5) * 44 });
+    soldiers.push(u);
+  }
+  const fighters = [...soldiers, ...s.players.map((p) => heroOf(s, p.id)).filter(isAlive)];
+  if (s.tick % 10 === 0) for (const u of soldiers) if (u.order.kind !== 'attack') {
+    let [near, best] = [null as Unit | null, Infinity];
+    for (const o of fighters) {
+      const d = o.team === u.team ? Infinity : Math.hypot(o.x - u.x, o.z - u.z);
+      if (d < best) [near, best] = [o, d];
+    }
+    if (near) u.order = { kind: 'attack', target: near.id };
+  }
+
+  const falls = !!round.dies && Math.floor(m.time / round.dies) !== Math.floor((m.time - DT) / round.dies);
+  return s.players.flatMap((p, i): Command[] => {
+    const hero = heroOf(s, p.id);
+    const home = homes.get(hero.id)!;
+    if (!isAlive(hero)) {
+      // Fallen wardens come back halfway to the next time, right where they fight.
+      if (hero.respawn > 0 && round.dies && m.time % round.dies > round.dies * 0.75) Object.assign(hero, home, { hp: hero.maxHp, respawn: 0 });
+      else if (!round.dies) Object.assign(hero, home, { hp: hero.maxHp, respawn: 0 });
+      return [];
+    }
+    const foe = heroOf(s, (i + 1) % s.players.length);
+    if (falls) {
+      hero.fx = {};
+      hero.hp = 0.01;
+      const by = isAlive(foe) ? foe : hero;
+      strike(s, by, hero, 1e6, true);
+      return [];
+    }
+    hero.hp = hero.maxHp;
+    p.mana = HERO.mana;
+    for (const h of HINDERS) delete hero.fx[h];
+    const turn = turns[i];
+    turn.waited += DT;
+    if (p.busy || hero.dash || turn.waited < 0.2) return [];
+    // Leaps carry them off, so they step back now and then.
+    if (Math.hypot(hero.x - home.x, hero.z - home.z) > 14) Object.assign(hero, home, { path: [] });
+    const slot = SLOTS[turn.next];
+    turn.next = (turn.next + 1) % SLOTS.length;
+    turn.waited = 0;
+    p.cooldowns[slot] = 0;
+    return [{ player: p.id, type: 'cast', spell: slot, x: foe.x, z: foe.z }];
+  });
+}
+
+/** Let the browser show the picture and react to clicks. */
+const breathe = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
+
+let live: HTMLElement | null = null;
+/** Plays one round in real time for `length` seconds. */
+async function measure(round: Round, length: number): Promise<Result> {
+  const m = setUp(round);
+  const into: Result = { round, frame: [], script: [], triangles: 0, calls: 0 };
+  view.sync(m.s);
+  let [owed, last, start, told] = [0, 16, 0, 0];
+  const warm = 1.5; // everything is drawn for the first time in here
+  const began = performance.now();
+  let shown = began;
+  // On a very slow machine a round still gets a few frames.
+  for (let frames = 0; ; frames++) {
+    const from = performance.now();
+    if (!start && (from - began) / 1000 >= warm && frames > 3) start = from;
+    if (start && (from - start) / 1000 >= length && into.frame.length >= 5) break;
+    const dt = Math.min(0.1, last / 1000); // the same limit as the game
+    owed += dt;
+    while (owed >= DT) {
+      owed -= DT;
+      step(m.s, orders(m));
+      view.sync(m.s);
+    }
+    // From close up, where few things fill the screen, to as far out as the game allows.
+    view.zoom = 80 - 48 * Math.cos(((from - (start || from)) / 1000 / length) * Math.PI * 4);
+    view.render(m.s, owed / DT, dt, null);
+    const written = performance.now();
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); // waits for the graphics card
+    const done = performance.now();
+    last = done - from;
+    if (start) {
+      into.frame.push(last);
+      into.script.push(written - from);
+      into.triangles = Math.max(into.triangles, view.renderer.info.render.triangles);
+      into.calls = Math.max(into.calls, view.renderer.info.render.calls);
+      if (live && done - told > 250) {
+        const r = rates(into.frame);
+        live.textContent = `Now ${fps(last)}, min ${r.min}, max ${r.max}, average ${r.average} frames per second`;
+        told = done;
+      }
+    }
+    if (done - shown > 12) { await breathe(); shown = performance.now(); }
+  }
+  return into;
+}
+
+const HEAD = ['Round', 'Minimum', 'Maximum', 'Average', 'Slowest 1%', 'Processor part', 'Most triangles', 'Most draw calls'];
+const rowOf = ({ round, frame, script, triangles, calls }: Result) => {
+  const r = rates(frame);
+  return [round.name, r.min, r.max, r.average, r.low, `${mean(script).toFixed(1)} of ${mean(frame).toFixed(1)} ms`, triangles.toLocaleString('en-US'), String(calls)];
+};
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', ...inside: Node[]) => {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  e.append(...inside);
+  return e;
+};
+const button = (text: string, act: () => void) => { const b = el('button', text); b.onclick = act; return b; };
+
+function begin(name: string, about: string) {
+  live = el('p', 'Getting ready');
+  live.id = 'live';
+  box.replaceChildren(el('h1', name), el('p', `${about[0].toUpperCase()}${about.slice(1)}. Keep this window in front.`), live);
+}
+
+async function run() {
+  problems.length = 0;
+  const results: Result[] = [];
+  const { memory } = view.renderer.info;
+  begin('Warming up', 'every warden is drawn once');
+  await measure({ ...ROUNDS[3], dies: 2 }, Math.min(seconds, 6));
+  await measure(ROUNDS[0], 0.5);
+  const before = memory.geometries + memory.textures;
+  for (const [i, round] of ROUNDS.entries()) {
+    begin(`Round ${i + 1} of ${ROUNDS.length + 1}: ${round.name}`, round.about);
+    results.push(await measure(round, seconds));
+  }
+  let last: Result | null = null;
+  let broke = false;
+  for (let i = 1; i <= RAMP.steps && !broke; i++) {
+    const round: Round = { name: `${i * RAMP.wardens} wardens and ${i * RAMP.soldiers} soldiers`, about: `adding fighters until it drops under ${LOWEST} frames per second`, wardens: i * RAMP.wardens, soldiers: i * RAMP.soldiers };
+    begin(`Round ${ROUNDS.length + 1} of ${ROUNDS.length + 1}: ${round.name}`, round.about);
+    const r = await measure(round, Math.min(4, seconds));
+    broke = 1000 / mean(r.frame) < LOWEST;
+    if (!broke) last = r;
+  }
+  await measure(ROUNDS[0], 0.5);
+  const after = memory.geometries + memory.textures;
+  live = null;
+
+  const all = rates(results.flatMap((r) => r.frame));
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  const card = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : 'unknown';
+  const lines = [
+    `All five rounds together: minimum ${all.min}, maximum ${all.max}, average ${all.average} frames per second.`,
+    last ? `${broke ? `Stays above ${LOWEST} frames per second with` : 'Never dropped under 30, even with'} ${last.round.name}.` : `Under ${LOWEST} frames per second even with ${RAMP.wardens} wardens and ${RAMP.soldiers} soldiers.`,
+    `Shapes and pictures on the graphics card: ${before} before, ${after} after.`,
+    problems.length ? `Problems: ${problems.join('; ')}` : 'Nothing crashed.',
+    `Picture of ${canvas.width} x ${canvas.height}. Graphics: ${card}`,
+  ];
+  const rows = results.map(rowOf);
+  const table = el('table', '', el('tr', '', ...HEAD.map((h) => el('th', h))), ...rows.map((r) => el('tr', '', ...r.map((c) => el('td', c)))));
+  const text = ['TableTop Titans stress test', [HEAD, ...rows].map((r) => r.join(' | ')).join('\n'), ...lines].join('\n');
+  const copy = button('Copy the results', () => {
+    void navigator.clipboard.writeText(text).then(() => { copy.textContent = 'Copied'; }, () => { copy.textContent = 'Copying is blocked here'; });
+  });
+  const said = lines.map((l) => el('p', l));
+  if (problems.length) said[3].className = 'bad';
+  box.replaceChildren(el('h1', 'Stress test results'), el('p', 'Frame rates are in frames per second. 60 or more is smooth. The game itself lowers its picture quality when a computer struggles; this test never does.'), table, ...said, copy, button('Run again', () => void go()));
+  Object.assign(window, { results, text });
+}
+
+const go = () => run().catch((e: unknown) => {
+  box.replaceChildren(el('h1', 'The stress test stopped'), el('p', String(e)), button('Try again', () => void go()));
+  Object.assign(window, { text: `Stopped: ${e instanceof Error ? e.stack : String(e)}` });
+});
+
+if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, step, rates } });
+else {
+  const minutes = Math.ceil((ROUNDS.length * (seconds + 2) + 60) / 60);
+  box.replaceChildren(
+    el('h1', 'Stress test'),
+    el('p', `Five rounds, from a quiet board to 40 wardens and 400 soldiers in one pile. Then it adds fighters until your computer drops under ${LOWEST} frames per second. It takes about ${minutes} minutes.`),
+    el('p', 'For the best numbers, close other heavy programs, plug in a laptop, and keep this window in front. Effects flash quickly.'),
+    button('Start', () => void go()),
+  );
+}

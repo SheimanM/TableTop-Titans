@@ -3,7 +3,7 @@
 
 import * as THREE from 'three';
 import {
-  BASES, FOUNTAINS, GATE_SITES, HALF, NODES, PLOTS, TOWER_SITES, WELLS, dist, groundAt, openness, type Ground, type Point,
+  BASES, FORT, FORTS, GATE_SITES, HALF, HALFWAY_SITES, NODES, PLOTS, TOWER_SITES, dist, distToLine, groundAt, openness, type Ground, type Point,
 } from '../sim/map';
 import { mat } from './models';
 import { fogged } from './sight';
@@ -12,14 +12,12 @@ const SIZE = HALF * 2;
 /** The board is drawn in square tiles this wide. */
 const TILE = 50;
 
-/** Paved circles: where the bases, towers, plots and wells stand. */
+/** Paved circles: where the bases, towers and plots stand. The fountains bring their own floor. */
 const DISCS = [
   ...Object.values(BASES).map((p) => ({ ...p, radius: 26, spokes: 24 })),
-  ...Object.values(FOUNTAINS).map((p) => ({ ...p, radius: 12, spokes: 12 })),
   ...TOWER_SITES.map((p) => ({ ...p, radius: 12.5, spokes: 12 })),
-  ...GATE_SITES.map((p) => ({ ...p, radius: 12, spokes: 12 })),
+  ...[...GATE_SITES, ...HALFWAY_SITES].map((p) => ({ ...p, radius: 12, spokes: 12 })),
   ...PLOTS.map((p) => ({ ...p, radius: 7.5, spokes: 8 })),
-  ...WELLS.map((p) => ({ ...p, radius: 13, spokes: 12 })),
 ];
 
 /** How much of the ground around a point is of one kind, 0 to 1. */
@@ -65,18 +63,29 @@ function paving(under: number[], d: (typeof DISCS)[number], x: number, z: number
   const toSpoke = (Math.abs(angle - Math.round(angle)) / d.spokes) * Math.PI * 2 * r;
   const toRing = Math.min(...[1, 0.7, 0.4].map((s) => Math.abs(r - d.radius * s)));
   const line = r < d.radius * 0.4 ? toRing : Math.min(toRing, toSpoke);
-  return mix(under, mix(joint, stone, smooth(0.1, 0.3, line)), smooth(d.radius + 0.25, d.radius - 0.05, r));
+  const rim = smooth(0.75, 0.45, Math.abs(r - d.radius + 0.45));
+  return mix(under, mix(mix(joint, stone, smooth(0.1, 0.3, line)), joint.map((v) => v * 0.8), rim), smooth(d.radius + 0.25, d.radius - 0.05, r));
 }
 
 export class Terrain {
   /** The painted board. The minimap uses it too. */
   readonly picture: HTMLCanvasElement;
   readonly group = new THREE.Group();
+  private pen: CanvasRenderingContext2D | null = null;
   private open = new Field(openness);
 
   constructor() {
     this.picture = this.paint(2816);
     this.group.add(this.ground(), this.woods(), this.grass(), this.scatter());
+  }
+
+  /** The color of the ground at a place. */
+  colorAt({ x, z }: Point): THREE.Color {
+    this.pen ??= this.picture.getContext('2d')!;
+    const at = (v: number) => Math.min(this.picture.width - 3, Math.max(0, Math.round(((v + HALF) / SIZE) * this.picture.width)));
+    const { data } = this.pen.getImageData(at(x), at(z), 3, 3);
+    const mean = [0, 1, 2].map((k) => data.reduce((sum, v, i) => (i % 4 === k ? sum + v : sum), 0) / (data.length / 4) / 255);
+    return new THREE.Color().setRGB(mean[0], mean[1], mean[2], THREE.SRGBColorSpace);
   }
 
   private height(x: number, z: number): number {
@@ -89,14 +98,18 @@ export class Terrain {
     const water = new Field(share('water'));
     const base = new Field(share('base'));
     const grass = new Field(share('grass'));
-    const nearest = new Int8Array(SIZE * SIZE).fill(-1);
-    for (let j = 0; j < SIZE; j++) {
-      for (let i = 0; i < SIZE; i++) {
-        const past = DISCS.map((d) => dist(d, { x: i - HALF + 0.5, z: j - HALF + 0.5 }) - d.radius);
-        const n = past.indexOf(Math.min(...past));
-        if (past[n] < 2) nearest[j * SIZE + i] = n;
+    // The closest large disc and the closest small one to every board unit. The small ones lie on top.
+    const layers = [DISCS.filter((d) => d.radius > 10), DISCS.filter((d) => d.radius <= 10)].map((discs) => {
+      const nearest = new Int8Array(SIZE * SIZE).fill(-1);
+      for (let j = 0; j < SIZE; j++) {
+        for (let i = 0; i < SIZE; i++) {
+          const past = discs.map((d) => dist(d, { x: i - HALF + 0.5, z: j - HALF + 0.5 }) - d.radius);
+          const n = past.indexOf(Math.min(...past));
+          if (past[n] < 2) nearest[j * SIZE + i] = n;
+        }
       }
-    }
+      return { discs, nearest };
+    });
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d')!;
@@ -115,8 +128,18 @@ export class Terrain {
         c = mix(c, mix([62, 104, 44], [84, 62, 92], evil), smooth(0.2, 0.8, grass.at(x, z)));
         c = mix(c, mix([184, 160, 116], [138, 114, 106], evil), smooth(0.3, 0.7, lane.at(x, z) + wobble * 0.06));
         c = mix(c, mix([176, 164, 132], [106, 90, 96], evil), smooth(0.3, 0.7, base.at(x, z)));
-        const n = nearest[Math.floor(z + HALF) * SIZE + Math.floor(x + HALF)];
-        if (n >= 0) c = paving(c, DISCS[n], x, z);
+        for (const { discs, nearest } of layers) {
+          const n = nearest[Math.floor(z + HALF) * SIZE + Math.floor(x + HALF)];
+          if (n >= 0) c = paving(c, discs[n], x, z);
+        }
+        const fort = FORTS.find((f) => Math.abs(f.x - x) < FORT.radius + 2 && Math.abs(f.z - z) < FORT.radius + 2);
+        if (fort) {
+          // Trampled earth inside the palisade, and a dark line under it that also shows on the minimap.
+          const inner = FORT.radius * Math.cos(Math.PI / 6);
+          const out = Math.max(...[0, 1, 2, 3, 4, 5].map((k) => (x - fort.x) * Math.cos(fort.facing + (k * Math.PI) / 3) + (z - fort.z) * Math.sin(fort.facing + (k * Math.PI) / 3)));
+          c = mix(c, mix([160, 134, 92], [116, 94, 88], evil), smooth(inner + 0.4, inner - 1.2, out + wobble * 0.5) * 0.85);
+          c = mix(c, mix([88, 62, 38], [60, 44, 40], evil), smooth(1.1, 0.6, Math.min(...fort.walls.map(([a, b]) => distToLine({ x, z }, a, b)))));
+        }
         const top = mix([44, 82, 42], [54, 42, 60], evil);
         const cliff = mix([104, 100, 88], [74, 64, 72], evil);
         c = mix(c, cliff, smooth(0.35, -0.1, open));
