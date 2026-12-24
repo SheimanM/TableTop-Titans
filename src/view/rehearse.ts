@@ -1,0 +1,87 @@
+// Shows the graphics card every warden, ability and death once, a little at a time while the menu is open.
+// The first time anything is drawn, a computer needs a moment to prepare for it, which would otherwise be a stutter in a fight.
+
+import type * as THREE from 'three';
+import { DT, HERO } from '../sim/balance';
+import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type GameState } from '../sim/game';
+import type { Point, Team } from '../sim/map';
+import { SLOTS, WARDEN_IDS } from '../sim/wardens';
+import { SceneView, type Ground } from './scene';
+import { TeamSight } from './sight';
+
+/** Open ground beside Good's base. */
+const STAGE: Point = { x: -144, z: 144 };
+/** Steps of play until everyone falls, and until it is over. */
+const [CASTS, ENDS] = [200, 260];
+
+export class Rehearsal {
+  private sight = new TeamSight(false);
+  private view: SceneView;
+  private s!: GameState;
+  /** First everything is announced, so the card can prepare many things side by side. Then it is drawn, on a single pixel. */
+  private drawing = false;
+  private turns: number[] = [];
+
+  constructor(private renderer: THREE.WebGLRenderer, canvas: HTMLCanvasElement, ground: Ground) {
+    this.view = new SceneView(canvas, ground, this.sight, renderer);
+    this.begin();
+  }
+
+  private begin() {
+    const teams = WARDEN_IDS.map((_, i): Team => (i % 2 ? 'evil' : 'good'));
+    this.s = createGame(teams, WARDEN_IDS);
+    this.turns = teams.map(() => 0);
+    this.s.players.forEach((p, i) => {
+      for (const k of SLOTS) p.spells[k] = 1;
+      Object.assign(heroOf(this.s, p.id), { x: STAGE.x + (i % 2 ? 6 : -6), z: STAGE.z + ((i >> 1) - 4.5) * 4 });
+    });
+    for (const team of ['good', 'evil'] as const) for (const kind of ['footman', 'archer'] as const) addUnit(this.s, kind, team, null, { x: STAGE.x + (team === 'good' ? -12 : 12), z: STAGE.z });
+    this.sight.play(this.s, 'good');
+    this.view.play(0, 'good');
+    Object.assign(this.view.focus, STAGE);
+  }
+
+  private orders(): Command[] {
+    const { s } = this;
+    return s.players.flatMap((p, i): Command[] => {
+      const hero = heroOf(s, p.id);
+      const foe = heroOf(s, i ^ 1);
+      if (!isAlive(hero)) return [];
+      if (s.tick === CASTS) { hero.hp = 0.01; strike(s, foe, hero, 1e6, true); }
+      if (s.tick >= CASTS) return [];
+      hero.hp = hero.maxHp;
+      hero.fx = 'stun' in hero.fx || 'silence' in hero.fx ? {} : hero.fx;
+      p.mana = HERO.mana;
+      if (p.busy || hero.dash) return [];
+      const turn = this.turns[i]++;
+      if (turn % 5 === 4) return [{ player: p.id, type: 'attack', target: foe.id }];
+      const spell = SLOTS[turn % 5];
+      p.cooldowns[spell] = 0;
+      return [{ player: p.id, type: 'cast', spell, x: foe.x, z: foe.z }];
+    });
+  }
+
+  /** Does a little more. Call it before the real picture is drawn, because that covers it up. False once all is done. */
+  next(): boolean {
+    const { s, view, renderer } = this;
+    if (s.tick >= ENDS) {
+      if (this.drawing) { this.stop(); return false; }
+      // Wait for the card, or drawing would have to.
+      if (!renderer.info.programs!.every((p) => (p as unknown as { isReady(): boolean }).isReady())) return true;
+      this.drawing = true;
+      this.begin();
+      return true;
+    }
+    for (let i = 0; i < 3; i++) {
+      step(s, this.orders());
+      view.sync(s);
+    }
+    renderer.setScissorTest(true);
+    renderer.setScissor(0, 0, 1, 1);
+    view.render(s, 1, DT * 3, null, this.drawing ? 'draw' : 'announce');
+    renderer.setScissorTest(false);
+    return true;
+  }
+
+  stop() { this.view.play(0, 'good'); }
+}

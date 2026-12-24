@@ -1,10 +1,12 @@
 // Puts far more on the board than a match ever could and measures the frame rate. Every frame is timed until the
 // graphics card has finished it, so a screen's own limit doesn't hide anything.
 
+import { Group } from 'three';
 import { ARMY_MAX, BUILDINGS, DT, HERO, WORKER, type BuildingKind, type SoldierKind } from '../src/sim/balance';
 import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type Unit } from '../src/sim/game';
 import { BASES, CIRCLES, type Point, type Team } from '../src/sim/map';
 import { SLOTS, WARDEN_IDS, type WardenId } from '../src/sim/wardens';
+import { Rehearsal } from '../src/view/rehearse';
 import { SceneView } from '../src/view/scene';
 import { TeamSight } from '../src/view/sight';
 import { Terrain } from '../src/view/terrain';
@@ -17,6 +19,8 @@ interface Round {
   workers?: number;
   /** A building on every circle that takes one. */
   built?: boolean;
+  /** The game may lower its picture quality, as it does in a match. */
+  adapts?: boolean;
   /** Everyone falls and comes back this often, in seconds. */
   dies?: number;
   calm?: boolean;
@@ -24,13 +28,14 @@ interface Round {
 const ROUNDS: Round[] = [
   { name: 'Quiet board', about: 'nobody fights, for comparison', wardens: 4, soldiers: 0, calm: true },
   { name: 'Fullest real match', about: 'the most the rules allow', wardens: 4, soldiers: ARMY_MAX * 4, workers: WORKER.max, built: true },
+  { name: 'Same match, as in the game', about: 'the picture quality adapts to your computer, as it does in a real match', wardens: 4, soldiers: ARMY_MAX * 4, workers: WORKER.max, built: true, adapts: true },
   { name: 'All 20 wardens', about: 'everyone casts everything', wardens: 20, soldiers: 0 },
   { name: 'Mass deaths', about: 'all 20 die and come back, over and over', wardens: 20, soldiers: 40, dies: 4 },
   { name: 'Overkill', about: '40 wardens and 400 soldiers in one pile', wardens: 40, soldiers: 400, workers: WORKER.max, built: true },
 ];
 const LOWEST = 30; // the ramp stops below this many frames a second
 const RAMP = { wardens: 10, soldiers: 50, steps: 12 };
-interface Result { round: Round; frame: number[]; script: number[]; triangles: number; calls: number }
+interface Result { round: Round; frame: number[]; script: number[]; triangles: number; calls: number; quality: string }
 
 const MIX: SoldierKind[] = ['footman', 'spearman', 'archer', 'cavalry'];
 /** Open ground beside Good's base. */
@@ -60,9 +65,10 @@ canvas.addEventListener('webglcontextlost', () => note('The graphics card gave u
 await loadTroops();
 const sight = new TeamSight();
 sight.play(createGame(['good', 'good', 'evil', 'evil']), 'good');
-const view = new SceneView(canvas, new Terrain(), sight);
+const terrain = new Terrain();
+const view = new SceneView(canvas, terrain, sight);
 view['sharpness'] = sharp;
-view['keepUp'] = () => {}; // every round is drawn at the same quality
+view.patient = true; // every round but one is drawn at the same quality
 view.resize();
 addEventListener('resize', () => view.resize());
 const gl = view.renderer.getContext();
@@ -164,14 +170,27 @@ function orders(m: Match): Command[] {
 /** Let the browser show the picture and react to clicks. */
 const breathe = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
 
+const rehearse = () => new Rehearsal(view.renderer, canvas, { group: new Group(), colorAt: (p) => terrain.colorAt(p) });
+
+/** Back to the quality that all other rounds share. */
+function best() {
+  view['sharpness'] = sharp;
+  const { shadow } = view['sun'];
+  shadow.mapSize.setScalar(4096);
+  shadow.map?.dispose();
+  shadow.map = null;
+  view.resize();
+}
+
 let live: HTMLElement | null = null;
 /** Plays one round in real time for `length` seconds. */
 async function measure(round: Round, length: number): Promise<Result> {
   const m = setUp(round);
-  const into: Result = { round, frame: [], script: [], triangles: 0, calls: 0 };
+  const into: Result = { round, frame: [], script: [], triangles: 0, calls: 0, quality: '' };
   view.sync(m.s);
+  view.patient = !round.adapts;
   let [owed, last, start, told] = [0, 16, 0, 0];
-  const warm = 1.5; // everything is drawn for the first time in here
+  const warm = round.adapts ? 8 : 1.5; // adapting takes a while, and everything is drawn for the first time in here
   const began = performance.now();
   let shown = began;
   // On a very slow machine a round still gets a few frames.
@@ -206,13 +225,15 @@ async function measure(round: Round, length: number): Promise<Result> {
     }
     if (done - shown > 12) { await breathe(); shown = performance.now(); }
   }
+  into.quality = `${canvas.width} x ${canvas.height}`;
+  if (round.adapts) best();
   return into;
 }
 
-const HEAD = ['Round', 'Minimum', 'Maximum', 'Average', 'Slowest 1%', 'Processor part', 'Most triangles', 'Most draw calls'];
-const rowOf = ({ round, frame, script, triangles, calls }: Result) => {
+const HEAD = ['Round', 'Minimum', 'Maximum', 'Average', 'Slowest 1%', 'Processor part', 'Most triangles', 'Most draw calls', 'Picture'];
+const rowOf = ({ round, frame, script, triangles, calls, quality }: Result) => {
   const r = rates(frame);
-  return [round.name, r.min, r.max, r.average, r.low, `${mean(script).toFixed(1)} of ${mean(frame).toFixed(1)} ms`, triangles.toLocaleString('en-US'), String(calls)];
+  return [round.name, r.min, r.max, r.average, r.low, `${mean(script).toFixed(1)} of ${mean(frame).toFixed(1)} ms`, triangles.toLocaleString('en-US'), String(calls), quality];
 };
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', ...inside: Node[]) => {
   const e = document.createElement(tag);
@@ -232,8 +253,9 @@ async function run() {
   problems.length = 0;
   const results: Result[] = [];
   const { memory } = view.renderer.info;
-  begin('Warming up', 'every warden is drawn once');
-  await measure({ ...ROUNDS[3], dies: 2 }, Math.min(seconds, 6));
+  begin('Getting ready', 'every warden and ability is drawn once, as the game does while its menu is open');
+  const rehearsal = rehearse();
+  while (rehearsal.next()) await breathe();
   await measure(ROUNDS[0], 0.5);
   const before = memory.geometries + memory.textures;
   for (const [i, round] of ROUNDS.entries()) {
@@ -257,11 +279,11 @@ async function run() {
   const info = gl.getExtension('WEBGL_debug_renderer_info');
   const card = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : 'unknown';
   const lines = [
-    `All five rounds together: minimum ${all.min}, maximum ${all.max}, average ${all.average} frames per second.`,
+    `All rounds together: minimum ${all.min}, maximum ${all.max}, average ${all.average} frames per second.`,
     last ? `${broke ? `Stays above ${LOWEST} frames per second with` : 'Never dropped under 30, even with'} ${last.round.name}.` : `Under ${LOWEST} frames per second even with ${RAMP.wardens} wardens and ${RAMP.soldiers} soldiers.`,
     `Shapes and pictures on the graphics card: ${before} before, ${after} after.`,
     problems.length ? `Problems: ${problems.join('; ')}` : 'Nothing crashed.',
-    `Picture of ${canvas.width} x ${canvas.height}. Graphics: ${card}`,
+    `Window of ${innerWidth} x ${innerHeight} at ${devicePixelRatio.toFixed(2)} screen pixels each. Graphics: ${card}`,
   ];
   const rows = results.map(rowOf);
   const table = el('table', '', el('tr', '', ...HEAD.map((h) => el('th', h))), ...rows.map((r) => el('tr', '', ...r.map((c) => el('td', c)))));
@@ -271,7 +293,7 @@ async function run() {
   });
   const said = lines.map((l) => el('p', l));
   if (problems.length) said[3].className = 'bad';
-  box.replaceChildren(el('h1', 'Stress test results'), el('p', 'Frame rates are in frames per second. 60 or more is smooth. The game itself lowers its picture quality when a computer struggles; this test never does.'), table, ...said, copy, button('Run again', () => void go()));
+  box.replaceChildren(el('h1', 'Stress test results'), el('p', 'Frame rates are in frames per second. 60 or more is smooth. Only the round called “as in the game” lowers the picture quality when a computer struggles, as the real game does.'), table, ...said, copy, button('Run again', () => void go()));
   Object.assign(window, { results, text });
 }
 
@@ -280,12 +302,12 @@ const go = () => run().catch((e: unknown) => {
   Object.assign(window, { text: `Stopped: ${e instanceof Error ? e.stack : String(e)}` });
 });
 
-if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, step, rates } });
+if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, step, rates, rehearse } });
 else {
   const minutes = Math.ceil((ROUNDS.length * (seconds + 2) + 60) / 60);
   box.replaceChildren(
     el('h1', 'Stress test'),
-    el('p', `Five rounds, from a quiet board to 40 wardens and 400 soldiers in one pile. Then it adds fighters until your computer drops under ${LOWEST} frames per second. It takes about ${minutes} minutes.`),
+    el('p', `Six rounds, from a quiet board to 40 wardens and 400 soldiers in one pile. Then it adds fighters until your computer drops under ${LOWEST} frames per second. It takes about ${minutes} minutes.`),
     el('p', 'For the best numbers, close other heavy programs, plug in a laptop, and keep this window in front. Effects flash quickly.'),
     button('Start', () => void go()),
   );

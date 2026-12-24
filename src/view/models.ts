@@ -15,10 +15,14 @@ export const GEM_COLOR = 0x5ff0d0;
 export const RES_COLOR: Record<Resource, number> = { food: 0xe0506a, wood: 0xa8743c, gold: 0xf4c542 };
 
 const materials = new Map<string, THREE.MeshStandardMaterial>();
+const plain = new Set<THREE.Material>();
 export function mat(color: number, extra: THREE.MeshStandardMaterialParameters = {}) {
   const key = color + JSON.stringify(extra);
   let m = materials.get(key);
-  if (!m) materials.set(key, (m = fogged(new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true, ...extra }))));
+  if (!m) {
+    materials.set(key, (m = fogged(new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true, ...extra }))));
+    plain.add(m);
+  }
   return m;
 }
 
@@ -51,13 +55,48 @@ export const release = (root: THREE.Object3D) => root.traverse((o) => {
   if (o instanceof THREE.Mesh && !SHARED.has(o.geometry)) o.geometry.dispose();
 });
 
+/** Paint that reads its color, shine and glow from the shape it is on, so that parts with different paints can be one shape. */
+function mixed(side: THREE.Side) {
+  const m = fogged(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side }));
+  const fog = m.onBeforeCompile;
+  m.onBeforeCompile = (shader, renderer) => {
+    fog(shader, renderer);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec2 gloss;\nattribute vec3 shine;\nvarying vec2 vGloss;\nvarying vec3 vShine;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGloss = gloss;\nvShine = shine;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vGloss;\nvarying vec3 vShine;')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vGloss.x;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vGloss.y;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vShine;');
+  };
+  return m;
+}
+const MIXED = { [THREE.FrontSide]: mixed(THREE.FrontSide), [THREE.DoubleSide]: mixed(THREE.DoubleSide) } as Record<THREE.Side, THREE.MeshStandardMaterial>;
+/** Whether a paint is nothing but a color, a shine and a glow. */
+const simple = (m: THREE.Material): m is THREE.MeshStandardMaterial => m instanceof THREE.MeshStandardMaterial
+  && plain.has(m) && !m.transparent && !m.vertexColors && !m.map && m.flatShading && m.side !== THREE.BackSide;
+
+function dip(geo: THREE.BufferGeometry, m: THREE.MeshStandardMaterial) {
+  const n = geo.attributes.position.count;
+  const fill = (name: string, values: number[]) => {
+    const all = new Float32Array(n * values.length);
+    for (let i = 0; i < n; i++) all.set(values, i * values.length);
+    geo.setAttribute(name, new THREE.BufferAttribute(all, values.length));
+  };
+  fill('color', m.color.toArray());
+  fill('gloss', [m.roughness, m.metalness]);
+  fill('shine', m.emissive.clone().multiplyScalar(m.emissiveIntensity).toArray());
+}
+
 /** Joins the still parts of a model, so a busy map stays quick to draw. */
 export function bake(group: THREE.Group) {
   const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
   for (const child of [...group.children] as THREE.Mesh[]) {
     child.updateMatrix();
     const geo = (child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone()).applyMatrix4(child.matrix);
-    const m = child.material as THREE.Material;
+    let m = child.material as THREE.Material;
+    if (simple(m)) { dip(geo, m); m = MIXED[m.side]; }
     byMaterial.set(m, [...(byMaterial.get(m) ?? []), geo]);
     group.remove(child);
   }
@@ -68,19 +107,22 @@ export function bake(group: THREE.Group) {
   }
 }
 
-export interface Bar { group: THREE.Group; set(share: number): void }
+/** `back` and `fill` are drawn by a Crowd, together with every other bar. */
+export interface Bar { group: THREE.Group; back: THREE.Mesh; fill: THREE.Mesh; tint: THREE.Color; set(share: number): void }
 const PLANE = new THREE.PlaneGeometry(1, 1);
+const barPaint = (color: number) => new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, toneMapped: false });
+const [BAR_BACK, BAR_FILL] = [barPaint(0x14110f), barPaint(0xffffff)];
 function healthBar(width: number, color: number): Bar {
   const group = new THREE.Group();
-  const paint = (c: number) => new THREE.MeshBasicMaterial({ color: c, depthTest: false, transparent: true, toneMapped: false });
-  const back = new THREE.Mesh(PLANE, paint(0x14110f));
+  const back = new THREE.Mesh(PLANE, BAR_BACK);
   back.scale.set(width + 0.16, 0.42, 1);
   back.renderOrder = 10;
-  const fill = new THREE.Mesh(PLANE, paint(color));
+  const fill = new THREE.Mesh(PLANE, BAR_FILL);
   fill.renderOrder = 11;
+  back.visible = fill.visible = false;
   group.add(back, fill);
   return {
-    group,
+    group, back, fill, tint: new THREE.Color(color),
     set(share) {
       const w = Math.max(0.001, width * Math.min(1, share));
       fill.scale.set(w, 0.26, 1);
@@ -95,6 +137,8 @@ export interface UnitModel {
   arm: THREE.Group;
   bar: Bar;
   sack?: THREE.Mesh;
+  /** Still parts that everyone of this kind has. A Crowd draws them for all of them at once. */
+  parts: THREE.Mesh[];
   /** Soldiers with a real 3D model move by themselves instead of swinging `arm`. */
   troop?: Troop3D;
 }
@@ -121,7 +165,7 @@ export function unitModel(u: Unit): UnitModel {
       part(troop.root, 'ball', new THREE.MeshStandardMaterial({ roughness: 0.8, flatShading: true }), [0.5, 0.5, 0.5], [0, 2.2, -1.15]).name = 'sack';
       sack = troop.root.getObjectByName('sack') as THREE.Mesh;
     }
-    return { root, figure: troop.root, arm: new THREE.Group(), bar, sack, troop };
+    return { root, figure: troop.root, arm: new THREE.Group(), bar, sack, troop, parts: [] };
   }
   const key = u.kind + u.team;
   let t = templates.get(key);
@@ -133,7 +177,9 @@ export function unitModel(u: Unit): UnitModel {
   const bar = healthBar(t.barWidth, u.team === 'good' ? 0x5fd06c : u.team === 'evil' ? 0xe0524a : 0xe3a63a);
   bar.group.position.y = t.barHeight;
   root.add(figure, bar.group);
-  return { root, figure, arm: figure.getObjectByName('arm') as THREE.Group, bar, sack };
+  const parts: THREE.Mesh[] = [];
+  figure.traverse((o) => { if (o instanceof THREE.Mesh && o.material === MIXED[THREE.FrontSide]) { o.visible = false; parts.push(o); } });
+  return { root, figure, arm: figure.getObjectByName('arm') as THREE.Group, bar, sack, parts };
 }
 
 /** A warden standing still in the good side's blue, for pictures. */

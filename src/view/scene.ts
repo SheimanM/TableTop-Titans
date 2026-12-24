@@ -7,8 +7,9 @@ import { CAMPS, CIRCLES, FORTS, FOUNTAINS, HALF, NODES, circleAt, type Point, ty
 import { buildingById, claimOf, isAlive, isUnclaimed, maxHpOf, placementProblem, radiusOf, statsOf, targetById, unitById, type Building, type GameState, type Unit } from '../sim/game';
 import { abilityOf, isWindingUp, power } from '../sim/spells';
 import type { FxKind } from '../sim/wardens';
-import { HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type BuildingModel, type UnitModel } from './models';
+import { HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type Bar, type BuildingModel, type UnitModel } from './models';
 import { Blood } from './brawler';
+import { Crowd } from './crowd';
 import { Drip, Fire, jitter, type Ramp } from './fire';
 import { Footprints, PETALS, SEED } from './grove';
 import { fizz, pop, tumble, type Bomber } from './bomber';
@@ -22,6 +23,8 @@ import type { TeamSight } from './sight';
 import { FALL_SECONDS, type Holder, type Troop3D } from './troops';
 import type { Terrain } from './terrain';
 
+export interface Ground { group: THREE.Group; colorAt: Terrain['colorAt'] }
+
 export type Pick = { kind: 'unit'; id: number } | { kind: 'building'; id: number } | { kind: 'node'; id: number } | { kind: 'ground'; x: number; z: number };
 
 const CHOSEN = new THREE.RingGeometry(1.05, 1.35, 28).rotateX(-Math.PI / 2);
@@ -32,6 +35,14 @@ const MY_RING = new THREE.RingGeometry(2.1, 2.5, 32).rotateX(-Math.PI / 2);
 const RING = new THREE.RingGeometry(2.2, 2.5, 32).rotateX(-Math.PI / 2);
 const AURA = new THREE.CircleGeometry(3.4, 32).rotateX(-Math.PI / 2);
 const BEAM = new THREE.CylinderGeometry(2.6, 2.6, 1, 24, 1, true).translate(0, 0.5, 0);
+
+const TWINS = new Map<string, THREE.ShaderMaterial>();
+
+/** From the best picture to the quickest. `sharpness` is explained at SceneView, `shadows` is how fine they are. */
+const QUALITY = [
+  { sharpness: 2, shadows: 4096 }, { sharpness: 1.5, shadows: 4096 }, { sharpness: 1.25, shadows: 2048 },
+  { sharpness: 1, shadows: 2048 }, { sharpness: 0.8, shadows: 1024 }, { sharpness: 0.65, shadows: 1024 },
+];
 
 const TILT = 0.98; // radians above the horizon
 interface Drawn extends UnitModel { from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip; /** Only for a turret of Pim's. */ turret: Turret | null }
@@ -99,6 +110,7 @@ export class SceneView {
   private fallen: Array<{ d: Drawn; age: number }> = [];
   private shots: Shot[] = [];
   private puffs: Puff[] = [];
+  private crowd = new Crowd(this.scene);
   private fire = new Fire(this.scene);
   private blood = new Blood(this.scene);
   private prints = new Footprints(this.scene);
@@ -122,21 +134,29 @@ export class SceneView {
   private me = 0;
   private team: Team = 'good';
   private ray = new THREE.Raycaster();
-  /** How many pixels to draw for each one on screen. Drawing extra and shrinking the picture smooths jagged edges. */
+  /** How many pixels to draw for each real one of the screen, along each side. Drawing extra and shrinking the picture smooths jagged edges. */
   private sharpness = 2;
+  /** Keeps the quality as it is, for as long as something else slows the page down. */
+  patient = false;
+  /** On a slow computer the shadows only follow every other frame. */
+  private frames = 0;
+  private kept = new Set<object>();
   private frameTime = 1 / 60;
   private slowFor = 0;
 
-  constructor(canvas: HTMLCanvasElement, private terrain: Terrain, private sight: TeamSight) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  /** `borrowed` is the renderer of the view on the page, for one that only rehearses. */
+  constructor(canvas: HTMLCanvasElement, private terrain: Ground, private sight: TeamSight, borrowed?: THREE.WebGLRenderer) {
+    this.renderer = borrowed ?? new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.debug.checkShaderErrors = false; // asking for errors makes the browser wait
     this.renderer.shadowMap.enabled = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
     const s = this.scene;
     s.background = new THREE.Color(0x1b1512);
+    s.matrixWorldAutoUpdate = false; // gather() does it
     s.add(new THREE.HemisphereLight(0xdfeaff, 0x5a4a3c, 1.7), this.sun, this.sun.target);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(4096, 4096);
+    this.sun.shadow.mapSize.setScalar(borrowed ? 64 : 4096);
     this.sun.shadow.radius = 2;
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.05;
@@ -180,7 +200,7 @@ export class SceneView {
     this.chosen = ring(0.92, 0xffffff);
     this.marker.visible = this.hover.visible = this.chosen.visible = false;
     s.add(this.marker, this.hover, this.chosen);
-    this.resize();
+    if (!borrowed) this.resize();
   }
 
   /** Clear the board for a match seen by this player. */
@@ -211,7 +231,7 @@ export class SceneView {
   resize() {
     // Large screens already have small pixels, so stop at about the size of a 4K picture.
     const most = Math.sqrt(3840 * 2160 / (innerWidth * innerHeight));
-    this.renderer.setPixelRatio(Math.max(1, Math.min(this.sharpness, most)));
+    this.renderer.setPixelRatio(Math.min(this.sharpness * devicePixelRatio, most));
     this.renderer.setSize(innerWidth, innerHeight);
     this.camera.aspect = innerWidth / innerHeight;
     this.camera.updateProjectionMatrix();
@@ -628,7 +648,7 @@ export class SceneView {
   }
 
   /** `blend` is how far we are between the last game step and the next, 0 to 1. */
-  render(state: GameState, blend: number, dt: number, selected: number | null) {
+  render(state: GameState, blend: number, dt: number, selected: number | null, how: 'show' | 'draw' | 'announce' = 'show') {
     this.sight.fade(dt);
     for (const u of state.units) if (this.units.has(u.id)) this.poseUnit(u, this.units.get(u.id)!, state.tick + blend, blend, dt);
     for (let i = 0; i < NODES.length; i++) {
@@ -660,22 +680,73 @@ export class SceneView {
     this.marker.visible = this.markerAge < 0.5;
     this.marker.scale.setScalar(1.6 * (1 - this.markerAge * 1.4) + 0.2);
     this.marker.material.opacity = 1 - this.markerAge * 2;
-    this.keepUp(dt);
+    if (how === 'show' && !this.patient) this.keepUp(dt);
     this.aimCamera();
-    this.renderer.render(this.scene, this.camera);
+    this.gather();
+    const { shadowMap } = this.renderer;
+    shadowMap.autoUpdate = how !== 'show' || this.sharpness > 1;
+    shadowMap.needsUpdate = this.frames++ % 2 === 0;
+    if (how === 'announce') this.renderer.compile(this.scene, this.camera);
+    else this.renderer.render(this.scene, this.camera);
+    this.keep();
   }
 
-  /** Give up some smoothness if this computer can't keep about 40 frames a second. */
+  /** An effect that ends would take what the card prepared for it along, and the next one like it would have to wait again. */
+  private keep() {
+    let fresh = false;
+    for (const p of this.renderer.info.programs!) if (!this.kept.has(p)) { this.kept.add(p); p.usedTimes++; fresh = true; }
+    if (!fresh) return;
+    // Paints with code of their own are only recognized while one of them is around, so a twin of each stays.
+    const own: THREE.Mesh[] = [];
+    this.scene.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || !(o.material instanceof THREE.ShaderMaterial)) return;
+      const code = o.material.vertexShader + o.material.fragmentShader;
+      if (TWINS.has(code)) return;
+      TWINS.set(code, o.material.clone());
+      own.push(o);
+    });
+    for (const o of own) {
+      const paint = o.material as THREE.ShaderMaterial;
+      o.material = TWINS.get(paint.vertexShader + paint.fragmentShader)!;
+      this.renderer.compile(o, this.camera, this.scene);
+      o.material = paint;
+    }
+  }
+
+  /** Hands everything that is drawn in crowds to them, once everyone stands where they should. */
+  private gather() {
+    this.scene.updateMatrixWorld();
+    const bar = (b: Bar) => {
+      if (!b.group.visible) return;
+      this.crowd.add(b.back);
+      this.crowd.add(b.fill, b.tint);
+    };
+    const far = this.zoom * 1.6 + 10;
+    for (const d of this.units.values()) {
+      const { x, z } = d.root.position;
+      if (!d.root.visible || Math.hypot(x - this.focus.x, z - this.focus.z) > far) continue;
+      if (!d.ghost) for (const m of d.parts) this.crowd.add(m);
+      bar(d.bar);
+      d.marks.gather(this.crowd);
+    }
+    for (const m of this.buildings.values()) bar(m.bar);
+    this.crowd.done();
+  }
+
+  /** Give up some smoothness if this computer can't keep about 45 frames a second, in bigger steps the slower it is. */
   private keepUp(dt: number) {
-    this.frameTime += (dt - this.frameTime) * 0.05;
-    this.slowFor = this.frameTime > 1 / 40 ? this.slowFor + dt : 0;
-    if (this.slowFor < 3 || this.sharpness <= 1) return;
-    this.sharpness -= 0.5;
+    this.frameTime += (dt - this.frameTime) * (1 - Math.exp(-dt / 0.7));
+    this.slowFor = this.frameTime > 1 / 45 ? this.slowFor + dt : 0;
+    const now = QUALITY.findIndex((q) => q.sharpness <= this.sharpness);
+    if (this.slowFor < 1.5 || now === QUALITY.length - 1) return;
     this.slowFor = 0;
-    if (this.sharpness <= 1) {
-      this.sun.shadow.mapSize.set(2048, 2048);
-      this.sun.shadow.map?.dispose();
-      this.sun.shadow.map = null;
+    const next = QUALITY[Math.min(QUALITY.length - 1, now + (this.frameTime > 1 / 25 ? 2 : 1))];
+    this.sharpness = next.sharpness;
+    const { shadow } = this.sun;
+    if (shadow.mapSize.x !== next.shadows) {
+      shadow.mapSize.setScalar(next.shadows);
+      shadow.map?.dispose();
+      shadow.map = null;
     }
     this.resize();
   }
@@ -763,6 +834,7 @@ export class SceneView {
         if (!(o instanceof THREE.Mesh) || o.name === 'clicks') return;
         o.userData.paint ??= o.material;
         o.material = ghost ? GHOST : o.userData.paint;
+        if (d.parts.includes(o)) o.visible = ghost;
       });
     }
 

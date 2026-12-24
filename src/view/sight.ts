@@ -49,11 +49,12 @@ export class TeamSight {
   private bytes = new Uint8Array(SIGHT_SIZE * SIGHT_SIZE);
   private map = new THREE.DataTexture(this.bytes, SIGHT_SIZE, SIGHT_SIZE, THREE.RedFormat);
 
-  constructor() {
+  /** Only one of them can gray out the board: the one that is `shown`. */
+  constructor(shown = true) {
     this.map.minFilter = this.map.magFilter = THREE.LinearFilter;
     this.map.unpackAlignment = 1; // rows aren't padded
     this.map.needsUpdate = true;
-    seenMap.value = this.map;
+    if (shown) seenMap.value = this.map;
     this.shade.width = this.shade.height = SIGHT_SIZE;
   }
 

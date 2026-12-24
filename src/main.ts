@@ -1,3 +1,4 @@
+import { Group } from 'three';
 import { BUFFS, BUILDABLE, BUILDINGS, DT, MERCS, RESOURCES, UPGRADES, type BuildingKind, type SoldierKind, type UpgradeKind } from './sim/balance';
 import { botCommands, type Skill } from './sim/bot';
 import { buildingById, createGame, gatherProblem, heroOf, isAlive, isUnclaimed, placementProblem, step, unitById, type Command, type GameState } from './sim/game';
@@ -9,6 +10,7 @@ import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, UPGRADE_KEYS, raidTargets } fr
 import { SLOTS, draft, type WardenId } from './sim/wardens';
 import { Menu } from './view/menu';
 import { RES_COLOR } from './view/models';
+import { Rehearsal } from './view/rehearse';
 import { SceneView, type Pick } from './view/scene';
 import { TeamSight } from './view/sight';
 import { Terrain } from './view/terrain';
@@ -411,8 +413,14 @@ if (location.hash === '#test') {
     }
   };
   let drawn = performance.now();
+  let rehearsal: Rehearsal | null = null;
+  // It borrows the colors of the ground, but the board itself stays where it is.
+  if (!started) rehearsal = new Rehearsal(view.renderer, canvas, { group: new Group(), colorAt: (p) => terrain.colorAt(p) });
   const frame = () => {
     pump();
+    if (rehearsal && started) rehearsal.stop();
+    if (rehearsal && (started || !rehearsal.next())) rehearsal = null;
+    view.patient = !!rehearsal;
     const now = performance.now();
     draw(started ? Math.min(1, owed / DT) : 1, Math.min(0.1, (now - drawn) / 1000));
     drawn = now;
