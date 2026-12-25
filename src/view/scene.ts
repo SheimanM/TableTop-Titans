@@ -50,12 +50,14 @@ const TWINS = new Map<string, THREE.ShaderMaterial>();
 /**
  * From the best picture to the quickest. `sharpness` is how many pixels are drawn for each real one of the screen, along each side.
  * `detail` makes models switch to simpler versions sooner, `shadows` is how fine shadows are, and lazy ones only follow every other frame.
+ * `samples` is explained at Smooth. Each step needs a `detail` of its own.
  */
 export const QUALITY = [
-  { sharpness: 1, detail: 1, shadows: 4096, lazy: false },
-  { sharpness: 1, detail: 0.6, shadows: 2048, lazy: true },
-  { sharpness: 0.85, detail: 0.4, shadows: 2048, lazy: true },
-  { sharpness: 0.7, detail: 0.3, shadows: 1024, lazy: true },
+  { sharpness: 1, detail: 1, shadows: 4096, lazy: false, samples: 4 },
+  { sharpness: 1, detail: 0.6, shadows: 2048, lazy: true, samples: 4 },
+  { sharpness: 1, detail: 0.4, shadows: 2048, lazy: true, samples: 0 },
+  { sharpness: 0.85, detail: 0.35, shadows: 1024, lazy: true, samples: 0 },
+  { sharpness: 0.7, detail: 0.3, shadows: 1024, lazy: true, samples: 0 },
 ];
 
 const TILT = 0.98; // radians above the horizon
@@ -127,6 +129,8 @@ export class SceneView {
   private crowd = new Crowd(this.scene);
   private army = new Army(this.scene);
   private view = new THREE.Frustum();
+  /** Scenery the card hasn't been given yet. It gets a little with each frame, or coming across all of it for the first time would stutter. */
+  private unseen: THREE.Object3D[] = [];
   private smooth = new Smooth();
   private fire = new Fire(this.scene);
   private blood = new Blood(this.scene);
@@ -166,7 +170,7 @@ export class SceneView {
 
   /** `borrowed` is the renderer of the view on the page, for one that only rehearses. */
   constructor(canvas: HTMLCanvasElement, private terrain: Ground, private sight: TeamSight, private borrowed?: THREE.WebGLRenderer) {
-    this.renderer = borrowed ?? new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = borrowed ?? new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.info.autoReset = false; // the picture is drawn in two goes
     this.renderer.debug.checkShaderErrors = false; // asking for errors makes the browser wait
     this.renderer.shadowMap.enabled = true;
@@ -204,6 +208,7 @@ export class SceneView {
       s.add(p.root);
     }
     for (const f of FORTS) s.add(fortModel(f));
+    s.traverse((o) => { if (!borrowed && o instanceof THREE.Mesh && o.frustumCulled) this.unseen.push(o); });
     // Rings over the free stone circles, shown while a building is being placed.
     for (const p of CIRCLES) {
       const m = new THREE.Mesh(new THREE.RingGeometry(p.radius - 0.7, p.radius, 48).rotateX(-Math.PI / 2), glass(0x6dff8a, 0.85));
@@ -711,8 +716,11 @@ export class SceneView {
     if (how === 'announce') this.renderer.compile(this.scene, this.camera);
     else {
       this.renderer.info.reset();
-      this.renderer.render(this.scene, this.camera);
-      if (how === 'show') this.smooth.apply(this.renderer);
+      const news = how === 'show' ? this.unseen.splice(0, 10) : [];
+      for (const o of news) o.frustumCulled = false;
+      if (how === 'show') this.smooth.draw(this.renderer, this.scene, this.camera, this.quality.samples);
+      else this.renderer.render(this.scene, this.camera);
+      for (const o of news) o.frustumCulled = true;
     }
     for (const d of this.units.values()) d.troop?.restore();
     for (const f of this.fallen) f.d.troop!.restore();
@@ -776,10 +784,10 @@ export class SceneView {
     this.army.done();
   }
 
-  /** Give up some of the picture if this computer can't keep about 45 frames a second. */
+  /** Give up some of the picture if this computer can't keep about 55 frames a second. */
   private keepUp(dt: number) {
     this.frameTime += (dt - this.frameTime) * (1 - Math.exp(-dt / 0.7));
-    this.slowFor = this.frameTime > 1 / 45 ? this.slowFor + dt : 0;
+    this.slowFor = this.frameTime > 1 / 55 ? this.slowFor + dt : 0;
     if (this.slowFor < 1.5) return;
     this.slowFor = 0;
     if (this.fewer) {

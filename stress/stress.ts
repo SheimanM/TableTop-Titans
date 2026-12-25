@@ -1,7 +1,7 @@
 // Puts far more on the board than a match ever could and measures the frame rate. Every frame is timed until the
 // graphics card has finished it, so a screen's own limit doesn't hide anything.
 
-import { Group } from 'three';
+import { Group, MeshBasicMaterial } from 'three';
 import { ARMY_MAX, BUILDINGS, DT, HERO, WORKER, type BuildingKind, type SoldierKind } from '../src/sim/balance';
 import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type Unit } from '../src/sim/game';
 import { BASES, CIRCLES, type Point, type Team } from '../src/sim/map';
@@ -228,6 +228,53 @@ async function measure(round: Round, length: number): Promise<Result> {
   return into;
 }
 
+/** Freezes the fullest real match, leaves one thing out at a time, and tells how many milliseconds of each frame that saves. */
+async function costs(length: number): Promise<string[][]> {
+  const m = setUp(ROUNDS[1]);
+  for (let i = 0; i < 60; i++) { step(m.s, orders(m)); view.sync(m.s); view.render(m.s, 1, DT, null); }
+  view.zoom = 62;
+  const frame = async (seconds: number) => {
+    const took: number[] = [];
+    const began = performance.now();
+    for (let shown = began; performance.now() - began < seconds * 1000 || took.length < 5;) {
+      const from = performance.now();
+      view.render(m.s, 1, 0, null);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      took.push(performance.now() - from);
+      if (performance.now() - shown > 12) { await breathe(); shown = performance.now(); }
+    }
+    return took.sort((a, b) => a - b)[took.length >> 1];
+  };
+  const { shadowMap } = view.renderer;
+  const units = view['units'];
+  const quality = (q: Partial<typeof FULL>) => () => view['use']({ ...FULL, ...q });
+  const parts: Array<[string, () => void, () => void]> = [
+    ['Drawing the shadows', () => { shadowMap.enabled = false; }, () => { shadowMap.enabled = true; }],
+    ['Fine shadows (4096 instead of 1024)', quality({ shadows: 1024 }), best],
+    ['Edge smoothing by the card (4 samples)', quality({ samples: 0 }), best],
+    ['Edge smoothing by FXAA', () => { view['smooth'].shows = false; }, () => { view['smooth'].shows = true; }],
+    ['Half of the pixels', quality({ sharpness: sharp * Math.SQRT1_2 }), best],
+    ['Detailed models', quality({ detail: 0.01 }), best],
+    ['The board and its scenery', () => { terrain.group.visible = false; }, () => { terrain.group.visible = true; }],
+    ['Everyone on the board', () => { view['units'] = new Map(); for (const d of units.values()) d.root.visible = false; }, () => { view['units'] = units; }],
+    ['Light and paint (plain colors instead)', () => { view['scene'].overrideMaterial = PLAIN; }, () => { view['scene'].overrideMaterial = null; }],
+  ];
+  await frame(length);
+  const rows: string[][] = [];
+  for (const [name, off, on] of parts) {
+    // Right before each one, because a computer that gets warm slows down.
+    const all = await frame(length);
+    off();
+    await frame(length / 3);
+    const without = await frame(length);
+    on();
+    await frame(length / 3);
+    rows.push([name, `${(all - without).toFixed(1)} of ${all.toFixed(1)} ms`]);
+  }
+  return rows;
+}
+const PLAIN = new MeshBasicMaterial({ color: 0x889977 });
+
 const HEAD = ['Round', 'Minimum', 'Maximum', 'Average', 'Slowest 1%', 'Processor part', 'Most triangles', 'Most draw calls', 'Picture'];
 const rowOf = ({ round, frame, script, triangles, calls, quality }: Result) => {
   const r = rates(frame);
@@ -269,6 +316,8 @@ async function run() {
     broke = 1000 / mean(r.frame) < LOWEST;
     if (!broke) last = r;
   }
+  begin('What costs the most', 'one frozen moment, with one thing left out at a time. The picture will flicker');
+  const parts = await costs(Math.min(1, seconds / 5));
   await measure(ROUNDS[0], 0.5);
   const after = memory.geometries + memory.textures;
   live = null;
@@ -285,13 +334,13 @@ async function run() {
   ];
   const rows = results.map(rowOf);
   const table = el('table', '', el('tr', '', ...HEAD.map((h) => el('th', h))), ...rows.map((r) => el('tr', '', ...r.map((c) => el('td', c)))));
-  const text = ['TableTop Titans stress test', [HEAD, ...rows].map((r) => r.join(' | ')).join('\n'), ...lines].join('\n');
+  const text = ['TableTop Titans stress test', [HEAD, ...rows].map((r) => r.join(' | ')).join('\n'), ...lines, 'What costs the most in one frame of the fullest match:', ...parts.map((r) => r.join(' | '))].join('\n');
   const copy = button('Copy the results', () => {
     void navigator.clipboard.writeText(text).then(() => { copy.textContent = 'Copied'; }, () => { copy.textContent = 'Copying is blocked here'; });
   });
   const said = lines.map((l) => el('p', l));
   if (problems.length) said[3].className = 'bad';
-  box.replaceChildren(el('h1', 'Stress test results'), el('p', 'Frame rates are in frames per second. 60 or more is smooth. Only the round called “as in the game” lowers the picture quality when a computer struggles, as the real game does.'), table, ...said, copy, button('Run again', () => void go()));
+  box.replaceChildren(el('h1', 'Stress test results'), el('p', 'Frame rates are in frames per second. 60 or more is smooth. Only the round called “as in the game” lowers the picture quality when a computer struggles, as the real game does.'), table, ...said, el('h2', 'What costs the most in one frame of the fullest match'), el('table', '', ...parts.map((r) => el('tr', '', ...r.map((c) => el('td', c))))), copy, button('Run again', () => void go()));
   Object.assign(window, { results, text });
 }
 
@@ -300,9 +349,9 @@ const go = () => run().catch((e: unknown) => {
   Object.assign(window, { text: `Stopped: ${e instanceof Error ? e.stack : String(e)}` });
 });
 
-if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, step, rates, rehearse } });
+if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, costs, step, rates, rehearse } });
 else {
-  const minutes = Math.ceil((ROUNDS.length * (seconds + 2) + 60) / 60);
+  const minutes = Math.ceil((ROUNDS.length * (seconds + 2) + 90) / 60);
   box.replaceChildren(
     el('h1', 'Stress test'),
     el('p', `Six rounds, from a quiet board to 40 wardens and 400 soldiers in one pile. Then it adds fighters until your computer drops under ${LOWEST} frames per second. It takes about ${minutes} minutes.`),

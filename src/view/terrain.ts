@@ -192,6 +192,7 @@ export class Terrain {
       }
     }
     const caster = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(dark, 3)), SHADOW_ONLY);
+    caster.geometry.computeVertexNormals(); // unused, but without them the card needs a shader just for this
     caster.castShadow = true;
     caster.raycast = () => {};
     group.add(caster);

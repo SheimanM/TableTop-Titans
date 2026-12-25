@@ -12,32 +12,35 @@ const CODE = FXAAShader.fragmentShader
   .replace('1.0, 1.5, 2.0, 2.0, 2.0, 4.0', '1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0');
 
 export class Smooth {
-  private copy = new THREE.FramebufferTexture(1, 1);
+  private target: THREE.WebGLRenderTarget | null = null;
   private paint = new THREE.ShaderMaterial({ vertexShader: FXAAShader.vertexShader, fragmentShader: CODE, uniforms: THREE.UniformsUtils.clone(FXAAShader.uniforms), depthTest: false, depthWrite: false, toneMapped: false });
+  /** Off only to measure what the smoothing costs. */
+  shows = true;
   private scene = new THREE.Scene();
   private camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private size = new THREE.Vector2();
 
   constructor() {
-    this.copy.minFilter = this.copy.magFilter = THREE.LinearFilter;
     const sheet = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.paint);
     sheet.frustumCulled = false;
     this.scene.add(sheet);
   }
 
-  /** Call right after drawing. */
-  apply(renderer: THREE.WebGLRenderer) {
+  /** Draws `scene` and smooths it. With `samples` the card also looks at every pixel in that many places, which slow ones can do without. */
+  draw(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, samples: number) {
     renderer.getDrawingBufferSize(this.size);
     const { x, y } = this.size;
-    if (this.copy.image.width !== x || this.copy.image.height !== y) {
-      this.copy.dispose();
-      const { minFilter, magFilter } = this.copy;
-      this.copy = new THREE.FramebufferTexture(x, y);
-      Object.assign(this.copy, { minFilter, magFilter });
+    if (this.target?.samples !== samples || this.target.width !== x || this.target.height !== y) {
+      this.target?.dispose();
+      this.target = new THREE.WebGLRenderTarget(x, y, { samples, colorSpace: THREE.SRGBColorSpace, internalFormat: 'RGBA8' });
+      // Makes three.js finish the colors just as it does for the page, so see-through things blend the same.
+      (this.target as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
       this.paint.uniforms.resolution.value.set(1 / x, 1 / y);
+      this.paint.uniforms.tDiffuse.value = this.target.texture;
     }
-    renderer.copyFramebufferToTexture(this.copy);
-    this.paint.uniforms.tDiffuse.value = this.copy;
-    renderer.render(this.scene, this.camera);
+    renderer.setRenderTarget(this.target);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    if (this.shows) renderer.render(this.scene, this.camera);
   }
 }
