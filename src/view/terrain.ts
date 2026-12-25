@@ -2,6 +2,7 @@
 // high ground everywhere else.
 
 import * as THREE from 'three';
+import { castSimply, split } from './lod';
 import {
   BASES, FORT, FORTS, GATE_SITES, HALF, HALFWAY_SITES, NODES, PLOTS, TOWER_SITES, dist, distToLine, groundAt, openness, type Ground, type Point,
 } from '../sim/map';
@@ -11,6 +12,8 @@ import { fogged } from './sight';
 const SIZE = HALF * 2;
 /** The board is drawn in square tiles this wide. */
 const TILE = 50;
+/** Where the sun stands, seen from what it shines on. */
+export const SUN = new THREE.Vector3(-45, 85, 30);
 
 /** Paved circles: where the bases, towers and plots stand. The fountains bring their own floor. */
 const DISCS = [
@@ -174,6 +177,16 @@ export class Terrain {
         geo.computeBoundingSphere();
         const mesh = new THREE.Mesh(geo, material);
         mesh.castShadow = mesh.receiveShadow = true;
+        // Only slopes that face away from the sun cast a shadow, and most of the board is flat.
+        const all = [...geo.index!.array];
+        const dark: number[] = [];
+        for (let i = 0; i < all.length; i += 3) {
+          const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(p, all[i + k]));
+          if (b.sub(a).cross(c.sub(a)).dot(SUN) < 0) dark.push(all[i], all[i + 1], all[i + 2]);
+        }
+        geo.setIndex([...all, ...dark]);
+        split(geo, all.length);
+        castSimply(mesh);
         group.add(mesh);
       }
     }

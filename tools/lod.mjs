@@ -1,0 +1,100 @@
+// lod.mjs <game folder>: makes simpler versions of every skinned model in src/assets and writes them to src/assets/simpler.bin.gz.
+// Needs: npm install --no-save meshoptimizer pngjs. Run it again whenever a model has changed.
+// They are only lists of triangles between points the model already has, so colors and moves fit by themselves.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { PNG } from 'pngjs';
+import { MeshoptSimplifier as S } from 'meshoptimizer';
+await S.ready;
+const root = process.argv[2];
+const names = ['footman', 'dreadsworn', 'bram', 'brannoc', 'caelia', 'edric', 'ellewyn', 'fenra', 'grusk', 'hookmaw', 'ignara', 'isolde', 'kiru', 'lyris', 'marrow', 'morwen', 'pim', 'sythar', 'torrgar', 'vesper', 'vorgath', 'zephon'];
+const png = (f) => PNG.sync.read(readFileSync(`${root}/src/assets/${f}.png`));
+const charts = { wardens: png('wardens'), soldiers: png('soldiers-blue') };
+const TYPES = { 5120: [Int8Array, 127], 5121: [Uint8Array, 255], 5122: [Int16Array, 32767], 5123: [Uint16Array, 65535], 5125: [Uint32Array, 1], 5126: [Float32Array, 1] };
+const WIDE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
+
+function read(name) {
+  const b = gunzipSync(readFileSync(`${root}/src/assets/${name}.glb.gz`));
+  const l = b.readUInt32LE(12);
+  const j = JSON.parse(b.subarray(20, 20 + l));
+  const bin = b.subarray(28 + l);
+  const get = (i) => {
+    const a = j.accessors[i], v = j.bufferViews[a.bufferView], [T, top] = TYPES[a.componentType], w = WIDE[a.type];
+    const step = v.byteStride ?? w * T.BYTES_PER_ELEMENT, out = new Float64Array(a.count * w);
+    const d = new DataView(bin.buffer, bin.byteOffset + (v.byteOffset ?? 0) + (a.byteOffset ?? 0));
+    const f = { 5120: 'getInt8', 5121: 'getUint8', 5122: 'getInt16', 5123: 'getUint16', 5125: 'getUint32', 5126: 'getFloat32' }[a.componentType];
+    for (let i = 0; i < a.count; i++) for (let k = 0; k < w; k++) out[i * w + k] = d[f](i * step + k * T.BYTES_PER_ELEMENT, true) / (a.normalized ? top : 1);
+    return out;
+  };
+  const p = j.meshes[0].primitives[0];
+  return { pos: get(p.attributes.POSITION), nor: get(p.attributes.NORMAL), uv: get(p.attributes.TEXCOORD_0), idx: Uint32Array.from(get(p.indices)) };
+}
+
+const tri = (pos, a, b, c) => {
+  const u = [0, 1, 2].map((k) => pos[b * 3 + k] - pos[a * 3 + k]), v = [0, 1, 2].map((k) => pos[c * 3 + k] - pos[a * 3 + k]);
+  const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...n) || 1;
+  return n.map((x) => x / l);
+};
+
+function simpler({ pos, nor, uv, idx }, chart, share, colored, most) {
+  const n = pos.length / 3;
+  const color = (i) => {
+    const wrap = (x) => x - Math.floor(x);
+    const x = Math.min(chart.width - 1, Math.floor(wrap(uv[i * 2]) * chart.width)), y = Math.min(chart.height - 1, Math.floor(wrap(uv[i * 2 + 1]) * chart.height));
+    return [0, 1, 2].map((k) => chart.data[(y * chart.width + x) * 4 + k] / 255);
+  };
+  // One point for every place, or for every place and color.
+  const known = new Map(), kin = [], to = new Uint32Array(n);
+  const spots = [], tints = [];
+  for (let i = 0; i < n; i++) {
+    const c = color(i);
+    const key = [0, 1, 2].map((k) => Math.round(pos[i * 3 + k] * 20000)).join() + (colored ? '|' + Math.floor(uv[i * 2] * 32) + ',' + Math.floor(uv[i * 2 + 1] * 4) : '');
+    let at = known.get(key);
+    if (at === undefined) { known.set(key, (at = kin.length)); kin.push([]); spots.push(...pos.subarray(i * 3, i * 3 + 3)); tints.push(...c); }
+    kin[at].push(i);
+    to[i] = at;
+  }
+  const welded = idx.map((i) => to[i]);
+  const goal = Math.floor((idx.length / 3) * share) * 3;
+  const args = [Float32Array.from(spots), 3];
+  let [out, error] = colored
+    ? S.simplifyWithAttributes(welded, ...args, Float32Array.from(tints), 3, [0.6, 0.6, 0.6], null, goal, most, ['Permissive', 'Prune'])
+    : S.simplify(welded, ...args, goal, most, ['Permissive', 'Prune']);
+  // Of the points in one place, take the one that faces the way the new triangle does.
+  const full = new Uint32Array(out.length);
+  for (let t = 0; t < out.length; t += 3) {
+    const f = tri(pos, ...[0, 1, 2].map((k) => kin[out[t + k]][0]));
+    for (let k = 0; k < 3; k++) {
+      let best = 0, top = -2;
+      for (const i of kin[out[t + k]]) { const d = nor[i * 3] * f[0] + nor[i * 3 + 1] * f[1] + nor[i * 3 + 2] * f[2]; if (d > top) [best, top] = [i, d]; }
+      full[t + k] = best;
+    }
+  }
+  return [full, error];
+}
+
+const bytes = [];
+const put = (x) => { x = Math.round(x) >>> 0; while (x > 127) { bytes.push((x & 127) | 128); x >>>= 7; } bytes.push(x); };
+put(names.length);
+for (const name of names) {
+  const m = read(name), warden = names.indexOf(name) > 1, total = m.idx.length / 3;
+  const chart = warden ? charts.wardens : charts.soldiers;
+  const share = (n) => Math.min(1, n / total);
+  const levels = [
+    simpler(m, chart, warden ? (total > 10000 ? 0.36 : 0.7) : 0.42, true, 0.02),
+    simpler(m, chart, warden ? share(total > 10000 ? 4000 : 3000) : share(1100), true, 0.06),
+    simpler(m, chart, warden ? share(2600) : share(700), false, 0.08),
+  ];
+  console.log(name, total, levels.map(([l, e]) => `${l.length / 3} (${(e * 100).toFixed(1)}%)`).join('  '));
+  put(name.length); for (const c of name) put(c.charCodeAt(0));
+  put(m.pos.length / 3); // so that the game can tell when these no longer fit the model
+  put(levels.length);
+  for (const [l] of levels) {
+    put(l.length);
+    let was = 0;
+    for (const i of l) { const d = i - was; put(d < 0 ? -d * 2 - 1 : d * 2); was = i; }
+  }
+}
+const zipped = gzipSync(Buffer.from(bytes), { level: 9 });
+writeFileSync(`${root}/src/assets/simpler.bin.gz`, zipped);
+console.log('bytes', zipped.length);

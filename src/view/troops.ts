@@ -4,6 +4,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import simplerModels from '../assets/simpler.bin.gz?inline';
+import { Detail, castSimply, readSimpler } from './lod';
 import footman from '../assets/footman.glb.gz?inline';
 import dreadsworn from '../assets/dreadsworn.glb.gz?inline';
 import brannoc from '../assets/brannoc.glb.gz?inline';
@@ -352,7 +354,7 @@ const LEGS = /^(root|hips|upperleg|lowerleg|foot|toes)/;
 const halve = (clip: THREE.AnimationClip, legs: boolean) =>
   new THREE.AnimationClip(`${clip.name}${legs ? ' legs' : ''}`, clip.duration, clip.tracks.filter((t) => LEGS.test(t.name) === legs));
 
-interface Loaded { scene: THREE.Group; clips: Map<string, Record<Half, THREE.AnimationClip>> }
+interface Loaded { detail: Detail | null; scene: THREE.Group; clips: Map<string, Record<Half, THREE.AnimationClip>> }
 const models = {} as Record<LookId, Loaded>;
 /** Soldiers wear the colors of their team. There is only one of each warden, so a warden looks the same on either side. */
 const skins = {} as { soldiers: Record<Team, THREE.Material>; wardens: THREE.Material; fire: THREE.Material; stone: THREE.Material };
@@ -392,7 +394,7 @@ function petrified(map: THREE.Texture): THREE.Texture {
 const paint = (map: THREE.Texture, glow?: THREE.Texture) =>
   fogged(new THREE.MeshStandardMaterial({ map, roughness: 0.62, ...(glow && { emissiveMap: glow, emissive: 0xffffff }) }));
 
-async function load(id: LookId) {
+async function load(id: LookId, simpler: ReturnType<typeof readSimpler>) {
   const gltf = await new GLTFLoader().parseAsync(await unpack(LOOKS[id].model), '');
   gltf.scene.traverse((o) => {
     if (!(o instanceof THREE.Mesh)) return;
@@ -400,14 +402,23 @@ async function load(id: LookId) {
     // Checking every bone for each click is slow. A plain box around the body takes clicks instead.
     o.raycast = () => {};
   });
-  models[id] = { scene: gltf.scene, clips: new Map(gltf.animations.map((a) => [a.name, { upper: halve(a, false), legs: halve(a, true) }])) };
+  let detail: Detail | null = null;
+  gltf.scene.traverse((o) => {
+    if (!(o instanceof THREE.SkinnedMesh)) return;
+    // How far they reach in any move. Working it out for each of them would mean going through every point.
+    o.geometry.computeBoundingSphere();
+    const known = simpler.get(id);
+    if (known && known.points === o.geometry.attributes.position.count) detail = new Detail(o.geometry, known.lists);
+  });
+  models[id] = { detail, scene: gltf.scene, clips: new Map(gltf.animations.map((a) => [a.name, { upper: halve(a, false), legs: halve(a, true) }])) };
 }
 
 /** Call once, before anything is drawn. */
 export async function loadTroops() {
+  const simpler = readSimpler(await unpack(simplerModels));
   const [[soldiers, soldiersEvil, wardens, glow]] = await Promise.all([
     Promise.all([soldiersBlue, soldiersRed, wardenColors, wardensGlow].map(picture)),
-    ...(Object.keys(LOOKS) as LookId[]).map(load),
+    ...(Object.keys(LOOKS) as LookId[]).map((id) => load(id, simpler)),
   ]);
   skins.soldiers = { good: paint(soldiers), evil: paint(soldiersEvil) };
   skins.wardens = paint(wardens, glow);
@@ -440,6 +451,7 @@ export class Troop3D {
   private swing: string | null = null;
   private upper = false;
   private skin: THREE.SkinnedMesh | null = null;
+  private whole: THREE.BufferGeometry | null = null;
   private blaze: THREE.SkinnedMesh | null = null;
   private lights = 0;
   private hard = false;
@@ -486,6 +498,11 @@ export class Troop3D {
       if (o instanceof THREE.Mesh) o.material = material;
       if (o instanceof THREE.SkinnedMesh) this.skin = o;
     });
+    if (this.skin) {
+      castSimply(this.skin);
+      const around = this.skin.geometry.boundingSphere!;
+      this.skin.boundingSphere = new THREE.Sphere(around.center.clone(), around.radius * 2);
+    }
     if (this.look.brawls && this.skin) this.brawler = new Brawler(this.body, this.skin, material);
     if (this.look.soars && this.skin) this.seraph = new Seraph(this.body, this.skin, material);
     if (this.look.burns && this.skin) this.pyre = new Pyre(this.body, this.skin, material);
@@ -874,6 +891,18 @@ export class Troop3D {
   private putOut() {
     this.blaze?.removeFromParent();
     this.blaze = null;
+  }
+
+  /** Fewer triangles for one that is small on screen, only while the picture is drawn. A body that comes apart keeps its own shape. */
+  simplify(level: 0 | 1 | 2) {
+    const { detail } = models[this.id];
+    if (!this.skin || !detail?.has(this.skin.geometry)) return;
+    this.whole = this.skin.geometry;
+    this.skin.geometry = detail.level(level);
+  }
+  restore() {
+    if (this.whole) this.skin!.geometry = this.whole;
+    this.whole = null;
   }
 
   dispose() {

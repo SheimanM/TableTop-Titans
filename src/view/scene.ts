@@ -21,7 +21,8 @@ import { Magic, glass, meteorModel } from './magic';
 import { Marks } from './marks';
 import type { TeamSight } from './sight';
 import { FALL_SECONDS, type Holder, type Troop3D } from './troops';
-import type { Terrain } from './terrain';
+import { SUN, type Terrain } from './terrain';
+import { Smooth } from './smooth';
 
 export interface Ground { group: THREE.Group; colorAt: Terrain['colorAt'] }
 
@@ -38,10 +39,15 @@ const BEAM = new THREE.CylinderGeometry(2.6, 2.6, 1, 24, 1, true).translate(0, 0
 
 const TWINS = new Map<string, THREE.ShaderMaterial>();
 
-/** From the best picture to the quickest. `sharpness` is explained at SceneView, `shadows` is how fine they are. */
-const QUALITY = [
-  { sharpness: 2, shadows: 4096 }, { sharpness: 1.5, shadows: 4096 }, { sharpness: 1.25, shadows: 2048 },
-  { sharpness: 1, shadows: 2048 }, { sharpness: 0.8, shadows: 1024 }, { sharpness: 0.65, shadows: 1024 },
+/**
+ * From the best picture to the quickest. `sharpness` is how many pixels are drawn for each real one of the screen, along each side.
+ * `detail` makes models switch to simpler versions sooner, `shadows` is how fine shadows are, and lazy ones only follow every other frame.
+ */
+export const QUALITY = [
+  { sharpness: 1, detail: 1, shadows: 4096, lazy: false },
+  { sharpness: 1, detail: 0.6, shadows: 2048, lazy: true },
+  { sharpness: 0.85, detail: 0.4, shadows: 2048, lazy: true },
+  { sharpness: 0.7, detail: 0.3, shadows: 1024, lazy: true },
 ];
 
 const TILT = 0.98; // radians above the horizon
@@ -111,6 +117,7 @@ export class SceneView {
   private shots: Shot[] = [];
   private puffs: Puff[] = [];
   private crowd = new Crowd(this.scene);
+  private smooth = new Smooth();
   private fire = new Fire(this.scene);
   private blood = new Blood(this.scene);
   private prints = new Footprints(this.scene);
@@ -134,8 +141,9 @@ export class SceneView {
   private me = 0;
   private team: Team = 'good';
   private ray = new THREE.Raycaster();
-  /** How many pixels to draw for each real one of the screen, along each side. Drawing extra and shrinking the picture smooths jagged edges. */
-  private sharpness = 2;
+  private quality = QUALITY[0];
+  /** How long a frame took before the picture got fewer pixels. */
+  private fewer: { took: number; from: typeof QUALITY[number] } | null = null;
   /** Keeps the quality as it is, for as long as something else slows the page down. */
   patient = false;
   /** On a slow computer the shadows only follow every other frame. */
@@ -143,10 +151,13 @@ export class SceneView {
   private kept = new Set<object>();
   private frameTime = 1 / 60;
   private slowFor = 0;
+  /** Nothing more to gain. */
+  private settled = false;
 
   /** `borrowed` is the renderer of the view on the page, for one that only rehearses. */
   constructor(canvas: HTMLCanvasElement, private terrain: Ground, private sight: TeamSight, borrowed?: THREE.WebGLRenderer) {
     this.renderer = borrowed ?? new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.info.autoReset = false; // the picture is drawn in two goes
     this.renderer.debug.checkShaderErrors = false; // asking for errors makes the browser wait
     this.renderer.shadowMap.enabled = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -231,7 +242,7 @@ export class SceneView {
   resize() {
     // Large screens already have small pixels, so stop at about the size of a 4K picture.
     const most = Math.sqrt(3840 * 2160 / (innerWidth * innerHeight));
-    this.renderer.setPixelRatio(Math.min(this.sharpness * devicePixelRatio, most));
+    this.renderer.setPixelRatio(Math.min(this.quality.sharpness * devicePixelRatio, most));
     this.renderer.setSize(innerWidth, innerHeight);
     this.camera.aspect = innerWidth / innerHeight;
     this.camera.updateProjectionMatrix();
@@ -684,10 +695,16 @@ export class SceneView {
     this.aimCamera();
     this.gather();
     const { shadowMap } = this.renderer;
-    shadowMap.autoUpdate = how !== 'show' || this.sharpness > 1;
+    shadowMap.autoUpdate = how !== 'show' || !this.quality.lazy;
     shadowMap.needsUpdate = this.frames++ % 2 === 0;
     if (how === 'announce') this.renderer.compile(this.scene, this.camera);
-    else this.renderer.render(this.scene, this.camera);
+    else {
+      this.renderer.info.reset();
+      this.renderer.render(this.scene, this.camera);
+      if (how === 'show') this.smooth.apply(this.renderer);
+    }
+    for (const d of this.units.values()) d.troop?.restore();
+    for (const f of this.fallen) f.d.troop!.restore();
     this.keep();
   }
 
@@ -722,9 +739,19 @@ export class SceneView {
       this.crowd.add(b.fill, b.tint);
     };
     const far = this.zoom * 1.6 + 10;
+    // How many of the screen's pixels something one unit high covers in the middle of the picture.
+    const pixels = (innerHeight * devicePixelRatio) / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.zoom);
+    const { detail } = this.quality;
+    const simplify = (d: Drawn) => {
+      const high = (d.ring ? HERO_TOP : 2.6) * pixels * detail;
+      const [near, middle] = d.ring ? [450, 115] : [150, 45];
+      d.troop?.simplify(high > near ? 0 : high > middle ? 1 : 2);
+    };
+    for (const f of this.fallen) simplify(f.d);
     for (const d of this.units.values()) {
       const { x, z } = d.root.position;
       if (!d.root.visible || Math.hypot(x - this.focus.x, z - this.focus.z) > far) continue;
+      simplify(d);
       if (!d.ghost) for (const m of d.parts) this.crowd.add(m);
       bar(d.bar);
       d.marks.gather(this.crowd);
@@ -733,18 +760,28 @@ export class SceneView {
     this.crowd.done();
   }
 
-  /** Give up some smoothness if this computer can't keep about 45 frames a second, in bigger steps the slower it is. */
+  /** Give up some of the picture if this computer can't keep about 45 frames a second. */
   private keepUp(dt: number) {
     this.frameTime += (dt - this.frameTime) * (1 - Math.exp(-dt / 0.7));
     this.slowFor = this.frameTime > 1 / 45 ? this.slowFor + dt : 0;
-    const now = QUALITY.findIndex((q) => q.sharpness <= this.sharpness);
-    if (this.slowFor < 1.5 || now === QUALITY.length - 1) return;
+    if (this.slowFor < 1.5) return;
     this.slowFor = 0;
-    const next = QUALITY[Math.min(QUALITY.length - 1, now + (this.frameTime > 1 / 25 ? 2 : 1))];
-    this.sharpness = next.sharpness;
+    if (this.fewer) {
+      // If fewer pixels made next to no difference, something else is slow, and the picture may as well be sharp.
+      if (this.frameTime > this.fewer.took * 0.92) { this.use({ ...this.quality, sharpness: this.fewer.from.sharpness }); this.fewer = null; this.settled = true; return; }
+      this.fewer = null;
+    }
+    const next = QUALITY[QUALITY.findIndex((q) => q.detail === this.quality.detail) + 1];
+    if (!next || this.settled) return;
+    if (next.sharpness < this.quality.sharpness) this.fewer = { took: this.frameTime, from: this.quality };
+    this.use(next);
+  }
+
+  private use(q: typeof QUALITY[number]) {
+    this.quality = q;
     const { shadow } = this.sun;
-    if (shadow.mapSize.x !== next.shadows) {
-      shadow.mapSize.setScalar(next.shadows);
+    if (shadow.mapSize.x !== q.shadows) {
+      shadow.mapSize.setScalar(q.shadows);
       shadow.map?.dispose();
       shadow.map = null;
     }
@@ -768,7 +805,7 @@ export class SceneView {
     }
     // Snap to whole units so shadow edges don't shimmer while scrolling.
     this.sun.target.position.set(Math.round(x), 0, Math.round(z) - 4);
-    this.sun.position.set(Math.round(x) - 45, 85, Math.round(z) + 26);
+    this.sun.position.copy(this.sun.target.position).add(SUN);
   }
 
   /** Flower people sprout out of the ground, sway like jelly, and spin with a shower of petals to strike. */

@@ -7,7 +7,7 @@ import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type 
 import { BASES, CIRCLES, type Point, type Team } from '../src/sim/map';
 import { SLOTS, WARDEN_IDS, type WardenId } from '../src/sim/wardens';
 import { Rehearsal } from '../src/view/rehearse';
-import { SceneView } from '../src/view/scene';
+import { QUALITY, SceneView } from '../src/view/scene';
 import { TeamSight } from '../src/view/sight';
 import { Terrain } from '../src/view/terrain';
 import { loadTroops } from '../src/view/troops';
@@ -46,7 +46,7 @@ const HINDERS = ['stun', 'root', 'silence', 'slow'] as const;
 const option = (name: string, usual: number) => Number(new RegExp(`${name}=([\\d.]+)`).exec(location.hash)?.[1] ?? usual);
 /** Seconds each round takes. Settings go in the address, such as #seconds=5&sharp=1. */
 const seconds = option('seconds', 15);
-const sharp = option('sharp', 2);
+const sharp = option('sharp', 1);
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const box = document.getElementById('box')!;
@@ -67,7 +67,8 @@ const sight = new TeamSight();
 sight.play(createGame(['good', 'good', 'evil', 'evil']), 'good');
 const terrain = new Terrain();
 const view = new SceneView(canvas, terrain, sight);
-view['sharpness'] = sharp;
+const FULL = { ...QUALITY[0], sharpness: sharp };
+view['quality'] = FULL;
 view.patient = true; // every round but one is drawn at the same quality
 view.resize();
 addEventListener('resize', () => view.resize());
@@ -174,12 +175,9 @@ const rehearse = () => new Rehearsal(view.renderer, canvas, { group: new Group()
 
 /** Back to the quality that all other rounds share. */
 function best() {
-  view['sharpness'] = sharp;
-  const { shadow } = view['sun'];
-  shadow.mapSize.setScalar(4096);
-  shadow.map?.dispose();
-  shadow.map = null;
-  view.resize();
+  view['use'](FULL);
+  view['settled'] = false;
+  view['fewer'] = null;
 }
 
 let live: HTMLElement | null = null;
