@@ -50,13 +50,14 @@ const TWINS = new Map<string, THREE.ShaderMaterial>();
 /**
  * From the best picture to the quickest. `sharpness` is how many pixels are drawn for each real one of the screen, along each side.
  * `detail` makes models switch to simpler versions sooner, `shadows` is how fine shadows are, and lazy ones only follow every other frame.
+ * On a computer with a small AMD chip, samples and lazy shadows saved the most by far, so they go first.
  * `samples` is explained at Smooth. Each step needs a `detail` of its own.
  */
 export const QUALITY = [
   { sharpness: 1, detail: 1, shadows: 4096, lazy: false, samples: 4 },
-  { sharpness: 1, detail: 0.6, shadows: 2048, lazy: true, samples: 4 },
-  { sharpness: 1, detail: 0.4, shadows: 2048, lazy: true, samples: 0 },
-  { sharpness: 0.85, detail: 0.35, shadows: 1024, lazy: true, samples: 0 },
+  { sharpness: 1, detail: 0.8, shadows: 4096, lazy: true, samples: 0 },
+  { sharpness: 1, detail: 0.5, shadows: 2048, lazy: true, samples: 0 },
+  { sharpness: 0.85, detail: 0.4, shadows: 2048, lazy: true, samples: 0 },
   { sharpness: 0.7, detail: 0.3, shadows: 1024, lazy: true, samples: 0 },
 ];
 
@@ -170,7 +171,7 @@ export class SceneView {
 
   /** `borrowed` is the renderer of the view on the page, for one that only rehearses. */
   constructor(canvas: HTMLCanvasElement, private terrain: Ground, private sight: TeamSight, private borrowed?: THREE.WebGLRenderer) {
-    this.renderer = borrowed ?? new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.renderer = borrowed ?? new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, powerPreference: 'high-performance' });
     this.renderer.info.autoReset = false; // the picture is drawn in two goes
     this.renderer.debug.checkShaderErrors = false; // asking for errors makes the browser wait
     this.renderer.shadowMap.enabled = true;

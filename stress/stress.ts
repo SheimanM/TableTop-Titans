@@ -255,6 +255,7 @@ async function costs(length: number): Promise<string[][]> {
     ['Edge smoothing by FXAA', () => { view['smooth'].shows = false; }, () => { view['smooth'].shows = true; }],
     ['Half of the pixels', quality({ sharpness: sharp * Math.SQRT1_2 }), best],
     ['Detailed models', quality({ detail: 0.01 }), best],
+    ...QUALITY.slice(1).map((q, i): [string, () => void, () => void] => [`Quality lowered ${i + 1} of ${QUALITY.length - 1}`, quality({ ...q, sharpness: q.sharpness * sharp }), best]),
     ['The board and its scenery', () => { terrain.group.visible = false; }, () => { terrain.group.visible = true; }],
     ['Everyone on the board', () => { view['units'] = new Map(); for (const d of units.values()) d.root.visible = false; }, () => { view['units'] = units; }],
     ['Light and paint (plain colors instead)', () => { view['scene'].overrideMaterial = PLAIN; }, () => { view['scene'].overrideMaterial = null; }],

@@ -4,7 +4,18 @@
 import * as THREE from 'three';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 
+/** Most of the picture is even, and there a look at the four neighbors is enough to leave a pixel alone. */
+const EVEN = /* glsl */`
+  float lightAt(ivec2 to) { return dot(texelFetch(tDiffuse, clamp(ivec2(gl_FragCoord.xy) + to, ivec2(0), textureSize(tDiffuse, 0) - 1), 0).rgb, vec3(0.3, 0.59, 0.11)); }
+  void main() {
+    vec4 here = texelFetch(tDiffuse, ivec2(gl_FragCoord.xy), 0);
+    float m = dot(here.rgb, vec3(0.3, 0.59, 0.11));
+    float n = lightAt(ivec2(0, 1)), e = lightAt(ivec2(1, 0)), s = lightAt(ivec2(0, -1)), w = lightAt(ivec2(-1, 0));
+    float most = max(m, max(max(n, e), max(s, w))), least = min(m, min(min(n, e), min(s, w)));
+    if (most - least < max(0.045, 0.09 * most)) { gl_FragColor = here; return; }
+`;
 const CODE = FXAAShader.fragmentShader
+  .replace(/void main\(\) \{/, EVEN)
   // The graphics card has smoothed the outlines a little already, so blend small details less and keep them crisp.
   .replace('_SubpixelBlending = 1.0', '_SubpixelBlending = 0.6')
   // Look for the end of an edge pixel by pixel. Larger steps jumped over the thin rims of the health bars and left dotted lines in them.
@@ -32,7 +43,8 @@ export class Smooth {
     const { x, y } = this.size;
     if (this.target?.samples !== samples || this.target.width !== x || this.target.height !== y) {
       this.target?.dispose();
-      this.target = new THREE.WebGLRenderTarget(x, y, { samples, colorSpace: THREE.SRGBColorSpace, internalFormat: 'RGBA8' });
+      // Copying the depth along with the colors is slow on Windows, and nothing needs it.
+      this.target = new THREE.WebGLRenderTarget(x, y, { samples, colorSpace: THREE.SRGBColorSpace, internalFormat: 'RGBA8', resolveDepthBuffer: false });
       // Makes three.js finish the colors just as it does for the page, so see-through things blend the same.
       (this.target as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
       this.paint.uniforms.resolution.value.set(1 / x, 1 / y);
