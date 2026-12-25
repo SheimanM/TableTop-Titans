@@ -16,6 +16,8 @@ export const HOOVES = {
 const LANDS: Record<string, number> = { q: 0.4, r: 0.6 };
 /** Seconds the light takes to go out of the mark again. */
 const FADES = 0.7;
+/** How far ahead of him the hammer comes down in Q, as in torrgar.py. */
+export const HAMMERED = 6.4;
 /** Seconds into his fall: the hammer on the ground, his knees, and all of him. */
 const [DROPS, KNEES, DOWN] = [0.38, 0.32, 0.74];
 /** The split under him is made in the game's size, and shrinks to his own. */

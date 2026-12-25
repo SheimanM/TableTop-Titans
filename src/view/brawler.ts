@@ -13,7 +13,10 @@ const spot = new THREE.Vector3();
 
 // ---------------------------------------------------------------- blood
 
-interface Drop { at: THREE.Vector3; go: THREE.Vector3; size: number; age: number; landed: boolean; turn: number }
+interface Drop { at: THREE.Vector3; go: THREE.Vector3; size: number; age: number; landed: boolean; turn: number; tint: Tint }
+/** The color of a drop in the air, of the stain it makes and of the stain once it has dried. */
+export interface Tint { wet: number; lands: number; dries: number }
+const RED: Tint = { wet: 0xc41018, lands: 0x8c0a10, dries: 0x4a0a0c };
 const MOST = 900;
 /** Seconds that a stain stays on the ground. */
 const DRIES = 3.5;
@@ -39,9 +42,9 @@ export class Blood {
 
   clear() { this.drops = []; this.mesh.count = 0; }
 
-  drip(at: THREE.Vector3, vx: number, vy: number, vz: number, size: number) {
+  drip(at: THREE.Vector3, vx: number, vy: number, vz: number, size: number, tint = RED) {
     if (this.drops.length >= MOST) this.drops.shift();
-    this.drops.push({ at: at.clone(), go: new THREE.Vector3(vx, vy, vz), size: size * (0.7 + Math.random() * 0.6), age: 0, landed: false, turn: Math.random() * Math.PI });
+    this.drops.push({ at: at.clone(), go: new THREE.Vector3(vx, vy, vz), size: size * (0.7 + Math.random() * 0.6), age: 0, landed: false, turn: Math.random() * Math.PI, tint });
   }
 
   move(dt: number) {
@@ -63,14 +66,14 @@ export class Blood {
       if (d.landed) this.size.set(s * 1.35, 0.012 * this.unit, s);
       else this.size.set(s * 0.75, s * 1.5, s * 0.75);
       this.mesh.setMatrixAt(i, this.pose.compose(d.at, this.turn, this.size));
-      this.mesh.setColorAt(i, d.landed ? this.color.setHex(0x8c0a10).lerp(DRY, t) : this.color.setHex(0xc41018));
+      this.mesh.setColorAt(i, d.landed ? this.color.setHex(d.tint.lands).lerp(DRY.setHex(d.tint.dries), t) : this.color.setHex(d.tint.wet));
     });
     this.mesh.count = this.drops.length;
     this.mesh.instanceMatrix.needsUpdate = true;
     this.mesh.instanceColor!.needsUpdate = true;
   }
 }
-const DRY = new THREE.Color(0x4a0a0c);
+const DRY = new THREE.Color();
 
 // ---------------------------------------------------------------- skin
 

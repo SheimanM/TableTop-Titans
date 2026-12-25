@@ -11,7 +11,7 @@ import {
 import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALFWAY_SITES, LANES, NODES, circleAt, dist, fortOf, type Point, type Team } from './map';
 import { findPath, isBlocked, nearestFree } from './nav';
 import { canSee, isHidden, lookAround } from './sight';
-import { cast, has, isWindingUp, landDash, leapOf, power, runFx, runShots, runZones, soak, stillBusy, thinkPet } from './spells';
+import { cast, has, isWindingUp, landDash, leapOf, power, rammed, runBites, runFx, runShots, runZones, soak, stillBusy, thinkPet, trackPrey } from './spells';
 import { PETS, SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, wardenOf, type FxKind, type PetKind, type Slot, type WardenId } from './wardens';
 
 export type MonsterKind = 'goblin' | 'brute' | 'lookout' | BossKind;
@@ -56,6 +56,7 @@ export interface Unit {
   fx: Partial<Record<FxKind, { left: number; power: number; by: number }>>;
   warden: WardenId | null; // heroes only
   recall: number; // heroes only: seconds until they are sent home, 0 when not recalling
+  fired: number; // how many barrels are empty, for a gun with two
   revealed: number; // seconds that tall grass won't hide them, after they strike
 }
 
@@ -94,7 +95,7 @@ export interface Player {
   spells: Record<Slot, number>; // rank, 0 when not learned
   cooldowns: Record<Slot, number>; // seconds left
   /** The ability they are in the middle of. No other can start until it is done. */
-  busy: { slot: Slot; left: number } | null;
+  busy: { slot: Slot; left: number; /** Who is being bitten. */ prey: number | null } | null;
 }
 
 /** A meteor on its way down. */
@@ -136,6 +137,7 @@ export type GameEvent =
   | { type: 'cast'; player: number; spell: Slot; rank: number; x: number; z: number; facing: number; to: Point }
   | { type: 'zap'; player: number; spell: Slot; x: number; z: number; to: Point } // from one place to another in an instant
   | { type: 'boom'; player: number; spell: Slot; x: number; z: number } // an area or a landing goes off
+  | { type: 'reset'; player: number; spell: Slot; target: number; x: number; z: number } // an ability is ready again because it ended a warden
   | { type: 'meteor'; x: number; z: number }
   | { type: 'claimed'; kind: BuildingKind; team: Building['team']; from: Building['team']; x: number; z: number }
   | { type: 'level'; player: number; level: number }
@@ -264,7 +266,7 @@ export function addUnit(s: GameState, kind: UnitKind, team: Unit['team'], owner:
   const u: Unit = {
     id: s.nextId++, kind, team, owner, x: at.x, z: at.z, facing: 0, hp, maxHp: hp,
     order: { kind: 'idle' }, path: [], repath: 0, goal: null, cooldown: 0, respawn: 0,
-    carry: null, returning: false, working: false, job: null, post: null, camp: null, target: null, buffs: {}, dash: null, recall: 0, revealed: 0,
+    carry: null, returning: false, working: false, job: null, post: null, camp: null, target: null, buffs: {}, dash: null, recall: 0, revealed: 0, fired: 0,
     fx: {}, warden,
   };
   s.units.push(u);
@@ -583,6 +585,7 @@ function runDash(s: GameState, u: Unit) {
   const d = u.dash!;
   const leap = leapOf(s, u);
   if (leap && leap.off > 1e-9) return;
+  if (leap) trackPrey(s, u, d);
   let go = Math.min(d.left, d.speed * DT);
   d.left -= go;
   while (go > 0) {
@@ -592,6 +595,7 @@ function runDash(s: GameState, u: Unit) {
     u.x = at.x;
     u.z = at.z;
     go -= n;
+    if (rammed(s, u, d)) { d.left = 0; break; }
   }
   if (d.left > 1e-6 || (leap && leap.down > 1e-9)) return;
   u.dash = null;
@@ -663,6 +667,7 @@ export function step(s: GameState, commands: Command[] = []) {
   }
   for (const p of s.players) {
     for (const k of SLOTS) p.cooldowns[k] = Math.max(0, p.cooldowns[k] - DT);
+    if (p.busy) runBites(s, p);
     if (p.busy && (p.busy.left -= DT) <= 1e-9) p.busy = null;
     const h = heroOf(s, p.id);
     if (!isAlive(h)) { p.busy = null; continue; }
@@ -934,12 +939,16 @@ export function approach(s: GameState, u: Unit, goal: Point, reach: number): boo
   return false;
 }
 
+/** Seconds from the blow someone has just struck to their next. */
+export const pauseOf = (u: Unit) => statsOf(u).attackEvery * (u.warden && wardenOf(u.warden).loads ? (u.fired ? 0.5 : 1.5) : 1);
+
 export function fight(s: GameState, u: Unit, target: Unit | Building) {
   const st = statsOf(u);
   if (!approach(s, u, target, st.range + st.radius + radiusOf(target))) return;
   face(u, target);
   if (u.cooldown > 0) return;
-  u.cooldown = st.attackEvery;
+  if (u.warden && wardenOf(u.warden).loads) u.fired = u.fired ? 0 : 1;
+  u.cooldown = pauseOf(u);
   strike(s, u, target, damageOf(s, u) * counter(u.kind, target.kind), st.range > 5, power(u, 'leech'));
 }
 
@@ -980,6 +989,8 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
   }
   t.hp = 0;
   s.events.push({ type: 'death', id: t.id, kind: t.kind, team: t.team, owner: t.owner, by: by.owner, x: t.x, z: t.z });
+  // Fenra's wolves leave with him. Flowers that stand where they were planted don't.
+  if (t.kind === 'hero') for (const u of s.units) if (u.kind === 'wolf' && u.owner === t.owner) u.hp = 0;
   const slayer = !isBuilding(by) && by.kind === 'hero' ? by : null;
   if (isBuilding(t)) {
     if (t.kind === 'keep') s.winner = enemyOf(t.team as Team);

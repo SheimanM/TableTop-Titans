@@ -4,12 +4,10 @@
 import * as THREE from 'three';
 import type { PetKind } from '../sim/wardens';
 import { mat, part } from './models';
-import { turretModel } from './turret';
 
 /** Where shapes go. `cloth` is the team's color. The arm swings when they strike. */
 export interface Figure { body: THREE.Group; arm: THREE.Group; cloth: THREE.Material; /** Legs that move by themselves: add them here and not to the body. */ legs: THREE.Group[]; /** A model of its own, whose pieces keep apart. */ models: THREE.Object3D[] }
 
-const glow = (c: number, much = 0.9) => mat(c, { emissive: c, emissiveIntensity: much });
 const both = (f: (side: 1 | -1) => void) => { f(1); f(-1); };
 
 /** A ring of petals that rise from `r0` out to `r1`, with frilled edges like those of a carnation. A `frill` of 0 makes plain pointed leaves. */
@@ -33,18 +31,8 @@ function petals(n: number, r0: number, y0: number, r1: number, y1: number, turn:
   return geo;
 }
 
-const PET_FIGURES: Record<PetKind, (f: Figure) => void> = {
-  wolf({ body: b, arm, cloth }) {
-    const fur = mat(0x8a92a4);
-    part(b, 'ball', fur, [0.42, 0.45, 0.9], [0, 0.85, 0]);
-    for (const x of [-0.25, 0.25]) for (const z of [-0.55, 0.5]) part(b, 'tube', fur, [0.1, 0.7, 0.1], [x, 0.35, z]);
-    part(b, 'cone', fur, [0.16, 0.9, 0.16], [0, 1.1, -1.05], [-2.2, 0, 0]);
-    part(b, 'tube', cloth, [0.38, 0.16, 0.38], [0, 1.05, 0.6], [1.1, 0, 0]);
-    arm.position.set(0, 1.15, 0.7);
-    part(arm, 'ball', fur, [0.34, 0.34, 0.38], [0, 0.1, 0.2]);
-    part(arm, 'box', fur, [0.22, 0.2, 0.4], [0, 0, 0.55]);
-    both((s) => part(arm, 'cone', fur, [0.11, 0.3, 0.08], [s * 0.2, 0.45, 0.1]));
-  },
+/** The wolf has a model of its own, see pack.ts. */
+const PET_FIGURES: Record<Exclude<PetKind, 'wolf'>, (f: Figure) => void> = {
   /** A chubby green stalk with a carnation for a head. No arms: it spins to strike. It wobbles all by itself, see wobble() in scene.ts. */
   carnation({ body: b, cloth, legs }) {
     const [stalk, dark, blush, white] = [mat(0x7fc35c), mat(0x22301c), mat(0xff9ab8), mat(0xffffff)];
@@ -77,17 +65,6 @@ const PET_FIGURES: Record<PetKind, (f: Figure) => void> = {
       legs.push(foot);
     });
   },
-  /** Its head turns and kicks back by itself, see turret.ts. */
-  sentry({ cloth, models }) { models.push(turretModel(cloth)); },
-  serpent({ body: b, arm, cloth }) {
-    const scale = mat(0x6aa03a);
-    for (let i = 0; i < 6; i++) { const a = i * 1.1; part(b, 'ball', scale, [0.36, 0.22, 0.36], [Math.cos(a) * 0.42, 0.18 + i * 0.04, Math.sin(a) * 0.42]); }
-    part(b, 'body', scale, [0.26, 1.5, 0.26], [0, 1, 0], [0.1, 0, 0]);
-    arm.position.set(0, 1.85, 0.1);
-    part(arm, 'box', cloth, [0.8, 0.65, 0.12], [0, -0.1, -0.12]);
-    part(arm, 'ball', scale, [0.28, 0.24, 0.4], [0, 0.1, 0.15]);
-    both((s) => part(arm, 'ball', glow(0xffd23a), [0.06, 0.06, 0.06], [s * 0.14, 0.2, 0.42]));
-  },
 };
 
-export function buildPet(kind: PetKind, f: Figure) { PET_FIGURES[kind](f); }
+export function buildPet(kind: Exclude<PetKind, 'wolf'>, f: Figure) { PET_FIGURES[kind](f); }

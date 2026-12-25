@@ -30,7 +30,7 @@ export const SPELL_KEYS = ['Q', 'W', 'E', 'R'];
 export const UPGRADE_KEYS = ['4', '5', '6', '7'];
 /** What to say about each lasting effect. The others say nothing. */
 const FX_CHIPS: Partial<Record<FxKind, [string, number]>> = {
-  stun: ['Stunned', 0xffe24a], root: ['Rooted', 0x6ad05a], silence: ['Silenced', 0xd08aff], slow: ['Slowed', 0x7ad0ff], weak: ['Exposed', 0x8a2ac0], burn: ['Burning', 0xff7a1a],
+  stun: ['Stunned', 0xffe24a], root: ['Rooted', 0x6ad05a], silence: ['Silenced', 0xd08aff], slow: ['Slowed', 0x7ad0ff], weak: ['Exposed', 0x8a2ac0], burn: ['Burning', 0xff7a1a], doom: ['Storm above', 0xa8d8ff],
   hidden: ['Invisible', 0xa8b8ff], shield: ['Shield', 0x8ac8ff], immune: ['Unstoppable', 0xffe07a], tough: ['Tough', 0xd8c8a8], regen: ['Healing', 0x6aff8a],
   rage: ['Stronger', 0xff4a2a], frenzy: ['Faster attacks', 0xff8a4a], speed: ['Swift', 0xffffff], leech: ['Life drain', 0xff3a5a],
 };

@@ -11,8 +11,6 @@ export const BLIGHT = {
   /** The flame in the lantern sheds sparks. */ flame: true,
   /** The cracks in his skin flare up while E drains someone. */ cracks: true,
 };
-/** Seconds that a footstep glows, and that its burn mark stays. */
-const [GLOWS, STAYS] = [0.9, 4.5];
 /** Reach of Q in the model's own size, and seconds the pulse takes to get there. */
 const [PULSE, SPREADS] = [2.43, 0.5];
 /** From when to when: the beat of the wing during W, the life drawn out during E and the ring during R. They fit the moves in sythar.py. */
@@ -28,7 +26,6 @@ const LIFE = hues(0xffffff, 0xd6ffe4, 0x8affc0, 0x4ae0a0);
 const SICK = 81;
 /** How high up his hat begins, in the model's own size. */
 const HAT = 1.84;
-const [WHITE_HOT, BURNT] = [new THREE.Color(0xc8ff70), new THREE.Color(0x0a0f08)];
 const spot = new THREE.Vector3();
 const flame = new THREE.Vector3();
 const size = new THREE.Vector3();
@@ -50,10 +47,20 @@ function sole(left: boolean, grow: number): THREE.BufferGeometry {
   return new THREE.ShapeGeometry([shape, ...toes], 5).rotateX(-Math.PI / 2);
 }
 interface Step { root: THREE.Group; ember: THREE.MeshBasicMaterial; burn: THREE.MeshBasicMaterial; age: number }
-class Brands {
+/** Glowing footsteps that burn out. `shape` draws the mark of the left or the right foot, a little wider by `grow` for its rim. */
+export class Brands {
   readonly root = new THREE.Group();
   private steps: Step[] = [];
-  private shapes = [true, false].map((left) => [sole(left, 0.013), sole(left, 0)]);
+  private shapes: THREE.BufferGeometry[][];
+  private hot: THREE.Color;
+  private core: THREE.Color;
+  private burnt: THREE.Color;
+
+  /** `lasts` is for how many seconds a step glows, and for how many its mark stays. */
+  constructor(shape: (left: boolean, grow: number) => THREE.BufferGeometry = sole, colors = { hot: 0xc8ff70, core: 0x3fae3a, burnt: 0x0a0f08 }, private lasts = [0.9, 4.5]) {
+    this.shapes = [true, false].map((left) => [shape(left, 0.013), shape(left, 0)]);
+    [this.hot, this.core, this.burnt] = [colors.hot, colors.core, colors.burnt].map((c) => new THREE.Color(c));
+  }
 
   step(x: number, z: number, facing: number, left: boolean, unit: number) {
     const paint = () => new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false });
@@ -83,14 +90,14 @@ class Brands {
       s.age += dt;
       s.root.position.z += slide * dt;
       s.root.position.y = ground;
-      const heat = Math.max(0, 1 - s.age / GLOWS);
-      const left = Math.min(1, (1 - s.age / STAYS) * 2.2);
+      const heat = Math.max(0, 1 - s.age / this.lasts[0]);
+      const left = Math.min(1, (1 - s.age / this.lasts[1]) * 2.2);
       // The rim goes from glowing to scorched, and the middle is burnt from the start.
-      s.ember.color.copy(BURNT).lerp(WHITE_HOT, heat ** 0.7);
+      s.ember.color.copy(this.burnt).lerp(this.hot, heat ** 0.7);
       s.ember.opacity = lerp(0.35, 1, heat) * left;
-      s.burn.color.copy(BURNT).lerp(TOXIC[3], heat * heat * 0.6);
+      s.burn.color.copy(this.burnt).lerp(this.core, heat * heat * 0.6);
       s.burn.opacity = 0.72 * left;
-      if (s.age < STAYS) return true;
+      if (s.age < this.lasts[1]) return true;
       this.drop(s);
       return false;
     });

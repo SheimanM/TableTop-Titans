@@ -1,5 +1,5 @@
 // lod.mjs <game folder>: makes simpler versions of every skinned model in src/assets and writes them to src/assets/simpler.bin.gz.
-// Needs: npm install --no-save meshoptimizer pngjs. Run it again whenever a model has changed.
+// Run it again whenever a model has changed.
 // They are only lists of triangles between points the model already has, so colors and moves fit by themselves.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -60,16 +60,34 @@ function simpler({ pos, nor, uv, idx }, chart, share, colored, most) {
   let [out, error] = colored
     ? S.simplifyWithAttributes(welded, ...args, Float32Array.from(tints), 3, [0.6, 0.6, 0.6], null, goal, most, ['Permissive', 'Prune'])
     : S.simplify(welded, ...args, goal, most, ['Permissive', 'Prune']);
-  // Of the points in one place, take the one that faces the way the new triangle does.
+  // Of the points in one place, take the one that faces the way the new triangle does. All three have to have the same color:
+  // between two colors a triangle would show everything that lies between them on the chart.
+  const cell = (i) => Math.floor(uv[i * 2] * 32) + 32 * Math.floor(uv[i * 2 + 1] * 4);
+  const spot = (i) => [0, 1, 2].map((k) => Math.round(pos[i * 3 + k] * 20000)).join();
+  const placed = new Map(), painted = new Map();
+  for (let i = 0; i < n; i++) { const [a, c] = [spot(i), cell(i)]; (placed.get(a) ?? placed.set(a, []).get(a)).push(i); (painted.get(c) ?? painted.set(c, []).get(c)).push(i); }
   const full = new Uint32Array(out.length);
+  let mixed = 0;
   for (let t = 0; t < out.length; t += 3) {
-    const f = tri(pos, ...[0, 1, 2].map((k) => kin[out[t + k]][0]));
+    const at = [0, 1, 2].map((k) => kin[out[t + k]][0]);
+    const f = tri(pos, ...at);
+    const facing = (list) => { let best = list[0], top = -2; for (const i of list) { const d = nor[i * 3] * f[0] + nor[i * 3 + 1] * f[1] + nor[i * 3 + 2] * f[2]; if (d > top) [best, top] = [i, d]; } return best; };
+    const all = at.map((i) => placed.get(spot(i)));
+    const own = at.map((_, k) => cell(facing(kin[out[t + k]])));
+    const has = (k, c) => all[k].some((i) => cell(i) === c);
+    const score = (c) => [0, 1, 2].reduce((sum, k) => sum + (has(k, c) ? 10 : 0) + (own[k] === c ? 1 : 0), 0);
+    const best = [...new Set(all.flat().map(cell))].sort((a, b) => score(b) - score(a))[0];
     for (let k = 0; k < 3; k++) {
-      let best = 0, top = -2;
-      for (const i of kin[out[t + k]]) { const d = nor[i * 3] * f[0] + nor[i * 3 + 1] * f[1] + nor[i * 3 + 2] * f[2]; if (d > top) [best, top] = [i, d]; }
-      full[t + k] = best;
+      const same = all[k].filter((i) => cell(i) === best);
+      if (same.length) { full[t + k] = facing(same); continue; }
+      // No point of that color here: the nearest one that has it.
+      let near = at[k], far = Infinity;
+      for (const i of painted.get(best)) { const d = Math.hypot(...[0, 1, 2].map((j) => pos[i * 3 + j] - pos[at[k] * 3 + j])); if (d < far) [near, far] = [i, d]; }
+      full[t + k] = far < 0.12 ? near : facing(kin[out[t + k]]);
+      if (far >= 0.12) mixed++;
     }
   }
+  if (mixed) console.log('  still mixed', mixed);
   return [full, error];
 }
 

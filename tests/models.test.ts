@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { WARDEN_IDS } from '../src/sim/wardens';
+import { endingOf } from '../src/view/ruin';
 import { LOOKS, MEETS, unpack } from '../src/view/troops';
 
 it('gives every warden a model that has all the moves they use', async () => {
@@ -9,7 +10,7 @@ it('gives every warden a model that has all the moves they use', async () => {
     const text = new TextDecoder().decode(new Uint8Array(glb, 20, new DataView(glb).getUint32(12, true)));
     const json = JSON.parse(text) as { animations: Array<{ name: string }> };
     const has = json.animations.map((a) => a.name);
-    const needs = [look.stand, 'floats' in look ? look.floats.clip : 'walks' in look ? look.walks : 'strides' in look ? look.strides.clip : 'Running_A', 'falls' in look ? look.falls : 'Death_A', ...look.strikes, ...('spells' in look ? Object.values(look.spells).map((m) => m.clip) : [])];
+    const needs = [look.stand, 'floats' in look ? look.floats.clip : 'walks' in look ? look.walks : 'strides' in look ? look.strides.clip : 'Running_A', 'falls' in look ? look.falls : 'Death_A', ...[endingOf(id)?.clip ?? []].flat(), ...look.strikes, ...('spells' in look ? Object.values(look.spells).map((m) => m.clip) : [])];
     expect(needs.filter((n) => !has.includes(n)), id).toEqual([]);
   }
 });

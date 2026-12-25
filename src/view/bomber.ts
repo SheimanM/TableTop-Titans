@@ -10,8 +10,8 @@ const { clamp, smoothstep } = THREE.MathUtils;
 export const TOSSED = 0.3;
 export const DUG = 0.55;
 const [GRABS, FILLS_L, FILLS_R] = [0.24, 0.28, 0.6];
-/** When the dynamite leaves the hand and when the ball leaves the slingshot. */
-export const [FLUNG, LOBBED] = [0.4, 0.4];
+/** When the dynamite leaves the right hand and the bottle the left one. */
+export const FLUNG = 0.4;
 /** In R: when he presses the red button, when he jumps, turns to come down, rams the bag into the ground, and stands again. */
 const [PRESSED, JUMPS, FALLS, SLAMMED, SETTLED] = [0.3, 0.42, 1.03, 1.35, 2];
 /** Seconds between two blinks of the button once it is pressed. They get shorter on the way down. */
@@ -26,7 +26,7 @@ const GOES = [0.42, 0.74, 0.98, 1.24];
 const STUFFS = [0.32, 0.74, 1.16];
 const LEFT = 0.38;
 type Side = 'l' | 'r';
-export type Thing = 'bomb' | 'stick' | 'tball';
+export type Thing = 'bomb' | 'stick' | 'mol';
 
 const HOT = hues(0xffffff, 0xfff0a0, 0xffd23a, 0xffa21a, 0xff6a12, 0xf0380c);
 const ALARM = hues(0xffffff, 0xff8a7a, 0xff3a2a, 0xf0140c);
@@ -112,8 +112,8 @@ export class Bomber {
     return { mesh: this.loose('bomb', side), from: this.bone(`bomb${side}`).getWorldPosition(new THREE.Vector3()) };
   }
 
-  /** Where the stick, or the ball in the slingshot, is right now. */
-  where(thing: 'stick' | 'tball', out = new THREE.Vector3()) { return this.bone(thing).getWorldPosition(out); }
+  /** Where the stick or the bottle is right now. */
+  where(thing: 'stick' | 'mol', out = new THREE.Vector3()) { return this.bone(thing).getWorldPosition(out); }
 
   /** A copy to throw, with its fuse as `userData.fuse`. What it is made of is shared, so don't throw that away. */
   loose(thing: Thing, side: Side = 'r'): THREE.Group {
@@ -124,8 +124,7 @@ export class Bomber {
     mesh.userData.kept = true;
     root.add(mesh);
     root.scale.setScalar(this.body.getWorldScale(size).x);
-    const fuse = thing === 'tball' ? null : this.bone(thing === 'bomb' ? `fuse${side}` : 'fusest');
-    root.userData.fuse = fuse ? fuse.position.clone() : new THREE.Vector3();
+    root.userData.fuse = this.bone(thing === 'bomb' ? `fuse${side}` : thing === 'mol' ? 'fusemo' : 'fusest').position.clone();
     return root;
   }
 
@@ -156,6 +155,7 @@ export class Bomber {
     if (this.spell === 'r' && this.since >= SLAMMED && this.since - dt < SLAMMED) this.full = LEFT;
     if (clip === 'Stuff') this.full = Math.max(this.full, LEFT + ((1 - LEFT) * STUFFS.filter((at) => time > at).length) / STUFFS.length);
     if (clip === 'Fling' && time > 0.06) this.held.r = false;
+    if (clip === 'Lob' && time > 0.06) this.held.l = false;
     if (clip === 'Slam' && time > 0.08) this.held.l = this.held.r = false;
     for (const side of ['l', 'r'] as const) this.bone(`bomb${side}`).scale.setScalar(this.shows(side) ? 1 : 0.0001);
     this.pack(dt);
@@ -164,7 +164,7 @@ export class Bomber {
     this.dazzle(dt);
     this.lift = this.spell === 'r' && this.since < SETTLED ? Math.max(0, this.height() - this.stands) : 0;
     this.burn(dt);
-    if (!down && this.spell === 'e' && this.since < 0.5) this.beat(dt);
+    if (!down && this.spell === 'w' && this.since < 0.5) this.beat(dt);
     if (!down && this.spell === 'r' && this.since < SLAMMED) { this.alarm(); this.soar(dt); }
     for (const s of [this.sparks, this.lines, this.scraps, this.smoke]) s.move(dt);
   }
@@ -186,6 +186,7 @@ export class Bomber {
     };
     for (const side of ['l', 'r'] as const) if (this.shows(side)) spit(`fuse${side}`, 55, 1.25);
     if (this.bone('stick').scale.x > 0.5) spit('fusest', 90, 1.4);
+    if (this.bone('mol').scale.x > 0.5) spit('fusemo', 110, 1.8);
     for (let i = 0; i < BAGGED; i++) spit(`fuse${i}`, 22 * wild, 1);
   }
 

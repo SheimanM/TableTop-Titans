@@ -185,7 +185,7 @@ function economy(s: GameState, player: number, skill: Skill): Command[] {
 
 /** Where someone will be when a spell gets there, if they keep walking. */
 function lead(s: GameState, u: Unit, h: Unit, a: Ability): Point {
-  const wait = (a.windup ?? 0) + (a.shape?.kind === 'shot' ? dist(u, h) / a.shape.speed : a.shape?.kind === 'area' ? a.shape.delay : 0);
+  const wait = (a.windup ?? 0) + (a.shape?.kind === 'shot' ? dist(u, h) / a.shape.speed : a.shape?.kind === 'area' ? a.shape.delay : a.zone?.after ?? 0);
   const next = u.path[0];
   if (!wait || !next || u.working) return u;
   const d = Math.max(0.1, dist(u, next));
@@ -216,7 +216,7 @@ export function pickSpell(s: GameState, player: number, retreat: Point | null, c
       if ((a.dash || a.blink) && dist(h, retreat) > 20 && h.path.length) return at(k, h.path[0]);
       if (!close.length || k === 'r' && !rivals.length) continue;
       const b = a.boost;
-      if (b && (b.heal || b.shield || b.tough || b.hidden || b.immune)) return at(k, h);
+      if (b && (b.heal || b.shield || b.tough || b.hidden || b.immune || a.look === 'ball')) return at(k, h);
       if (a.hit && (a.hit.stun || a.hit.root || a.hit.slow) && !a.dash && a.shape && shapeHits(s, h, a.shape, close[0]).length) return at(k, lead(s, close[0], h, a));
     }
     return null;
@@ -252,7 +252,7 @@ export function pickSpell(s: GameState, player: number, retreat: Point | null, c
       const away = a.shape?.kind === 'nova' && a.shape.start;
       if (jumps && !away && (health < 0.5 || (careful && foes.length > 4))) continue;
       let best: { aim: Point; worth: number; list: Unit[] } | null = null;
-      for (const u of a.shape?.kind === 'everywhere' ? [h] : [...rivals, ...foes].slice(0, 6)) {
+      for (const u of [...rivals, ...foes].slice(0, 6)) {
         if (dist(u, h) > reachOf(a) + 4 && u !== h) continue;
         const aim = careful ? lead(s, u, h, a) : u;
         const radius = a.shape?.kind === 'nova' ? a.shape.radius : a.zone?.radius ?? 0;

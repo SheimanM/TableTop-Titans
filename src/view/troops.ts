@@ -29,7 +29,6 @@ import ellewyn from '../assets/ellewyn.glb.gz?inline';
 import marrow from '../assets/marrow.glb.gz?inline';
 import caelia from '../assets/caelia.glb.gz?inline';
 import vorgath from '../assets/vorgath.glb.gz?inline';
-import turret from '../assets/turret.glb.gz?inline';
 import soldiersBlue from '../assets/soldiers-blue.png?inline';
 import soldiersRed from '../assets/soldiers-red.png?inline';
 import wardenColors from '../assets/wardens.png?inline';
@@ -40,12 +39,22 @@ import { Brawler, type Blood } from './brawler';
 import { Seraph } from './seraph';
 import { Pyre } from './pyre';
 import { Bull } from './bull';
-import { ENDINGS, Ruin } from './ruin';
+import { extrasOf, type Extras } from './extras';
+import { endingOf, Ruin } from './ruin';
 import { Fallen } from './fallen';
 import { Ranger } from './ranger';
 import { Bomber, DUG, TOSSED } from './bomber';
 import { Paladin } from './paladin';
-import { loadTurret } from './turret';
+import { Butcher } from './butcher';
+import { Captain, Evaporating } from './captain';
+import { Gunner } from './gunner';
+import { Storm } from './storm';
+import { Voodoo } from './voodoo';
+import { Vampire } from './blood';
+import { Queen } from './frost';
+import { Shadow } from './shadow';
+import { loadPups, Wolfman } from './pack';
+import pup from '../assets/pup.glb.gz?inline';
 import { Hollow } from './hollow';
 import { Dryad } from './dryad';
 import { HotOrb } from './orb';
@@ -72,6 +81,8 @@ interface Move {
   pours?: [number, number];
   /** Seconds the whole move goes on, if that is longer than the ability itself. Anything else they do cuts it short. */
   lasts?: number;
+  /** Attacks don't wait for it to end. Afterwards they go on with it for the rest of its time. */
+  yields?: boolean;
   /** Until when their orb stays white hot. */
   heats?: number;
   /** When the axes are knocked together. */
@@ -123,6 +134,26 @@ interface Look {
   chains?: boolean;
   /** Reads from a book, and has a hammer with a head that can glow. See paladin.ts. */
   prays?: boolean;
+  /** A mouth in the belly, and a hook on a chain. See butcher.ts. */
+  butchers?: boolean;
+  /** A round shield, and a scimitar with a phantom of its own. See captain.ts. */
+  captains?: boolean;
+  /** Purple footsteps, and a dagger that can be thrown. See shadow.ts. */
+  shades?: boolean;
+  /** Claws that burn, and a skin that turns red. See pack.ts. */
+  prowls?: boolean;
+  /** Ice that glints, and an icicle that grows round her staff. See frost.ts. */
+  chills?: boolean;
+  /** Made of lightning. See storm.ts. */
+  storms?: boolean;
+  /** Melts into blood and rises from it, and strikes from afar without throwing anything. See blood.ts. */
+  drinks?: boolean;
+  /** A skull on the staff that opens its mouth. See voodoo.ts. */
+  hexes?: boolean;
+  /** Two barrels to fire one after the other, and a reload after the second. See gunner.ts. */
+  guns?: boolean;
+  /** They stand and strike like this instead for as long as all of these effects last. */
+  wild?: { while: FxKind[]; stand: string; strikes: string[] };
   /** Parts of the body turn to stone from this spell until its effect ends. */
   hardens?: { spell: Slot; while: FxKind };
 }
@@ -134,16 +165,25 @@ const CHOP = '1H_Melee_Attack_Chop';
 const STAB = '1H_Melee_Attack_Stab';
 /** Seconds into each swing when the weapon, or horn, meets its target. The rest are shots, which leave at once. */
 export const MEETS: Record<string, number> = {
+  // Vorgath's cane.
+  Cut: 0.42, Riposte: 0.46,
   [SLICE]: 0.38, [CHOP]: 0.56, [STAB]: 0.4,
-  '2H_Melee_Attack_Slice': 0.44, '2H_Melee_Attack_Chop': 0.85, Gore: 0.3,
+  '2H_Melee_Attack_Slice': 0.44, '2H_Melee_Attack_Chop': 0.85, Gore: 0.3, Shot_A: 0.35, Shot_B: 0.35,
   Dualwield_Melee_Attack_Slice: 0.6, Dualwield_Melee_Attack_Chop: 0.46, Dualwield_Melee_Attack_Stab: 0.42,
   Stab_High: 0.375, Stab_Low: 0.375,
+  // The second of two cuts.
+  Flurry_A: 0.55, Flurry_B: 0.55,
   // Shots that leave at the height of a move rather than at its start.
+  // Fenra's bites, and his blows on all fours.
+  Bite: 0.3, Maul_R: 0.3, Maul_L: 0.3, Snap: 0.3,
+  Icicle: 0.5, Skull_Bolt: 0.5, Hurl_R: 0.5, Hurl_L: 0.5,
   Tap: 0.3, Shoot: 0.32, Toss_R: TOSSED, Toss_L: TOSSED, Dig_R: DUG, Dig_L: DUG,
 };
 const SWING_SPEED = 1.5;
 /** Seconds of play a swing goes on after it has met. */
 const FOLLOW = 0.5;
+/** Seconds after his second shot until Bram has two new shells in. */
+const RELOADS = 1.16;
 /** For those who chain their swings: how long after a blow they wait for the next, how far past it they come to rest, and how slowly they move then. */
 const [CHAIN, RESTS, EASES] = [1.15, 0.2, 0.12];
 /** Moves are borrowed for now, so more than one spell may share one. */
@@ -151,28 +191,29 @@ export const LOOKS = {
   footman: { model: footman, scale: 1.15, stand: 'Idle', strikes: [SLICE, CHOP] },
   dreadsworn: { model: dreadsworn, scale: 1.15, stand: 'Idle', strikes: [SLICE, CHOP] },
   brannoc: {
-    model: brannoc, scale: 1.9, stand: 'Idle', strikes: [SLICE, CHOP],
+    model: brannoc, scale: 1.9, tall: 0.6, stand: 'Idle', captains: true, strides: { clip: 'Charge', speed: 3.29 }, strikes: [SLICE, CHOP],
     spells: {
-      q: { clip: '1H_Melee_Attack_Slice_Horizontal', from: 0.2 },
-      w: { clip: '1H_Melee_Attack_Stab', from: 0.4 },
-      e: { clip: 'Dodge_Forward', from: 0 },
-      r: { clip: CHOP, from: 0.1, speed: 1 },
+      q: { clip: 'Combo', from: 0, speed: 1, lasts: 1.5, strolls: true },
+      w: { clip: 'Pierce', from: 0, speed: 1, lasts: 0.8 },
+      e: { clip: 'Ram', from: 0, speed: 1, lasts: 0.8 },
+      r: { clip: 'Oath', from: 0, speed: 1, lasts: 1.1 },
     },
   },
   hookmaw: {
-    model: hookmaw, scale: 1.95, stand: 'Idle', strikes: [CHOP, SLICE],
+    // Moves of his own but for the attacks. The hook leaves the hand at the end of Q's windup in wardens.ts, and he bites when `bites` there says so.
+    model: hookmaw, scale: 2.34, tall: 1.9, stand: 'Idle', butchers: true, falls: 'Topple', lies: 2.6, strides: { clip: 'Stomp', speed: 2.35 }, strikes: [CHOP, SLICE],
     spells: {
-      q: { clip: 'Throw', from: 0.45 },
-      w: { clip: 'Spellcast_Raise', from: 0.3 },
-      e: { clip: 'Cheer', from: 0.2 },
-      r: { clip: 'Dualwield_Melee_Attack_Chop', from: 0.1, speed: 1.6, loop: true },
+      q: { clip: 'Heave', from: 0, speed: 1, lasts: 1.6 },
+      w: { clip: 'Spill', from: 0, speed: 1, strolls: true, yields: true, lasts: 5.3 },
+      e: { clip: 'Savor', from: 0, speed: 1, strolls: true, yields: true, lasts: 1.7 },
+      r: { clip: 'Feast', from: 0, speed: 1, lasts: 1.9 },
     },
   },
   torrgar: {
     model: torrgar, scale: 2.07, tall: 1.4, stand: '2H_Melee_Idle', snorts: true, falls: 'Topple', lies: 2.9, strides: { clip: 'Stomp', speed: 2.9 }, strikes: ['2H_Melee_Attack_Slice', '2H_Melee_Attack_Chop', 'Gore'], hardens: { spell: 'w', while: 'shield' },
     spells: {
       // Q and R land at the end of their windup in wardens.ts.
-      q: { clip: 'Slam', from: 0, speed: 1 },
+      q: { clip: 'Slam', from: 0, speed: 1.15 },
       w: { clip: 'Spellcast_Raise', from: 0.3 },
       e: { clip: 'Charge', from: 0, speed: 1 },
       r: { clip: 'Quake', from: 0, speed: 1 },
@@ -199,30 +240,35 @@ export const LOOKS = {
     },
   },
   vesper: {
-    model: vesper, scale: 1.9, stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Stab'],
+    // 15% smaller than the others.
+    model: vesper, scale: 1.615, tall: -1.1, stand: 'Idle', shades: true, strides: { clip: 'Dash', speed: 3.9 }, strikes: ['Flurry_A', 'Flurry_B'],
+    // The dagger leaves the hand, and both of them land, partway through Q and R. See shadow.ts.
     spells: {
-      q: { clip: 'Throw', from: 0.45 },
-      w: { clip: 'Dodge_Forward', from: 0 },
-      e: { clip: 'Spellcast_Raise', from: 0.3 },
-      r: { clip: 'Dualwield_Melee_Attack_Chop', from: 0.2 },
+      q: { clip: 'Fling', from: 0, speed: 1, lasts: 1.05 },
+      w: { clip: 'Veil', from: 0, speed: 1.1 },
+      e: { clip: 'Slip', from: 0, speed: 1.2 },
+      r: { clip: 'Reap', from: 0, speed: 1, lasts: 0.95 },
     },
   },
   kiru: {
-    model: kiru, scale: 1.9, stand: '2H_Melee_Idle', strikes: ['2H_Melee_Attack_Slice', '2H_Melee_Attack_Chop'],
+    model: kiru, scale: 1.9, stand: '2H_Melee_Idle', strides: { clip: 'Dash', speed: 3.9 }, strikes: ['2H_Melee_Attack_Slice', '2H_Melee_Attack_Chop'],
     spells: {
-      q: { clip: '2H_Melee_Attack_Slice', from: 0.3 },
-      w: { clip: 'Spellcast_Raise', from: 0.3 },
-      e: { clip: '2H_Melee_Attack_Stab', from: 0.3 },
+      // The blade leaves, and the sword is put away, partway through Q and W. See wind.ts.
+      q: { clip: 'Cleave', from: 0.02, speed: 1.2, lasts: 0.7 },
+      w: { clip: 'Sheathe', from: 0, speed: 1, lasts: 0.95 },
+      e: { clip: 'Lunge', from: 0, speed: 1, lasts: 0.7 },
       r: { clip: '2H_Melee_Attack_Spin', from: 0.4 },
     },
   },
   fenra: {
-    model: fenra, scale: 1.9, stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Stab'],
+    // He runs on all fours, and in R he also stands and strikes that way. Q lands at the end of its windup in wardens.ts.
+    model: fenra, scale: 1.9, stand: 'Idle', prowls: true, falls: 'Fall', lies: 2, strides: { clip: 'Gallop', speed: 4.6 }, strikes: ['Dualwield_Melee_Attack_Slice', 'Bite', 'Dualwield_Melee_Attack_Stab', 'Bite'],
+    wild: { while: ['frenzy', 'leech', 'speed'], stand: 'Prowl', strikes: ['Maul_R', 'Snap', 'Maul_L', 'Snap'] },
     spells: {
-      q: { clip: 'Dualwield_Melee_Attack_Chop', from: 0.2 },
-      w: { clip: 'Spellcast_Raise', from: 0.3 },
-      e: { clip: 'Jump_Full_Short', from: 0.3, speed: 1.2 },
-      r: { clip: 'Cheer', from: 0.2 },
+      q: { clip: 'Rend', from: 0, speed: 1, lasts: 0.9 },
+      w: { clip: 'Howl', from: 0, speed: 1, lasts: 1.35 },
+      e: { clip: 'Pounce', from: 0.04, speed: 1, lasts: 0.9 },
+      r: { clip: 'Moon', from: 0, speed: 1, lasts: 1.2 },
     },
   },
   lyris: {
@@ -236,21 +282,22 @@ export const LOOKS = {
     },
   },
   bram: {
-    model: bram, scale: 2.1, stand: '2H_Melee_Idle', strikes: ['2H_Ranged_Shoot'],
+    // Moves of his own. Both barrels go off at the end of Q's windup in wardens.ts, the flask lands with W's delay, and R fires at its bite.
+    model: bram, scale: 1.73, tall: -0.5, stand: 'Idle', guns: true, falls: 'Tip_Over', lies: 2.6, strides: { clip: 'Waddle', speed: 3.45 }, strikes: ['Shot_A', 'Shot_B'],
     spells: {
-      q: { clip: '2H_Ranged_Shoot', from: 0.2 },
-      w: { clip: 'Throw', from: 0.45 },
-      e: { clip: '2H_Ranged_Aiming', from: 0, loop: true },
-      r: { clip: '2H_Ranged_Shoot', from: 0.1 },
+      q: { clip: 'Buckshot', from: 0, speed: 1, lasts: 1.1 },
+      w: { clip: 'Toss', from: 0, speed: 1, lasts: 0.95 },
+      e: { clip: 'Prime', from: 0, speed: 1, lasts: 1.1 },
+      r: { clip: 'Long_Shot', from: 0, speed: 1, lasts: 1.55 },
     },
   },
   pim: {
-    // Moves of his own. What he throws leaves partway through Q and W, see bomber.ts, and he comes down in R just as its delay in wardens.ts is over.
+    // Moves of his own. What he throws leaves partway through Q and E, see bomber.ts, and he comes down in R just as its delay in wardens.ts is over.
     model: pim, scale: 2.07, stand: 'Idle', bombs: true, falls: 'Clutch', lies: 2.6, walks: 'Skip', bounds: { stands: 0.22, carries: 0.27 }, strikes: ['Toss_R', 'Toss_L', 'Dig_L', 'Dig_R'],
     spells: {
       q: { clip: 'Fling', from: 0, speed: 1, strolls: true, lasts: 0.95 },
-      w: { clip: 'Launch', from: 0, speed: 1, strolls: true, lasts: 0.95 },
-      e: { clip: 'Flap', from: 0, speed: 1, lasts: 0.8 },
+      w: { clip: 'Flap', from: 0, speed: 1, lasts: 0.8 },
+      e: { clip: 'Lob', from: 0, speed: 1, strolls: true, lasts: 0.95 },
       r: { clip: 'Slam', from: 0, speed: 1, lasts: 1.9 },
     },
   },
@@ -265,21 +312,23 @@ export const LOOKS = {
     },
   },
   isolde: {
-    model: isolde, scale: 1.9, stand: 'Idle', strikes: ['Spellcast_Shoot'],
+    // Moves of her own. Her staff meets the ground just as Q's delay in wardens.ts is over.
+    model: isolde, scale: 1.9, tall: 0.5, stand: 'Idle', chills: true, strides: { clip: 'Stroll', speed: 2.98 }, strikes: ['Icicle'],
     spells: {
-      q: { clip: 'Spellcast_Raise', from: 0.3 },
-      w: { clip: 'Spellcast_Shoot', from: 0.25 },
-      e: { clip: 'Spellcasting', from: 0, loop: true },
-      r: { clip: 'Spellcast_Long', from: 0.5 },
+      q: { clip: 'Tap_Ice', from: 0, speed: 1 },
+      w: { clip: 'Raise', from: 0, speed: 1, lasts: 0.85 },
+      e: { clip: 'Mantle', from: 0, speed: 1, lasts: 0.9 },
+      r: { clip: 'Summon', from: 0, speed: 1, lasts: 1.35 },
     },
   },
   zephon: {
-    model: zephon, scale: 1.9, stand: 'Idle', strikes: ['Spellcast_Shoot'],
+    // Moves of his own. He has no legs, so he floats. The hands come down just as R strikes.
+    model: zephon, scale: 1.9, stand: 'Idle', storms: true, falls: 'Discharge', lies: 2.8, floats: { clip: 'Glide', high: 0.15, clean: true }, strikes: ['Hurl_R', 'Hurl_L'],
     spells: {
-      q: { clip: 'Spellcast_Shoot', from: 0.25 },
-      w: { clip: 'Spellcast_Raise', from: 0.3 },
-      e: { clip: 'Spellcasting', from: 0, loop: true },
-      r: { clip: 'Spellcast_Long', from: 0.5 },
+      q: { clip: 'Fork', from: 0, speed: 1 },
+      w: { clip: 'Exalt', from: 0, speed: 1 },
+      e: { clip: 'Implode', from: 0, speed: 1 },
+      r: { clip: 'Tempest', from: 0, speed: 1, lasts: 1.5 },
     },
   },
   morwen: {
@@ -317,12 +366,13 @@ export const LOOKS = {
     },
   },
   marrow: {
-    model: marrow, scale: 2.05, stand: 'Idle', strikes: ['Spellcast_Shoot'],
+    // Moves of his own. When things leave the staff has to fit `bites`, `windup` and `after` in wardens.ts, and voodoo.ts.
+    model: marrow, scale: 2.05, stand: 'Idle', hexes: true, falls: 'Crumple', lies: 2.6, strides: { clip: 'Lope', speed: 2.93 }, strikes: ['Skull_Bolt'],
     spells: {
-      q: { clip: 'Spellcast_Shoot', from: 0.25 },
-      w: { clip: 'Spellcast_Raise', from: 0.3 },
-      e: { clip: 'Spellcasting', from: 0, loop: true },
-      r: { clip: 'Spellcast_Long', from: 0.5 },
+      q: { clip: 'Swirl', from: 0, speed: 1, lasts: 1.05 },
+      w: { clip: 'Raise_Totem', from: 0, speed: 1, lasts: 1.35 },
+      e: { clip: 'Lash', from: 0, speed: 1, lasts: 1.45 },
+      r: { clip: 'Charm', from: 0, speed: 1, lasts: 1.9 },
     },
   },
   caelia: {
@@ -336,12 +386,13 @@ export const LOOKS = {
     },
   },
   vorgath: {
-    model: vorgath, scale: 1.9, stand: 'Idle', strikes: [SLICE, STAB],
+    // Moves of his own. When he bites, melts and lands has to fit wardens.ts and blood.ts.
+    model: vorgath, scale: 1.9, stand: 'Idle', drinks: true, falls: 'Perish', lies: 2.7, strides: { clip: 'Stalk', speed: 3.26 }, strikes: ['Cut', 'Riposte'],
     spells: {
-      q: { clip: 'Spellcast_Shoot', from: 0.2 },
-      w: { clip: 'Spellcast_Raise', from: 0.3, speed: 0.9 }, // channeled
-      e: { clip: 'Dodge_Forward', from: 0 },
-      r: { clip: 'Cheer', from: 0.2 },
+      q: { clip: 'Siphon', from: 0, speed: 1, lasts: 1.3 },
+      w: { clip: 'Melt', from: 0, speed: 1 }, // channeled
+      e: { clip: 'Beckon', from: 0, speed: 1, lasts: 1.1 },
+      r: { clip: 'Feast', from: 0, speed: 1, lasts: 2.1 },
     },
   },
 } satisfies Record<'footman' | 'dreadsworn' | WardenId, Look>;
@@ -425,7 +476,7 @@ export async function loadTroops() {
   skins.wardens = paint(wardens, glow);
   skins.stone = paint(petrified(wardens), glow);
   skins.fire = livingFire(wardens, glow);
-  await loadTurret(await unpack(turret), skins.wardens);
+  await loadPups(await unpack(pup), skins.wardens);
 }
 
 /** A throw starts a little into its windup and is quick, because the damage is already on its way. */
@@ -451,12 +502,13 @@ export class Troop3D {
   /** A swing on its way to a blow that hasn't landed yet. */
   private swing: string | null = null;
   private upper = false;
-  private skin: THREE.SkinnedMesh | null = null;
+  skin: THREE.SkinnedMesh | null = null;
   private whole: THREE.BufferGeometry | null = null;
   private enlisted = false;
   private blaze: THREE.SkinnedMesh | null = null;
   private lights = 0;
   private hard = false;
+  private wild = false;
   /** How far through a pair of steps they were. */
   private pace = 0;
   private drip = new Drip();
@@ -476,10 +528,26 @@ export class Troop3D {
   private readonly dryad: Dryad | null = null;
   private readonly bull: Bull | null = null;
   private readonly fallen: Fallen | null = null;
-  private readonly ruin: Ruin | null = null;
+  private ruin: Ruin | null = null;
+  /** How they end, if that is more than a move. */
+  private fate: ReturnType<typeof endingOf> = null;
+  readonly extras: Extras | null = null;
   readonly ranger: Ranger | null = null;
   readonly bomber: Bomber | null = null;
   readonly paladin: Paladin | null = null;
+  readonly butcher: Butcher | null = null;
+  readonly captain: Captain | null = null;
+  readonly shadow: Shadow | null = null;
+  readonly wolfman: Wolfman | null = null;
+  readonly queen: Queen | null = null;
+  readonly gunner: Gunner | null = null;
+  readonly storm: Storm | null = null;
+  readonly voodoo: Voodoo | null = null;
+  readonly vampire: Vampire | null = null;
+  /** Ended by the phantom sword: stars in their shape. */
+  private stars: Evaporating | null = null;
+  /** A long move to go back to after an attack, and the seconds left of it. */
+  private rest: { clip: string; lasts: number; left: number } | null = null;
   /** Seconds they have stood with nothing to do. */
   private idles = 0;
   /** Seconds left to wait for the next swing. See `chains`. */
@@ -513,9 +581,18 @@ export class Troop3D {
     if (this.look.snorts && this.skin) this.bull = new Bull(this.body, this.skin);
     if (this.look.blights) this.fallen = new Fallen(this.body, this.skin ?? undefined);
     if (this.look.hunts && this.skin) this.ranger = new Ranger(this.body, this.skin);
-    if (ENDINGS[id] && this.skin) this.ruin = new Ruin(this.body, this.skin, material);
     if (this.look.bombs && this.skin) this.bomber = new Bomber(this.body, this.skin, material);
     if (this.look.prays && this.skin) this.paladin = new Paladin(this.body, this.skin, material);
+    if (this.look.butchers && this.skin) this.butcher = new Butcher(this.body, this.skin, material);
+    if (this.look.captains && this.skin) this.captain = new Captain(this.body, this.skin, material);
+    if (this.look.shades && this.skin) this.shadow = new Shadow(this.body, this.skin);
+    if (this.look.prowls && this.skin) this.wolfman = new Wolfman(this.body, this.skin, material);
+    if (this.look.chills && this.skin) this.queen = new Queen(this.body, this.skin, material);
+    if (this.look.hexes && this.skin) this.voodoo = new Voodoo(this.body, this.skin);
+    if (this.look.drinks && this.skin) this.vampire = new Vampire(this.body, this.skin, material);
+    if (this.look.storms && this.skin) this.storm = new Storm(this.body, this.skin, material);
+    if (this.look.guns && this.skin) this.gunner = new Gunner(this.body, this.skin, material);
+    if (this.skin) this.extras = extrasOf(id, this.body, this.skin, this);
     const box = new THREE.Mesh(this.look.spells ? BIG_CLICK_BOX : CLICK_BOX, UNSEEN);
     box.name = 'clicks';
     this.root.add(this.body, box);
@@ -553,10 +630,11 @@ export class Troop3D {
 
   /** A blow will land in `left` seconds. Call after each game step, so the swing starts in time to meet it. */
   prepare(left: number, moving: boolean) {
-    const { strikes, throws } = this.look;
+    const { throws } = this.look;
+    const strikes = this.strikesWith;
     // An orb is white hot by the time it lets go, and black again before the next attack.
     if (throws && this.casting <= 0 && left < 0.16) this.hot?.cast(left + (throws.leaves - THROW_FROM) / THROW_SPEED + 0.06, false, 0.5);
-    const next = this.bomber?.next() ?? strikes[(this.strikes + 1) % strikes.length];
+    const next = this.bomber?.next() ?? this.gunner?.next() ?? strikes[(this.strikes + 1) % strikes.length];
     const meets = MEETS[next];
     // The last blow is seen to land before the next swing begins.
     if (!meets || this.swing || this.casting > 0 || (this.striking > FOLLOW - 0.12 && !this.fills) || left > meets / SWING_SPEED) return;
@@ -572,16 +650,20 @@ export class Troop3D {
   /** The blow has just landed. Without a swing already on its way, start close to where it meets. `ranged` tells an attack from afar from a spell's hit. */
   strike(ranged: boolean) {
     if (this.casting > 0) return; // a spell's own hits don't cut its move short
-    const { strikes, throws } = this.look;
-    if ((throws || this.bomber) && !ranged) return;
+    const { throws } = this.look;
+    const strikes = this.strikesWith;
+    if ((throws || this.bomber || this.gunner) && !ranged) return;
     const swing = this.swing;
     this.swing = null;
     this.fills = false;
     if (this.look.chains) this.waits = CHAIN;
     this.striking = FOLLOW;
+    // The first barrel is empty by now, or both of them, and then he reloads, walking or not.
+    const fired = this.gunner && (this.gunner.spent ? 'Shot_A' : 'Shot_B');
+    if (fired === 'Shot_B') { this.striking = RELOADS; this.fills = this.strolls = true; }
     if (swing && Math.abs(this.now.upper!.time - MEETS[swing]) < 0.2) return;
     if (!swing) this.strikes++;
-    const next = this.bomber?.next() ?? strikes[this.strikes % strikes.length];
+    const next = this.bomber?.next() ?? fired ?? strikes[this.strikes % strikes.length];
     const from = next in MEETS ? MEETS[next] - 0.1 : 0.2;
     const tossed = throws && !(next in MEETS);
     this.play(next, 0.08, tossed ? THROW_SPEED : SWING_SPEED, true, tossed ? THROW_FROM : from, throws ? ['upper'] : HALVES);
@@ -599,10 +681,10 @@ export class Troop3D {
   get high() { return this.look.floats?.high ?? this.look.tall ?? 0; }
 
   /** Seconds they can be seen after they fall. */
-  get lies() { return this.look.lies ?? FALL_SECONDS; }
+  get lies() { return this.fate?.lies ?? this.look.lies ?? FALL_SECONDS; }
 
   /** How far they have flown up from there. */
-  get lift() { return (this.seraph?.lift ?? this.bomber?.lift ?? 0) * this.look.scale * HERO.scale; }
+  get lift() { return (this.seraph?.lift ?? this.bomber?.lift ?? this.vampire?.lift ?? 0) * this.look.scale * HERO.scale; }
 
   /** The effect that sets this one ablaze. */
   get burns() { return this.look.burns; }
@@ -632,7 +714,9 @@ export class Troop3D {
     this.whirls = !!m.loop;
     this.upper = !!m.upper;
     this.strolls = !!m.strolls;
-    this.fills = false;
+    this.fills = !!m.yields;
+    // A short move in between doesn't end a long one.
+    if (m.yields && !(this.rest && this.rest.left > m.lasts!)) this.rest = { clip: m.clip, lasts: m.lasts!, left: m.lasts! };
     this.lights = m.lights ?? 0;
     this.pours = m.pours ?? null;
     this.clash = m.meets ?? 0;
@@ -648,21 +732,34 @@ export class Troop3D {
     this.ranger?.cast(slot, to);
     this.bomber?.cast(slot);
     this.paladin?.cast(slot);
+    this.butcher?.cast(slot);
+    this.extras?.cast(slot);
+    this.captain?.cast();
+    this.shadow?.cast();
+    this.wolfman?.cast(slot);
+    this.queen?.cast(slot);
+    this.gunner?.cast(slot);
+    this.storm?.cast(slot);
   }
 
   private harden(on: boolean) {
     if (this.hard === on || !this.skin) return;
     this.hard = on;
-    const next = on ? skins.stone : skins.wardens;
+    const next = on ? skins.stone : this.captain?.paint ?? this.wolfman?.paint ?? this.queen?.paint ?? this.storm?.paint ?? skins.wardens;
     // While they are hidden the board keeps their own paint in userData.
     const kept = this.skin.userData.paint;
     if (!kept || this.skin.material === kept) this.skin.material = next;
     if (kept) this.skin.userData.paint = next;
   }
 
-  /** Call each frame: what hardened softens again when the effect is gone. */
+  /** How they strike right now. */
+  private get strikesWith() { return this.wild ? this.look.wild!.strikes : this.look.strikes; }
+
+  /** Call each frame: what hardened softens again when the effect is gone, and what is wild calms down. */
   soften(fx: Partial<Record<FxKind, unknown>>) {
     if (this.hard && !(this.look.hardens!.while in fx)) this.harden(false);
+    this.wild = !!this.look.wild?.while.every((k) => k in fx);
+    if (this.wolfman) this.wolfman.wild = this.wild;
   }
 
   fall() {
@@ -672,15 +769,32 @@ export class Troop3D {
     this.clash = 0;
     if (this.brawler) this.brawler.raging = this.brawler.bleeding = false;
     this.swing = null;
-    const ending = ENDINGS[this.id];
-    if (ending) this.ruin?.start(ending);
-    this.play(this.look.falls ?? FALL, 0.1, this.look.falls ? 1 : 1.2, true);
+    this.rest = null;
+    this.fate = endingOf(this.id);
+    if (this.fate?.act && this.skin) {
+      this.ruin ??= new Ruin(this.body, this.skin, (this.skin.userData.paint as THREE.Material | undefined) ?? (this.skin.material as THREE.Material));
+      this.ruin.start(this.fate.act);
+    }
+    const falls = this.fate?.clip ?? this.look.falls;
+    this.play(falls ?? FALL, this.fate?.clip === 'Prowl' ? 0.2 : 0.1, falls ? this.fate?.speed ?? 1 : 1.2, true);
     this.striking = this.casting = this.lies;
     this.upper = false;
   }
 
+  /** Instead of falling, they turn into stars where they are. Call it once they have fallen. */
+  evaporate() {
+    if (!this.skin || !this.down || this.stars) return;
+    this.ruin?.calm();
+    this.skin.visible = true;
+    this.stars = new Evaporating(this.root, this.skin, 8.5 + this.high);
+    this.body.visible = false;
+  }
+
   /** Back on their feet at once. */
   rise() {
+    this.stars?.dispose();
+    this.stars = null;
+    this.body.visible = true;
     this.mixer.stopAllAction();
     this.now = { upper: null, legs: null };
     this.down = false;
@@ -696,6 +810,18 @@ export class Troop3D {
     this.ranger?.calm();
     this.bomber?.calm();
     this.paladin?.calm();
+    this.butcher?.calm();
+    this.captain?.calm();
+    this.shadow?.calm();
+    this.wolfman?.calm();
+    this.queen?.calm();
+    this.gunner?.calm();
+    this.storm?.calm();
+    this.voodoo?.calm();
+    this.vampire?.calm();
+    this.extras?.calm();
+    this.fate = null;
+    this.rest = null;
     this.pours = null;
     this.swing = null;
     this.striking = this.casting = this.waits = this.idles = 0;
@@ -703,6 +829,7 @@ export class Troop3D {
   }
 
   move(dt: number, moving: boolean, speed = 0) {
+    if (this.stars) return this.stars.move(dt);
     this.striking -= dt;
     this.casting -= dt;
     this.waits = moving ? 0 : this.waits - dt;
@@ -711,11 +838,27 @@ export class Troop3D {
       this.upper = false;
       this.play(this.swing, 0.1, SWING_SPEED, true, this.now.upper!.time, ['legs']);
     }
-    if (this.strolls && moving && this.casting > 0) this.upper = true;
+    if (this.strolls && moving && (this.casting > 0 || this.fills)) this.upper = true;
     if (this.bomber?.needs && !this.down && this.striking <= 0 && this.casting <= 0) {
       this.play(this.bomber.needs, 0.15, 1, true, 0, ['upper']);
       this.striking = this.bomber.needs === 'Stuff' ? 1.5 : 1;
       this.upper = this.fills = true;
+    }
+    if (this.butcher?.hauls) {
+      this.butcher.hauls = false;
+      if (this.casting <= 0.2 && !this.swing && !this.down && !this.fills) { this.play('Haul', 0.08, 1, true); this.striking = 0.95; this.upper = false; }
+    }
+    if (this.rest && (this.rest.left -= dt) < 0.5) this.rest = null;
+    if (this.rest && !this.down && this.casting <= 0 && this.striking <= 0 && !this.swing) {
+      this.play(this.rest.clip, 0.25, 1, true, this.rest.lasts - this.rest.left, moving ? ['upper'] : HALVES);
+      this.striking = this.rest.left;
+      this.fills = this.strolls = true;
+      this.upper = moving;
+    }
+    if (this.wolfman?.lands) {
+      // He hit someone before the end of the leap: on to the landing.
+      this.wolfman.lands = false;
+      for (const half of HALVES) if (this.now[half]?.getClip().name.startsWith('Pounce')) this.now[half]!.time = Math.max(this.now[half]!.time, 0.45);
     }
     if (this.brawler) this.brawler.whirls = this.whirls && this.casting > 0;
     // Walking off cuts a swing short, but standing still lets it finish.
@@ -725,16 +868,24 @@ export class Troop3D {
     const free = this.casting <= 0 && this.waits <= 0 && this.striking <= (moving && !this.fills ? 0.25 : 0);
     if (free) this.fills = false;
     this.idles = free && !moving ? this.idles + dt : 0;
-    const { floats, walks, strides, lingers } = this.look;
+    const { floats, walks, strides } = this.look;
+    const lingers = this.extras?.lingers ?? this.look.lingers;
     const bored = !!lingers && this.idles > lingers.after;
-    const stand = bored ? lingers.clip : this.look.stand;
+    const stand = bored ? lingers.clip : this.wild ? this.look.wild!.stand : this.look.stand;
     const own = floats?.clip ?? walks ?? strides?.clip;
-    if (free || this.upper) this.play(moving ? own ?? RUN : stand, floats || walks ? 0.25 : bored ? 0.6 : 0.15, moving && !own ? 1.3 : 1, false, 0, free ? HALVES : ['legs']);
+    const wants = this.extras?.wants;
+    if (wants && free && !this.down) {
+      this.extras!.wants = null;
+      this.idles = 0;
+      if (!moving) { this.play(wants.clip, 0.12, 1, true); this.striking = wants.lasts; this.upper = false; this.fills = true; }
+    } else if (free || this.upper) this.play(moving ? own ?? RUN : stand, floats || walks ? 0.25 : bored ? 0.6 : 0.15, moving && !own ? 1.3 : 1, false, 0, free ? HALVES : ['legs']);
     if (strides && moving) {
       const pace = speed / (strides.speed * this.look.scale * HERO.scale * this.size);
       for (const half of HALVES) if (this.now[half]?.getClip().name === `${strides.clip} ${half}`) this.now[half]!.timeScale = Math.min(1.8, Math.max(0.5, pace));
     }
     this.mixer.update(dt);
+    this.extras?.move(dt, { down: this.down, moving, idles: this.idles, clip: this.now.upper!.getClip().name.replace(/ upper$/, ''), time: this.now.upper!.time, pace: moving ? this.striding() : null });
+    if (this.butcher) this.butcher.gapes = this.down && this.fate?.act ? this.ruin!.gapes : null;
     this.hot?.move(dt);
     this.brawler?.move(dt, this.down);
     this.seraph?.move(dt, moving, this.down);
@@ -747,6 +898,15 @@ export class Troop3D {
     if (this.down) this.ruin?.move(dt);
     this.bomber?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
     this.paladin?.move(dt, this.down, this.now.upper!.getClip().name);
+    this.butcher?.move(dt, this.down);
+    this.wolfman?.move(dt, this.down);
+    this.gunner?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.voodoo?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.vampire?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.storm?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.queen?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    if (this.captain) this.captain.down = this.down;
+    if (this.shadow) { this.shadow.down = this.down; this.shadow.move(dt, moving ? this.striding() : null); }
     if (!this.down) this.age += dt;
     else if (this.hollow) this.age += dt * 14; // the rings race as the orb pulls
     for (const { bone, rest, axis, speed } of this.spins) bone.quaternion.copy(rest).multiply(turned.setFromAxisAngle(axis, this.age * speed));
@@ -769,8 +929,11 @@ export class Troop3D {
 
   /** The flames of someone made of fire, and the sparks of an orb. Call each frame they are in the picture. */
   burn(dt: number, fire: Fire, blood: Blood, prints: Footprints, fx: Partial<Record<FxKind, unknown>>, moving: boolean) {
+    if (this.stars) return;
     const { burns, floats, throws, walks, bounds } = this.look;
     if (this.brawler) this.brawl(dt, fire, blood, fx, moving);
+    if (this.butcher) { this.butcher.drops(dt, blood, 'tough' in fx && 'regen' in fx); this.butcher.tread(fire, moving); }
+    this.captain?.tread(moving && !this.down ? this.striding() : null, (at) => { for (let i = 0; i < 4; i++) fire.toss(at.x + jitter(0.4), 0.35, at.z + jitter(0.4), jitter(1.6), 0.7, jitter(1.6), { size: 0.28, life: 0.4, ramp: 'dust', lift: 0.8 }); });
     if (floats && !floats.clean) this.trail(dt, fire, moving);
     this.pour(dt, fire);
     if (throws?.hands.includes('bloom')) this.pollen(dt, fire);
@@ -807,7 +970,7 @@ export class Troop3D {
   }
 
   /** How big they stand compared to usual. */
-  get size() { return this.brawler?.size ?? 1; }
+  get size() { return this.brawler?.size ?? this.wolfman?.size ?? 1; }
 
   /** How much of their health is left, 0 to 1. It shows on Grusk from 70% down, and most of all below 20%. */
   worn(left: number) { if (this.brawler) this.brawler.hurt = THREE.MathUtils.clamp((0.7 - left) / 0.5, 0, 1); }
@@ -928,7 +1091,17 @@ export class Troop3D {
     this.ranger?.dispose();
     this.bomber?.dispose();
     this.paladin?.dispose();
+    this.butcher?.dispose();
+    this.wolfman?.dispose();
+    this.queen?.dispose();
+    this.gunner?.dispose();
+    this.storm?.dispose();
+    this.voodoo?.dispose();
+    this.vampire?.dispose();
+    this.captain?.dispose();
     this.ruin?.dispose();
+    this.extras?.dispose();
+    this.stars?.dispose();
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.body);
     this.body.traverse((o) => { if (o instanceof THREE.SkinnedMesh) o.skeleton.dispose(); });

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 
 type Spot = [x: number, z: number];
-export type Split = { kind: 'line'; range: number; width: number } | { kind: 'nova'; radius: number };
+export type Split = { kind: 'line'; range: number; width: number; /** How far ahead it begins, if not at their feet. */ from?: number } | { kind: 'nova'; radius: number };
 
 const [DARK, GLOW] = [0x1a100b, 0xffa040];
 /** Seconds the split takes to run to its far end, and when it begins to close. */
@@ -31,16 +31,22 @@ function jagged(at: Spot, turn: number, length: number, fits: (p: Spot) => boole
 /** Splits the ground inside a hitbox. +z points ahead for a line, and a nova has its middle at 0. Call `show` with its age in seconds. */
 export function splitGround(shape: Split) {
   const long = shape.kind === 'line' ? shape.range : shape.radius;
-  const fits = ([x, z]: Spot) => (shape.kind === 'line' ? Math.abs(x) < shape.width / 2 && z > 0 && z < long : Math.hypot(x, z) < long);
-  const far = ([x, z]: Spot) => (shape.kind === 'line' ? z : Math.hypot(x, z)) / long;
+  const from = shape.kind === 'line' ? shape.from ?? 0 : 0;
+  const fits = ([x, z]: Spot) => (shape.kind === 'line' ? Math.abs(x) < shape.width / 2 && z > from && z < long : Math.hypot(x, z) < long);
+  const far = ([x, z]: Spot) => shape.kind === 'line' ? Math.max(0, z - from) / (long - from) : Math.hypot(x, z) / long;
 
   const cracks: { path: Spot[]; wide: number }[] = [];
   const branch = (from: Spot[], turn: number, every: number, length: number) => from.forEach((p, i) => {
     if (i && i % every === 0) for (const side of [-1, 1]) cracks.push({ path: jagged(p, turn + side * some(0.6, 1.1), length * some(0.6, 1), fits), wide: 0.34 });
   });
   if (shape.kind === 'line') {
-    const main = jagged([0, 0.6], 0, long, fits);
+    const main = jagged([0, from + 0.6], 0, long - from, fits);
     cracks.push({ path: main, wide: 0.85 });
+    // The ground bursts all around the blow itself.
+    if (from) for (let i = 0; i < 7; i++) {
+      const a = 0.7 + ((i + some(-0.2, 0.2)) / 6) * (Math.PI * 2 - 1.4);
+      cracks.push({ path: jagged([Math.sin(a) * 0.4, from + 0.6 + Math.cos(a) * 0.4], a, some(1.3, 2.3), ([x, z]) => Math.hypot(x, z - from) < 2.8), wide: 0.5 });
+    }
     branch(main, 0, 2, shape.width * 0.75);
   } else {
     for (let i = 0; i < 9; i++) {

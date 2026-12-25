@@ -7,6 +7,7 @@ import type { Building, Unit } from '../sim/game';
 import type { NodeSpot, Team } from '../sim/map';
 import { PETS, type PetKind, type WardenId } from '../sim/wardens';
 import { buildPet } from './figures';
+import { Pup } from './pack';
 import { fogged } from './sight';
 import { Troop3D } from './troops';
 
@@ -141,6 +142,8 @@ export interface UnitModel {
   parts: THREE.Mesh[];
   /** Soldiers with a real 3D model move by themselves instead of swinging `arm`. */
   troop?: Troop3D;
+  /** Only for Fenra's wolves. */
+  pup?: Pup;
 }
 
 interface Template { figure: THREE.Group; barWidth: number; barHeight: number }
@@ -166,6 +169,15 @@ export function unitModel(u: Unit): UnitModel {
       sack = troop.root.getObjectByName('sack') as THREE.Mesh;
     }
     return { root, figure: troop.root, arm: new THREE.Group(), bar, sack, troop, parts: [] };
+  }
+  if (u.kind === 'wolf' && u.team !== 'neutral') {
+    const pup = new Pup(mat(TEAM_COLOR[u.team]));
+    const bar = healthBar(1.6, u.team === 'good' ? 0x5fd06c : 0xe0524a);
+    bar.group.position.y = 3.7;
+    const [root, figure] = [new THREE.Group(), new THREE.Group()];
+    figure.add(pup.root);
+    root.add(figure, bar.group);
+    return { root, figure, arm: new THREE.Group(), bar, parts: [], pup };
   }
   const key = u.kind + u.team;
   let t = templates.get(key);
@@ -385,9 +397,9 @@ function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
     barWidth = 2.4;
     barHeight = 3.6;
   } else if (kind in PETS) {
-    buildPet(kind as PetKind, { body, arm, cloth, legs, models });
+    buildPet(kind as Exclude<PetKind, 'wolf'>, { body, arm, cloth, legs, models });
     barWidth = 1.4;
-    barHeight = kind === 'sentry' ? 3.3 : 2.9;
+    barHeight = 2.9;
   }
   bake(body);
   bake(arm);

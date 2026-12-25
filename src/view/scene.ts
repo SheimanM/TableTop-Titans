@@ -3,10 +3,14 @@
 import * as THREE from 'three';
 import { arrow } from './ranger';
 import { BOSSES, BUFFS, BUILDINGS, HERO, METEOR, RECALL_SECONDS, TICK_RATE, isBoss, type BuffKind, type BuildingKind } from '../sim/balance';
-import { CAMPS, CIRCLES, FORTS, FOUNTAINS, HALF, NODES, circleAt, type Point, type Team } from '../sim/map';
-import { buildingById, claimOf, isAlive, isUnclaimed, maxHpOf, placementProblem, radiusOf, statsOf, targetById, unitById, type Building, type GameState, type Unit } from '../sim/game';
+import { CAMPS, CIRCLES, FORTS, FOUNTAINS, HALF, NODES, circleAt, jungleFrom, type Point, type Team } from '../sim/map';
+import { buildingById, claimOf, isAlive, isUnclaimed, maxHpOf, placementProblem, radiusOf, pauseOf, statsOf, targetById, unitById, type Building, type GameState, type Unit } from '../sim/game';
+import { grassAt } from '../sim/sight';
 import { abilityOf, isWindingUp, power } from '../sim/spells';
+import { buzz, type Spear, type Storm } from './storm';
+import type { Voodoo } from './voodoo';
 import type { FxKind } from '../sim/wardens';
+import type { Queen } from './frost';
 import { HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type Bar, type BuildingModel, type UnitModel } from './models';
 import { Blood } from './brawler';
 import { Army } from './army';
@@ -15,13 +19,13 @@ import { Drip, Fire, jitter, type Ramp } from './fire';
 import { Footprints, PETALS, SEED } from './grove';
 import { fizz, pop, tumble, type Bomber } from './bomber';
 import type { Back } from './paladin';
-import { Turret } from './turret';
 import { WALKWAY, fortModel } from './forts';
 import { fountainModel } from './fountains';
 import { Magic, glass, meteorModel } from './magic';
 import { Marks } from './marks';
 import type { TeamSight } from './sight';
 import { FALL_SECONDS, type Holder, type Troop3D } from './troops';
+import type { Around } from './extras';
 import { SUN, type Terrain } from './terrain';
 import { Smooth } from './smooth';
 
@@ -62,11 +66,17 @@ export const QUALITY = [
 ];
 
 const TILT = 0.98; // radians above the horizon
-interface Drawn extends UnitModel { from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip; /** Only for a turret of Pim's. */ turret: Turret | null }
+interface Drawn extends UnitModel { owner: number | null; from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip }
 interface Shot {
   mesh: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; age: number; life: number;
   /** An arrow follows whoever it is meant for. */
   homes?: number;
+  /** How big a bolt of lightning is that shakes on its way. */
+  buzz?: number;
+  /** A dart out of a skull, and what it sheds on its way. */
+  spat?: Drip;
+  /** An icicle: how it stood when it left the staff. It turns towards its target on the way. */
+  ice?: THREE.Quaternion;
   /** A fireball: whose hand it is still in and for how long, and the enemy it is meant for. */
   /** A bomb, and the enemy it is meant for. */
   bomb?: { target: number; high: number; drip: Drip };
@@ -92,8 +102,10 @@ const GHOST = new THREE.MeshBasicMaterial({ color: 0xa8b8ff, transparent: true, 
 
 /** Seconds until someone's next blow lands if nothing changes, or null if they aren't about to strike. */
 /** What Grusk's own red skin and bloody blades already show. */
+const DRENCHED: FxKind[] = ['immune', 'tough', 'speed'];
 const RAGING: FxKind[] = ['rage', 'immune', 'tough', 'frenzy'];
 const BLEEDING: FxKind[] = ['frenzy'];
+const WILD: FxKind[] = ['frenzy', 'regen'];
 
 function nextBlow(state: GameState, u: Unit): number | null {
   if (!isAlive(u) || u.dash || 'stun' in u.fx || isWindingUp(state, u)) return null;
@@ -125,6 +137,8 @@ export class SceneView {
   private ghost: { kind: BuildingKind; root: THREE.Group; paint: THREE.MeshBasicMaterial } | null = null;
   /** Soldiers who just died, falling over. */
   private fallen: Array<{ d: Drawn; age: number }> = [];
+  /** Fenra's wolves after he has fallen: they run off with him, the way he went. */
+  private strays: Array<{ d: Drawn; age: number; way: number; to: Point }> = [];
   private shots: Shot[] = [];
   private puffs: Puff[] = [];
   private crowd = new Crowd(this.scene);
@@ -136,7 +150,7 @@ export class SceneView {
   private fire = new Fire(this.scene);
   private blood = new Blood(this.scene);
   private prints = new Footprints(this.scene);
-  private magic = new Magic(this.scene, this.fire, {
+  private magic = new Magic(this.scene, this.fire, this.blood, {
     sees: (p) => this.sight.seesAt(p),
     ground: (p) => this.terrain.colorAt(p),
     position: (id) => this.position(id),
@@ -145,6 +159,17 @@ export class SceneView {
     ranger: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.ranger : null; },
     bomber: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.bomber : null; },
     paladin: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.paladin : null; },
+    captain: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.captain : null; },
+    shadow: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.shadow : null; },
+    voodoo: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.voodoo : null; },
+    vampire: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.vampire : null; },
+    storm: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.storm : null; },
+    gunner: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.gunner : null; },
+    queen: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.queen : null; },
+    wolfman: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.wolfman : null; },
+    skin: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.skin : null; },
+    facing: (id) => this.units.get(id)?.figure.rotation.y ?? 0,
+    butcher: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.butcher : null; },
     back: (id) => this.back(id),
     seraph: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.seraph : null; },
     top: (id) => { const d = this.units.get(id); return HERO_TOP + (d?.troop ? d.troop.high + d.troop.lift : 0); },
@@ -239,7 +264,8 @@ export class SceneView {
     this.focus.z = FOUNTAINS[team].z;
     this.showGhost(null);
     for (const d of this.units.values()) this.discard(d);
-    for (const f of this.fallen) this.discard(f.d);
+    for (const f of [...this.fallen, ...this.strays]) this.discard(f.d);
+    this.strays = [];
     this.fallen = [];
     for (const m of this.buildings.values()) this.drop(m.root);
     for (const f of this.falling.values()) this.land(f);
@@ -273,9 +299,7 @@ export class SceneView {
       seen.add(u.id);
       let d = this.units.get(u.id);
       if (!d) {
-        d = { ...unitModel(u), from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, ring: null, aura: null, beam: null, chosen: null, seen: false, marks: new Marks(), ghost: false, down: null, age: 0, petals: new Drip(), turret: null };
-        const stand = u.kind === 'sentry' && d.figure.getObjectByName('turret');
-        if (stand) d.turret = new Turret(stand);
+        d = { ...unitModel(u), owner: u.owner, from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, ring: null, aura: null, beam: null, chosen: null, seen: false, marks: new Marks(), ghost: false, down: null, age: 0, petals: new Drip() };
         d.root.add(d.marks.root);
         if (u.kind === 'hero') this.addAura(u, d);
         if (u.team !== this.team) d.root.userData.pick = { kind: 'unit', id: u.id } satisfies Pick;
@@ -293,6 +317,9 @@ export class SceneView {
       d.seen = visible;
       d.from = jumped ? { x: u.x, z: u.z } : d.to;
       d.to = { x: u.x, z: u.z };
+      if (d.troop?.gunner) d.troop.gunner.spent = u.fired;
+      if (d.troop?.storm) d.troop.storm.rolling = state.zones.some((z) => z.by === u.id && z.slot === 'e');
+      if (d.troop?.extras) d.troop.extras.around = this.surroundings(state, u);
       const left = d.troop && visible ? nextBlow(state, u) : null;
       // A blow of this very step is shown further down, before the next swing begins.
       if (left !== null) d.troop!.prepare(left, Math.hypot(d.to.x - d.from.x, d.to.z - d.from.z) > 0.02);
@@ -310,6 +337,14 @@ export class SceneView {
         d.bar.group.visible = d.marks.root.visible = false;
         d.figure.scale.setScalar(1);
         this.fallen.push({ d, age: 0 });
+        continue;
+      }
+      const leader = d.pup && d.seen && d.owner !== null ? unitById(state, state.players[d.owner].heroId) : undefined;
+      if (leader && !isAlive(leader)) {
+        d.bar.group.visible = d.marks.root.visible = false;
+        // They go where his ghost goes, side by side with it.
+        const to = jungleFrom(leader);
+        this.strays.push({ d, age: 0, way: leader.facing, to: { x: to.x + (d.root.position.x - leader.x) * 0.6, z: to.z + (d.root.position.z - leader.z) * 0.6 } });
       } else this.discard(d);
     }
     for (const b of this.sight.known.values()) {
@@ -334,6 +369,10 @@ export class SceneView {
       if ('x' in e && !this.sight.seesAt(e)) continue;
       if (e.type === 'death' && e.kind !== 'footman') this.puff(e, e.kind in BUILDINGS ? 5 : e.kind === 'hero' ? 2.4 : 1.1);
       if (e.type === 'claimed') this.magic.pillar(e, e.team === 'neutral' ? 0xd8cbb4 : TEAM_COLOR[e.team]);
+      if (e.type === 'reset') {
+        this.units.get(e.target)?.troop?.evaporate();
+        this.units.get(state.players[e.player].heroId)?.troop?.extras?.crowned();
+      }
       if (e.type === 'meteor') this.magic.burst(e, METEOR.radius);
       const hero = 'player' in e ? this.units.get(state.players[e.player].heroId) : undefined;
       if (e.type === 'level' && hero?.seen) this.magic.pillar(this.position(state.players[e.player].heroId), 0xffe27a);
@@ -342,12 +381,13 @@ export class SceneView {
       const by = this.units.get(e.by);
       // The hits of a spell that goes on by itself are no swings. After a swing, the wait for the next has just begun.
       const striker = unitById(state, e.by);
-      const swung = striker?.kind !== 'hero' || Math.abs(striker.cooldown - statsOf(striker).attackEvery) < 1e-6;
-      if (by && swung) { by.swing = 0; by.troop?.strike(e.ranged); }
+      const swung = striker?.kind !== 'hero' || Math.abs(striker.cooldown - pauseOf(striker)) < 1e-6;
+      if (by && swung) { by.swing = 0; by.pup?.bite(); by.troop?.strike(e.ranged); }
       const hurt = this.units.get(e.target);
       // A thrown fireball makes them flinch when it gets there.
-      if (hurt && !(e.ranged && (by?.troop?.throwing() || by?.troop?.bomber))) hurt.flash = 1;
-      if (e.ranged && (hurt?.seen ?? this.sight.known.has(e.target))) this.shoot(e.by, e.target);
+      if (hurt && !(e.ranged && (by?.troop?.throwing() || by?.troop?.bomber || by?.troop?.queen || by?.troop?.storm || by?.troop?.voodoo))) hurt.flash = 1;
+      if (hurt?.seen && swung && by?.troop?.vampire) this.magic.bleed(hurt.root.position, hurt.ring ? 3.6 : 1.4);
+      else if (e.ranged && (hurt?.seen ?? this.sight.known.has(e.target))) this.shoot(e.by, e.target);
     }
     for (const b of state.buildings) if (b.claim !== null && claimOf(b.kind)) this.showClaim(b, b.claim, b.camp === null || b.team !== 'neutral' || state.camps[b.camp].cleared);
     for (const m of state.meteors) {
@@ -382,6 +422,8 @@ export class SceneView {
   private discard(d: Drawn) {
     this.scene.remove(d.root);
     d.troop?.dispose();
+    if (d.pup && d.seen) this.magic.scatter(d.root.position);
+    d.pup?.dispose();
   }
 
   private showClaim(b: Building, claim: number, open: boolean) {
@@ -440,7 +482,10 @@ export class SceneView {
     const thrown = archer?.troop?.throwing();
     if (archer?.troop && thrown) return this.throwFire(archer.troop, thrown, target, to);
     if (archer?.troop?.bomber) return this.throwBomb(archer.troop.bomber, target, to);
-    if (archer?.turret) return this.beam(archer.turret, target, to);
+    if (archer?.troop?.gunner) return this.magic.slug(archer.troop.gunner, by, target, this.units.get(target)?.ring ? 3.6 : 1.4);
+    if (archer?.troop?.voodoo) return this.spit(archer.troop.voodoo, target, to);
+    if (archer?.troop?.storm) return this.hurlBolt(archer.troop.storm, target, to);
+    if (archer?.troop?.queen) return this.hurlIcicle(archer.troop.queen, target, to);
     if (archer?.troop?.ranger) return this.looseArrow(archer.troop.ranger.nock(), target, to);
     const mesh = new THREE.Mesh(SHOT, from ? BOLT : ARROW);
     const shot: Shot = { mesh, from: start.clone().setY(from ? from.height * 0.75 : 1.4 + start.y), to: to.clone().setY(1.3 + to.y), age: 0, life: 0 };
@@ -458,6 +503,36 @@ export class SceneView {
     shot.life = Math.max(0.1, shot.from.distanceTo(shot.to) / 60);
     mesh.position.copy(from);
     mesh.lookAt(shot.to);
+    this.shots.push(shot);
+    this.scene.add(mesh);
+  }
+
+  /** The bolt he has just pulled out of his chest. */
+  /** The dart that the skull on the staff has just spat. */
+  private spit(voodoo: Voodoo, target: number, to: THREE.Vector3) {
+    const mesh = voodoo.loose();
+    const from = mesh.position.clone();
+    const shot: Shot = { mesh, from, to: to.clone().setY(this.units.get(target)?.ring ? 3.8 : 1.5), age: 0, life: 0, homes: target, spat: new Drip() };
+    shot.life = Math.max(0.16, from.distanceTo(shot.to) / 42);
+    this.shots.push(shot);
+    this.scene.add(mesh);
+  }
+
+  private hurlBolt(storm: Storm, target: number, to: THREE.Vector3) {
+    const mesh = storm.loose();
+    const from = mesh.position.clone();
+    const shot: Shot = { mesh, from, to: to.clone().setY(this.units.get(target)?.ring ? 3.8 : 1.5), age: 0, life: 0, homes: target, buzz: mesh.scale.x };
+    shot.life = Math.max(0.12, from.distanceTo(shot.to) / 62);
+    this.shots.push(shot);
+    this.scene.add(mesh);
+  }
+
+  /** The icicle that has just grown round the head of her staff. */
+  private hurlIcicle(queen: Queen, target: number, to: THREE.Vector3) {
+    const mesh = queen.loose();
+    const from = mesh.position.clone();
+    const shot: Shot = { mesh, from, to: to.clone().setY(this.units.get(target)?.ring ? 3.8 : 1.5), age: 0, life: 0, homes: target, ice: mesh.quaternion.clone() };
+    shot.life = Math.max(0.16, from.distanceTo(shot.to) / 48);
     this.shots.push(shot);
     this.scene.add(mesh);
   }
@@ -487,12 +562,6 @@ export class SceneView {
     const hurt = this.units.get(bomb.target);
     if (hurt) hurt.flash = 1;
     return true;
-  }
-
-  private beam(turret: Turret, target: number, to: THREE.Vector3) {
-    turret.root.updateWorldMatrix(true, true);
-    this.magic.beam(turret.lens(), to.clone().setY(this.units.get(target)?.ring ? 3 : 1.2));
-    turret.shoot();
   }
 
   private throwFire(troop: Troop3D, { hand, wait, ramp }: { hand: Holder; wait: number; ramp: Ramp }, target: number, to: THREE.Vector3) {
@@ -533,6 +602,33 @@ export class SceneView {
     return true;
   }
 
+  private turnIcicle(s: Shot, stood: THREE.Quaternion) {
+    s.mesh.position.copy(s.from);
+    s.mesh.lookAt(s.to);
+    s.mesh.quaternion.slerpQuaternions(stood, s.mesh.quaternion.clone(), Math.min(1, s.age / 0.09));
+    const at = s.mesh.position;
+    at.lerpVectors(s.from, s.to, Math.min(1, s.age / s.life));
+    this.fire.toss(at.x + jitter(0.2), at.y + jitter(0.2), at.z + jitter(0.2), jitter(0.7), jitter(0.7), jitter(0.7), { size: 0.26, life: 0.35, ramp: 'frost', lift: -3 });
+  }
+
+  private crash(s: Shot) {
+    const at = s.mesh.position.clone();
+    this.magic.crackle(at);
+    const mesh = s.mesh as Spear;
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+    const hurt = this.units.get(s.homes!);
+    if (hurt) hurt.flash = 1;
+  }
+
+  private shatterIcicle(s: Shot) {
+    this.magic.splinter(s.mesh.position, s.to.clone().sub(s.from).normalize());
+    const [mesh, hurt] = [s.mesh as ReturnType<Queen['loose']>, this.units.get(s.homes!)];
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+    if (hurt) hurt.flash = 1;
+  }
+
   private puff(at: Point, size: number) {
     const mesh = new THREE.Mesh(SHOT, new THREE.MeshBasicMaterial({ color: 0xd8cbb4, transparent: true }));
     mesh.position.set(at.x, size * 0.6, at.z);
@@ -561,6 +657,22 @@ export class SceneView {
       this.discard(f.d);
       return false;
     });
+    this.strays = this.strays.filter((f) => {
+      f.age += dt;
+      const { figure, root, pup } = f.d;
+      const away = Math.hypot(f.to.x - root.position.x, f.to.z - root.position.z);
+      if (f.age > 0.3 && away > 3) f.way = Math.atan2(f.to.x - root.position.x, f.to.z - root.position.z);
+      const turn = f.way - figure.rotation.y;
+      figure.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt * 8);
+      // They set off when he does, see `spirit` in ruin.ts.
+      const speed = 15.5 * THREE.MathUtils.smoothstep(f.age, 0.5, 0.95);
+      root.position.x += Math.sin(figure.rotation.y) * speed * dt;
+      root.position.z += Math.cos(figure.rotation.y) * speed * dt;
+      pup!.move(dt, speed);
+      if (f.age < 2.5 && away > 2.5) return true;
+      this.discard(f.d);
+      return false;
+    });
     this.shots = this.shots.filter((s) => {
       if (s.bomb) {
         if (!this.moveBomb(s, s.bomb, dt)) return true;
@@ -575,9 +687,23 @@ export class SceneView {
       s.age += dt;
       const moved = s.homes === undefined ? null : this.position(s.homes);
       if (moved) { s.to.setX(moved.x).setZ(moved.z); s.mesh.lookAt(s.to); }
+      if (s.ice) this.turnIcicle(s, s.ice);
+      if (s.buzz) buzz(s.mesh, s.buzz);
       s.mesh.position.lerpVectors(s.from, s.to, Math.min(1, s.age / s.life));
+      if (s.spat) {
+        const { x, y, z } = s.mesh.position;
+        for (let n = s.spat.take(170, dt); n > 0; n--) this.fire.toss(x + jitter(0.2), y + jitter(0.2), z + jitter(0.2), jitter(0.8), 0.5 + jitter(0.8), jitter(0.8), { size: 0.3, life: 0.4, ramp: 'void', lift: 1 });
+      }
       if (s.age < s.life) return true;
       this.scene.remove(s.mesh);
+      if (s.spat) {
+        this.fire.burst(s.to, s.to.y, 26, 7, { size: 0.32, life: 0.4, ramp: 'void', lift: -4 });
+        s.mesh.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); o.material.dispose(); } });
+        const hurt = this.units.get(s.homes!);
+        if (hurt) hurt.flash = 1;
+      }
+      if (s.ice) this.shatterIcicle(s);
+      if (s.buzz) this.crash(s);
       return false;
     });
     this.puffs = this.puffs.filter((p) => {
@@ -857,12 +983,33 @@ export class SceneView {
     }
   }
 
+  /** What someone with details of their own can notice around them. */
+  private surroundings(state: GameState, u: Unit): Around {
+    const p = state.players.find((q) => q.heroId === u.id)!;
+    let foe: Around['foe'] = null;
+    let scent = false;
+    for (const o of state.units) {
+      if (o.team === u.team || !isAlive(o) || !this.sight.sees(o)) continue;
+      const far = Math.hypot(o.x - u.x, o.z - u.z);
+      if (far < 26 && (!foe || far < foe.far)) foe = { x: o.x, z: o.z, far };
+      if (far < 18 && o.hp / o.maxHp < 0.35) scent = true;
+    }
+    const prey = u.order.kind === 'attack' ? unitById(state, u.order.target) : undefined;
+    return {
+      foe, scent, mine: u.owner === this.me, prey: prey ? prey.hp / prey.maxHp : 1, mana: p.mana / HERO.mana,
+      ready: (['q', 'w', 'e', 'r'] as const).map((k) => p.spells[k] > 0 && p.cooldowns[k] <= 0 && p.mana >= abilityOf(p, k)!.mana),
+      hidden: grassAt(u) > 0 || 'hidden' in u.fx, wild: 'frenzy' in u.fx && 'leech' in u.fx && 'speed' in u.fx,
+    };
+  }
+
   private poseUnit(u: Unit, d: Drawn, time: number, blend: number, dt: number) {
     const x = d.from.x + (d.to.x - d.from.x) * blend;
     const z = d.from.z + (d.to.z - d.from.z) * blend;
     if (d.down !== null) d.down += dt;
     d.root.position.set(x, d.down === null ? (u.kind === 'lookout' ? WALKWAY : 0) : -Math.max(0, d.down - (d.troop?.lies ?? FALL_SECONDS) + 0.6) * 5, z);
-    if (d.ring) d.ring.visible = d.down === null;
+    const lift = d.down === null ? this.magic.lifts(u, dt) : 0;
+    d.root.position.y += lift;
+    if (d.ring) { d.ring.visible = d.down === null; d.ring.position.y = 0.07 - lift; }
     d.root.visible = d.down === null ? isAlive(u) && d.seen : d.down < (d.troop?.lies ?? FALL_SECONDS);
     let turn = u.facing - d.figure.rotation.y;
     turn = Math.atan2(Math.sin(turn), Math.cos(turn));
@@ -877,18 +1024,23 @@ export class SceneView {
       if (d.down === null && !('hidden' in u.fx)) d.troop.burn(dt, this.fire, this.blood, this.prints, u.fx, moving);
     }
     d.troop?.soften(u.fx);
+    if (d.troop?.shadow) d.troop.shadow.unseen = 'hidden' in u.fx;
     d.troop?.worn(u.hp / u.maxHp);
-    d.figure.position.y = moving && !d.troop ? Math.abs(Math.sin(time * 0.55 + u.id)) * 0.22 : 0;
+    d.figure.position.y = moving && !d.troop && !d.pup ? Math.abs(Math.sin(time * 0.55 + u.id)) * 0.22 : 0;
+    const tip = this.magic.tips(u, dt);
+    d.figure.rotation.order = 'YXZ'; // so that they tip over the way they look
+    d.figure.rotation.x = tip * 1.5;
+    if (tip) d.figure.position.y += Math.abs(tip) * (u.kind === 'hero' ? 1.1 : 0.45);
     d.swing += dt;
     d.arm.rotation.x = u.working
       ? Math.sin(time * 0.45) * 0.7
       : d.swing < 0.35 ? Math.sin((d.swing / 0.35) * Math.PI) * 1.5 : 0;
-    d.turret?.stand(dt, d.figure.rotation.y);
+    if (d.pup && d.root.visible) d.pup.move(dt, moving ? Math.hypot(d.to.x - d.from.x, d.to.z - d.from.z) * TICK_RATE : 0);
     if (u.kind === 'carnation') this.wobble(u, d, time / TICK_RATE, dt, moving);
     d.flash = Math.max(0, d.flash - dt * 6);
     const size = u.kind === 'hero' ? HERO.scale : isBoss(u.kind) ? BOSSES[u.kind].scale : u.kind === 'lookout' ? 1.35 : 1;
     d.figure.scale.setScalar(size * (1 + d.flash * 0.12) * (d.troop?.size ?? 1));
-    d.marks.show(u, time / TICK_RATE, size * 0.95, d.troop?.brawler?.raging ? RAGING : d.troop?.brawler ? BLEEDING : d.troop?.burns ? [d.troop.burns] : undefined, this.magic.covers(u.id));
+    d.marks.show(u, time / TICK_RATE, size * 0.95, d.troop?.wolfman?.wild ? WILD : d.troop?.vampire ? DRENCHED : d.troop?.brawler?.raging ? RAGING : d.troop?.brawler ? BLEEDING : d.troop?.burns ? [d.troop.burns] : undefined, this.magic.covers(u.id));
     const ghost = 'hidden' in u.fx;
     if (ghost !== d.ghost) {
       d.ghost = ghost;
@@ -915,7 +1067,7 @@ export class SceneView {
     }
     const share = u.hp / u.maxHp;
     d.bar.group.visible = d.down === null && (u.kind === 'hero' || share < 1);
-    if (d.troop?.seraph || d.troop?.bomber) d.bar.group.position.y = HERO_TOP + d.troop.high + d.troop.lift;
+    if (d.troop?.seraph || d.troop?.bomber || d.troop?.vampire) d.bar.group.position.y = HERO_TOP + d.troop.high + d.troop.lift;
     d.bar.group.quaternion.copy(this.camera.quaternion);
     d.bar.set(share);
   }

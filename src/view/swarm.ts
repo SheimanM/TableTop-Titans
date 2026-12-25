@@ -3,7 +3,7 @@ import * as THREE from 'three';
 
 /** Where a speck is at `k`, from 0 to 1 of its life. All of it is in places on the board. */
 export type Way = (k: number, out: THREE.Vector3) => void;
-interface Speck { way: Way; age: number; life: number; size: number; color: THREE.Color; phase: number }
+interface Speck { way: Way; age: number; life: number; size: number; color: THREE.Color; /** What its color turns into. */ ends?: THREE.Color; phase: number }
 
 const at = new THREE.Vector3();
 const ahead = new THREE.Vector3();
@@ -11,6 +11,7 @@ const turned = new THREE.Quaternion();
 const size = new THREE.Vector3();
 const pose = new THREE.Matrix4();
 const home = new THREE.Matrix4();
+const tone = new THREE.Color();
 const UP = new THREE.Vector3(0, 1, 0);
 
 export const hues = (...list: number[]) => list.map((c) => new THREE.Color(c));
@@ -21,6 +22,8 @@ export class Swarm {
   readonly mesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private all: Speck[] = [];
   private owed: Record<string, number> = {};
+  /** The paths are as seen from whatever carries the mesh, not places on the board. */
+  carried = false;
 
   /** `lean` makes each speck point along its path. */
   constructor(private most = 400, private lean = false, shape: THREE.BufferGeometry = new THREE.OctahedronGeometry(1, 0).scale(1, 1.5, 1), opacity = 1) {
@@ -39,8 +42,8 @@ export class Swarm {
     return Math.floor(due);
   }
 
-  send(way: Way, life: number, wide: number, color: THREE.Color) {
-    if (this.all.length < this.most) this.all.push({ way, age: 0, life, size: wide, color, phase: Math.random() * 6.3 });
+  send(way: Way, life: number, wide: number, color: THREE.Color, ends?: THREE.Color) {
+    if (this.all.length < this.most) this.all.push({ way, age: 0, life, size: wide, color, ends, phase: Math.random() * 6.3 });
   }
 
   clear() { this.all = []; this.mesh.count = 0; }
@@ -51,7 +54,7 @@ export class Swarm {
     this.mesh.visible = this.all.length > 0;
     if (!this.all.length) return;
     this.mesh.updateWorldMatrix(true, false);
-    home.copy(this.mesh.matrixWorld).invert();
+    if (this.carried) home.identity(); else home.copy(this.mesh.matrixWorld).invert();
     this.all.forEach((s, i) => {
       const k = s.age / s.life;
       s.way(k, at);
@@ -62,7 +65,7 @@ export class Swarm {
       } else turned.setFromAxisAngle(UP, s.phase + s.age * 4);
       const wide = s.size * Math.min(1, k * 6) * Math.min(1, (1 - k) * 3) * (0.85 + 0.15 * Math.sin(s.phase + s.age * 22));
       this.mesh.setMatrixAt(i, pose.compose(at, turned, size.setScalar(wide)).premultiply(home));
-      this.mesh.setColorAt(i, s.color);
+      this.mesh.setColorAt(i, s.ends ? tone.lerpColors(s.color, s.ends, k) : s.color);
     });
     this.mesh.instanceMatrix.needsUpdate = true;
     this.mesh.instanceColor!.needsUpdate = true;

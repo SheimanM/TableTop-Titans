@@ -185,6 +185,30 @@ export function openness(p: Point): number {
   return (depth[k] * (1 - u) + depth[k + 1] * u) * (1 - w) + (depth[k + SIZE] * (1 - u) + depth[k + SIZE + 1] * u) * w;
 }
 
+/**
+ * Where a wild animal at `p` would run to: the nearest tall grass of the jungle, or else the nearest jungle path well away from the lanes.
+ * It prefers a spot with open ground all the way. It is for looks only.
+ */
+export function jungleFrom(p: Point): Point {
+  const lane = (q: Point) => ['lane', 'base'].includes(groundAt(q.x, q.z));
+  let [best, least] = [p, Infinity];
+  for (let r = 14; r <= 90 && r < least; r += 4) {
+    const n = Math.ceil(r / 1.5);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const [x, z] = [Math.sin(a), Math.cos(a)];
+      const q = { x: p.x + x * r, z: p.z + z * r };
+      const ground = groundAt(q.x, q.z);
+      if (ground !== 'grass' && ground !== 'trail') continue;
+      if ([[8, 0], [-8, 0], [0, 8], [0, -8]].some(([dx, dz]) => lane({ x: q.x + dx, z: q.z + dz }))) continue;
+      let cost = r + (ground === 'grass' ? 0 : 10);
+      for (let s = 3; s < r; s += 3) if (openness({ x: p.x + x * s, z: p.z + z * s }) < 0.5) cost += 6;
+      if (cost < least) [best, least] = [q, cost];
+    }
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------- resources and camps
 
 export const NODES: NodeSpot[] = [];

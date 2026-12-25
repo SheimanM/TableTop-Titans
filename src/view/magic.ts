@@ -2,21 +2,31 @@
 // ability's own color, so no warden needs drawing code of its own. A few have a `look` that replaces it.
 
 import * as THREE from 'three';
-import { DT, METEOR } from '../sim/balance';
-import { isAlive, radiusOf, type GameEvent, type GameState } from '../sim/game';
+import { DT, METEOR, isBoss } from '../sim/balance';
+import { isAlive, radiusOf, type GameEvent, type GameState, type Unit } from '../sim/game';
 import type { Point, Team } from '../sim/map';
 import { abilityOf } from '../sim/spells';
 import type { Ability, FxKind } from '../sim/wardens';
+import { HAMMERED } from './bull';
 import { SPLIT_SECONDS, splitGround, type Split } from './cracks';
-import { slash, Slashes, type Brawler } from './brawler';
+import { slash, Slashes, type Blood, type Brawler } from './brawler';
 import { blessing, type Seraph } from './seraph';
 import { graspingHand } from './fallen';
 import { arrow, iceArrow, type Ranger } from './ranger';
-import { FLUNG, LOBBED, blaze, embers, fizz, pop, tumble, type Bomber } from './bomber';
-import { laser, turretFlight } from './turret';
+import { TOSSES, before, buckshot, longShot, shatterFlask, slug, type Gunner } from './gunner';
+import { Puddle } from './puddle';
+import { FLUNG, blaze, embers, fizz, pop, tumble, type Bomber } from './bomber';
 import { FLOWS, Holy, WAVES, Wings, crown, star, type Back, type Paladin } from './paladin';
+import { Cast, type Butcher } from './butcher';
+import { bleed, leftBehind, reap, shade, type Shadow } from './shadow';
+import { lifted, mirrorImage, phantomBlade, whirlwind, windOrb } from './wind';
+import { howl, rake, scatter, toppled, type Wolfman } from './pack';
+import { lunge, nova, phantom, shove, sweep, wedge, STRIKES, type Act, type Captain } from './captain';
+import { frostArmor, icebound, molds, rime, snowfall, splinters, type Queen } from './frost';
+import { FORKS, forked, stormfront, thunderRing, type Storm } from './storm';
+import { Ghost, Serpent, Totem, hexed, type Voodoo } from './voodoo';
+import { bled, drawn, feast, swoop, type Vampire } from './blood';
 import type { Crowd } from './crowd';
-import { TEAM_COLOR, mat } from './models';
 import { flowerRing, garland, rootsBurst } from './grove';
 import { Drip, crescentModel, jitter, sunSwirl, type Fire } from './fire';
 
@@ -48,8 +58,8 @@ const free = (root: THREE.Object3D) => root.traverse((o) => {
 
 /** A short effect. `show` is given how far along it is, 0 to 1. */
 interface Flash { root: THREE.Object3D; age: number; life: number; show(t: number): void }
-interface Flying { root: THREE.Group; ball: THREE.Object3D; chain: THREE.Mesh | null; caster: number; from: Point; to: Point; color: number; size: number; /** How far it goes. */ range: number; look: Ability['look']; waits: boolean; age: number; drip: Drip; /** Where it left the hand or the orb. */ start: THREE.Vector3 | null; /** An arrow made of specks. */ ice: ReturnType<typeof iceArrow> | null; /** A star of holy light. */ star: ReturnType<typeof star> | null }
-interface Lying { root: THREE.Group; fill: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; caster: number | null; lands: number; left: number; age: number; swirl: ReturnType<typeof sunSwirl> | null; /** Its sparks go round, and inwards if it pulls people in. */ whirls: 'round' | 'in' | null; shed: Drip; slashes: Slashes | null; radius: number; flowers: ReturnType<typeof flowerRing> | null; /** Full of poison instead of colored in. */ plague: boolean; /** Who heals among the flowers, each with seeds around them. */ healed: Map<number, Healed>; /** What is still in someone's hand, or on its way here. */ thrown: Thrown | null; /** The wings of everyone who heals here. */ wings: Wings | null }
+interface Flying { root: THREE.Group; ball: THREE.Object3D; chain: THREE.Mesh | null; caster: number; from: Point; to: Point; color: number; size: number; /** How far it goes. */ range: number; look: Ability['look']; waits: boolean; age: number; drip: Drip; /** Where it left the hand or the orb. */ start: THREE.Vector3 | null; /** An arrow made of specks. */ ice: ReturnType<typeof iceArrow> | null; /** A star of holy light. */ star: ReturnType<typeof star> | null; /** What happens to a hook once it has met someone, or nobody. */ met: ((caught: number | null) => void) | null; /** A skull out of Marrow's staff. */ ghost: Ghost | null }
+interface Lying { root: THREE.Group; fill: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; caster: number | null; lands: number; left: number; age: number; swirl: ReturnType<typeof sunSwirl> | null; /** Its sparks go round, and inwards if it pulls people in. */ whirls: 'round' | 'in' | null; shed: Drip; slashes: Slashes | null; radius: number; flowers: ReturnType<typeof flowerRing> | null; /** Full of poison instead of colored in. */ plague: boolean; /** It comes out of the belly of the one it follows. */ stench: boolean; /** Who heals among the flowers, each with seeds around them. */ healed: Map<number, Healed>; /** What is still in someone's hand, or on its way here. */ thrown: Thrown | null; /** The wings of everyone who heals here. */ wings: Wings | null; /** What burns where Pim's bottle broke. */ puddle: Puddle | null; /** A totem, or a serpent over it. */ stays: Totem | Serpent | null }
 /** Leaves the hand after `leaves` seconds. `begin` gives what moves it from then on, by how far it has come, 0 to 1, and for how long it has been flying. */
 interface Thrown { leaves: number; begin(): NonNullable<Thrown['fly']>; fly: ((t: number, age: number, dt: number) => void) | null }
 interface Healed { ring: ReturnType<typeof garland>; age: number; inside: boolean; /** How much of the seeds shows. */ share: number; /** How far away they circle. */ out: number }
@@ -72,6 +82,26 @@ export interface Eyes {
   ranger(id: number): Ranger | null;
   /** Edric, if he is in sight. */
   paladin(id: number): Paladin | null;
+  /** Brannoc, if he is in sight. */
+  captain(id: number): Captain | null;
+  /** Vesper, if in sight. */
+  shadow(id: number): Shadow | null;
+  /** Fenra, if he is in sight. */
+  wolfman(id: number): Wolfman | null;
+  /** Isolde, if she is in sight. */
+  gunner(id: number): Gunner | null;
+  /** Zephon, if he is in sight. */
+  storm(id: number): Storm | null;
+  /** The skull staff of a warden in sight who carries one. */
+  voodoo(id: number): Voodoo | null;
+  vampire(id: number): Vampire | null;
+  queen(id: number): Queen | null;
+  /** The body of a unit in sight, as it is posed right now. */
+  skin(id: number): THREE.SkinnedMesh | null;
+  /** Which way a unit is drawn, as a turn round the vertical. */
+  facing(id: number): number;
+  /** Hookmaw, if he is in sight. */
+  butcher(id: number): Butcher | null;
   /** Where wings would grow on a unit in sight. */
   back(id: number): Back | null;
   /** How high the health bar of a warden hangs. */
@@ -80,6 +110,8 @@ export interface Eyes {
   orb(id: number): THREE.Vector3 | null;
 }
 
+/** How big Hookmaw's chain is, and how fast he pulls it in when nobody hangs on the hook. */
+const [BUTCHER, REELS] = [4.68, 60];
 /** How much lower a thrown lance is at the end of its way than in the hand. */
 const SINKS = 2.6;
 /** What leaves a bow. */
@@ -122,15 +154,25 @@ export class Magic {
   /** Signs that a spell here already shows on someone, so that the usual one stays away. */
   /** Halos above those who were blessed. */
   private halos: Array<{ id: number; flash: Flash; seconds: number }> = [];
+  /** How often the last forked bolt has leapt on. */
+  private leaps = 0;
+  private state: GameState | null = null;
   private covered: Array<{ id: number; kind: FxKind; flash: Flash }> = [];
 
   /** Crowns above those Edric blessed, for as long as the shield holds. */
+  private mantles: Array<{ id: number; flash: Flash }> = [];
   private crowns: Array<{ id: number; /** Who gave it. */ by: number; flash: Flash; seconds: number }> = [];
+  /** Those in a whirlwind: for how long, and how high they are. */
+  private aloft = new Map<number, { age: number; high: number; held: boolean }>();
+  /** Units that were knocked off their feet, and which way they fell. */
+  private floored = new Map<number, { age: number; way: 1 | -1 }>();
+  /** The orbs of wind, until the one inside falls. */
+  private orbs: Array<{ id: number; holds: boolean }> = [];
   /** All wings that still lose feathers. */
   private wings: Wings[] = [];
   private holy = new Holy();
 
-  constructor(private scene: THREE.Scene, private fire: Fire, private eyes: Eyes) { scene.add(this.holy.root); }
+  constructor(private scene: THREE.Scene, private fire: Fire, private blood: Blood, private eyes: Eyes) { scene.add(this.holy.root); }
 
   clear() {
     for (const l of this.zones.values()) this.unwind(l);
@@ -139,6 +181,9 @@ export class Magic {
     this.covered = [];
     this.halos = [];
     this.crowns = [];
+    this.mantles = [];
+    this.aloft.clear();
+    this.orbs = [];
     this.wings = [];
     this.holy.clear();
     this.shots.clear();
@@ -237,37 +282,64 @@ export class Magic {
   // -------------------------------------------------------------- events
 
   show(state: GameState, e: GameEvent) {
+    if (e.type === 'reset') return this.reset(e, state.players[e.player].heroId);
     if (e.type !== 'cast' && e.type !== 'zap' && e.type !== 'boom') return;
     const p = state.players[e.player];
     const a = abilityOf(p, e.spell);
     if (e.type === 'zap') {
       if (!this.eyes.sees(e.to)) return;
       if (a.look === 'siphon') return; // what is drawn out of them comes from fallen.ts
+      if (a.look === 'devour') return this.devour(state, e, p.heroId, a.takes);
+      if (a.look === 'blood') return this.drain(state, e, p.heroId, a.bites!);
+      if (a.look === 'feast' && a.shape?.kind === 'nova') return this.banquet(state, e, p.heroId, a.shape.radius);
+      if (a.look === 'hex') return this.hex(state, e, p.heroId, Math.max(a.hit!.silence![p.spells[e.spell] - 1], a.hit!.slow!.seconds));
+      if (a.look === 'forked') return this.fork(state, e, p.heroId);
+      if (a.look === 'stormring') return this.ring(state, e, p.heroId, a.hit!.stun![p.spells[e.spell] - 1]);
+      if (a.look === 'icebound') return this.entrap(state, e, p.heroId, a.hit!.root![p.spells[e.spell] - 1]);
       if (a.look === 'grasp') return this.grasp(state, e, a.hit!.stun![p.spells[e.spell] - 1]);
+      if (a.look === 'longshot') return this.snipe(state, e, p.heroId);
+      if (a.look === 'execute') return this.oath(state, e, p.heroId);
+      if (a.look === 'reap') return this.reap(state, e, p.heroId);
       if (a.hit?.below) return this.blade(e.to, a.color);
       return this.bolt(this.eyes.sees(e) ? e : null, e.to, a.color, a.shape?.kind === 'one' && a.shape.jumps ? 4 : 1);
     }
     if (e.type === 'boom') {
       if (!this.eyes.sees(e)) return;
       if (a.look === 'quake' && (a.shape?.kind === 'line' || a.shape?.kind === 'nova')) return this.quake(e, state.units.find((u) => u.id === p.heroId)?.facing ?? 0, a.shape);
+      if (a.look === 'thrust' && a.shape?.kind === 'line') return this.stab(p.heroId, e, a.shape.range, a.shape.width);
+      if (a.look === 'ram') this.crash(p.heroId, e);
+      if (a.look === 'rend') return this.fire.burst(e, 3, 26, 9, { size: 0.45, life: 0.45 });
+      if (a.look === 'pounce') return this.knock(state, e, p.heroId);
       if (a.shape?.kind === 'line') return this.breath(e, p.heroId, state.units.find((u) => u.id === p.heroId)?.facing ?? 0, a.shape.range, a.shape.width);
       if (a.look === 'roots' && a.shape?.kind === 'area') return this.roots(state, e, a.shape.radius, a.hit!.root![p.spells[e.spell] - 1]);
-      if (a.look === 'turret') return this.touchdown(e);
+      if (a.look === 'windblade' || a.look === 'bat') return;
+      if (a.look === 'buckshot' && a.shape?.kind === 'arc') return this.pellets(state, e, p.heroId, a.shape.range, a.shape.arc);
+      if (a.look === 'flask' && a.shape?.kind === 'area') { this.act(shatterFlask(a.shape.radius, a.hit!.slow!.seconds), new THREE.Vector3(e.x, 0, e.z)); return; }
+      if (a.look === 'rime' && a.shape?.kind === 'area') return this.rime(state, e, p.heroId, a.shape.radius, a.hit!.slow!.seconds);
+      if (a.look === 'whirlwind') return this.catches(state, p.heroId);
+      if (a.look === 'totem' || a.look === 'serpent' || a.look === 'lash') return;
+      if (a.look === 'molotov') return this.wave(e, 2.4, 0xffa040); // the rest is the puddle, see addZone()
       if ((a.look === 'dynamite' || a.look === 'slam') && a.shape?.kind === 'area') return this.explode(e, a.shape.radius, a.look === 'slam');
       if (a.look === 'sun' && a.shape?.kind === 'area') return this.sunburst(e, a.shape.radius);
       if (a.shape?.kind === 'nova') this.wave(e, a.shape.radius, a.color);
       if (a.shape?.kind === 'area') { this.burst(e, a.shape.radius, a.color); this.wave(e, a.shape.radius, a.color); }
       return;
     }
-    if (a.shape?.kind === 'everywhere') {
-      for (const h of state.events) {
-        const struck = h.type === 'hit' && h.by === p.heroId && state.players.some((o) => o.heroId === h.target) ? this.eyes.position(h.target) : null;
-        if (struck && this.eyes.sees(struck)) { this.pillar(struck, a.color, 1.2, 0.6); this.burst(struck, 3, a.color); }
-      }
-    }
+    if (a.look === 'wrath') { this.gathers(state, p.heroId, a.hit!.dooms!); return; }
+    if (a.look === 'forked') this.leaps = 0;
+    if (a.look === 'bat' && a.shape?.kind === 'shot' && this.eyes.sees(e)) this.act(swoop(a.windup!, a.shape.range, a.shape.speed), new THREE.Vector3(e.x, 0, e.z), e.facing);
     if (this.eyes.sees(e)) { this.cast(e, a); if (a.look === 'void') this.channel(e, a, p.heroId); }
+    if (a.combo) this.combo(p.heroId, e, a);
+    if (a.look === 'ram') this.rush(p.heroId, e, a);
+    if (a.look === 'rend' && a.shape?.kind === 'arc') this.act(rake(a.shape.range, a.shape.arc, 1.6), new THREE.Vector3(e.x, 3.9, e.z), e.facing);
+    if (a.look === 'howl' || a.look === 'moon') this.call(p.heroId, e, a.look === 'moon');
+    if (a.look === 'windorb') this.orb(p.heroId, a.boost!.seconds);
+    if (a.look === 'mirror') { const skin = this.eyes.skin(p.heroId); if (skin) this.act(mirrorImage(skin)); }
+    if ((a.look === 'vanish' || a.look === 'shade') && this.eyes.sees(e)) { const skin = this.eyes.skin(p.heroId); if (skin) this.act(leftBehind(skin, new THREE.Vector3(e.x, 0, e.z))); }
+    if (a.look === 'shade' || a.look === 'reap') this.slip(state, e, p.heroId, a.look === 'reap');
     if (a.look === 'crown') this.crown(state, e, a.boost!.seconds);
     if (a.look === 'purge' && this.eyes.sees(e)) this.purge(state, e, a, p.heroId);
+    if (a.look === 'mantle') this.mantle(state, e, a.boost!.seconds);
     if (a.look === 'grace') this.halo(state, e, a.boost!.seconds);
     if (a.look === 'blossom') this.garland(state, e, a.boost!.seconds);
   }
@@ -275,33 +347,205 @@ export class Magic {
   private cast(e: Extract<GameEvent, { type: 'cast' }>, a: Ability) {
     const { shape } = a;
     const reach = (a.dash ?? a.blink)?.[e.rank - 1];
-    if (shape?.kind === 'arc') {
+    if (shape?.kind === 'arc' && !a.combo && !a.windup) {
       this.ahead(e, e.facing, flat(new THREE.RingGeometry(shape.range * 0.4, shape.range, 32, 1, -Math.PI / 2 - shape.arc / 2, shape.arc)), a.color, 0.3,
         (m, t) => m.scale.setScalar(0.6 + 0.4 * Math.min(1, t * 2)));
     }
-    if (shape?.kind === 'line' && !a.windup) {
+    if (shape?.kind === 'line' && !a.windup && a.look !== 'mirror') {
       this.ahead(e, e.facing, new THREE.ConeGeometry(shape.width / 2, 1, 4).rotateX(Math.PI / 2).translate(0, 0, 0.5), a.color, 0.35,
         (m, t) => m.scale.set(1, 0.4, shape.range * Math.min(1, 0.3 + t * 2.5)));
       this.ahead(e, e.facing, flat(new THREE.PlaneGeometry(shape.width, 1)).translate(0, -1.2, 0.5), a.color, 0.5,
         (m, t) => { m.scale.z = shape.range * Math.min(1, 0.3 + t * 2.5); });
     }
-    if (shape?.kind === 'nova' && !a.windup && a.look !== 'pulse' && a.look !== 'purge' && (!reach || shape.start)) this.wave(e, shape.radius, a.color);
+    if (shape?.kind === 'nova' && !a.windup && a.look !== 'feast' && a.look !== 'pulse' && a.look !== 'purge' && (!reach || shape.start)) this.wave(e, shape.radius, a.color);
     if (a.look === 'gust') for (let i = 0; i < 40; i++) {
       const q = (i / 40) * Math.PI * 2;
       this.fire.toss(e.x + Math.cos(q) * 1.5, 0.4, e.z + Math.sin(q) * 1.5, Math.cos(q) * 10, 0.8 + Math.random(), Math.sin(q) * 10, { size: 0.55, life: 0.5, ramp: 'dust', lift: 1 });
     }
-    if (reach && !a.windup && a.look !== 'step' && a.look !== 'gust') {
+    if (reach && !a.windup && a.look !== 'step' && a.look !== 'gust' && a.look !== 'ram' && a.look !== 'shade' && a.look !== 'mirror' && a.look !== 'pounce') {
       this.ahead(e, e.facing, flat(new THREE.PlaneGeometry(2.6, 1)).translate(0, 0, 0.5), a.color, 0.4, (m, t) => { m.scale.z = reach * Math.min(1, t * 2); });
       if (a.blink) this.burst(e, 2.6, a.color);
     }
     if (a.look === 'slam') this.fire.burst(e, 0.4, 40, 8, { size: 0.5, life: 0.55, ramp: 'dust', lift: 1 });
-    if (a.summon && !a.summon.throw) this.wave(e, 5, a.color);
-    if (a.gives === 'self' && a.look !== 'blaze' && a.look !== 'step') this.rise(e, a.color);
+    if (a.look === 'pounce') for (let i = 0; i < 26; i++) this.fire.toss(e.x + jitter(1.4), 0.4, e.z + jitter(1.4), jitter(3) - Math.sin(e.facing) * 5, 1 + Math.random() * 2, jitter(3) - Math.cos(e.facing) * 5, { size: 0.5, life: 0.5, ramp: 'dust', lift: 1 });
+    if (a.summon && a.look !== 'howl') this.wave(e, 5, a.color);
+    if (a.gives === 'self' && a.look !== 'pool' && a.look !== 'blaze' && a.look !== 'step' && a.look !== 'drool' && a.look !== 'vanish' && a.look !== 'shade' && a.look !== 'windorb' && a.look !== 'moon' && a.look !== 'prime' && a.look !== 'ball') this.rise(e, a.color);
     else if (typeof a.gives === 'object') {
       if ('friends' in a.gives) { if (a.look !== 'pulse') this.wave(e, a.gives.friends, a.color); }
-      else { if (a.look !== 'grace' && a.look !== 'crown') this.rise(e.to, a.color); if (a.look !== 'crown') this.pillar(e.to, a.color, 1.8, 0.6); }
+      else { if (a.look !== 'grace' && a.look !== 'crown' && a.look !== 'mantle') this.rise(e.to, a.color); if (a.look !== 'crown' && a.look !== 'mantle') this.pillar(e.to, a.color, 1.8, 0.6); }
     }
   }
+
+  // ---- Zephon, see storm.ts
+
+  private nearestTo(state: GameState, to: Point, hero: number) {
+    const team = state.units.find((u) => u.id === hero)?.team;
+    return state.units.filter((u) => u.team !== team).sort((a, b) => Math.hypot(a.x - to.x, a.z - to.z) - Math.hypot(b.x - to.x, b.z - to.z))[0];
+  }
+
+  /** Out of all his fingers into the first one, and from each on to the next a moment later. */
+  private fork(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number) {
+    const prey = this.nearestTo(state, e.to, hero);
+    if (!prey || (!this.eyes.sees(e) && !this.eyes.sees(e.to))) return;
+    const n = this.leaps++;
+    const follow = (u: Unit, last = new THREE.Vector3(u.x, u.kind === 'hero' ? 4 : 1.5, u.z)) => () => { const at = this.eyes.position(u.id); return at ? last.setX(at.x).setZ(at.z) : last; };
+    const to = follow(prey);
+    const big = prey.kind === 'hero' ? 1 : 0.7;
+    const before = n ? this.nearestTo(state, e, hero) : null;
+    const from = before && follow(before);
+    const start = new THREE.Vector3(e.x, 5, e.z);
+    this.act(forked(() => { const by = this.eyes.storm(hero); return from ? [from().clone()] : by ? [by.tip('l'), by.tip('r')] : [start]; }, () => to().clone(), FORKS + 0.07 * n, big));
+  }
+
+  /** Where a thrown bolt has just hit. */
+  crackle(at: THREE.Vector3) { this.act(forked(() => [at.clone().add(tail.set(jitter(1.2), 1.4, jitter(1.2)))], () => at, 0, 0.6)); }
+
+  private ring(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number, seconds: number) {
+    const held = this.nearestTo(state, e.to, hero);
+    if (!held) return;
+    const big = held.kind === 'hero';
+    const holds = () => held.hp > 0;
+    this.cover(held.id, 'stun', this.act(thunderRing(() => { const at = this.eyes.position(held.id); return at && this.eyes.sees(at) ? new THREE.Vector3(at.x, 0, at.z) : null; }, holds, seconds, big ? 2.5 : radiusOf(held) * 1.7, big ? 7 : 3)));
+  }
+
+  private gathers(state: GameState, hero: number, wait: number) {
+    const under = state.units.filter((u) => u.fx.doom?.by === hero && u.fx.doom.left > wait - 0.1);
+    if (!under.length) return;
+    this.act(stormfront(under.map((u) => ({ big: u.kind === 'hero' ? 1 : Math.max(0.5, Math.min(1.1, radiusOf(u) * 0.55)), at: () => { const at = u.hp > 0 ? this.eyes.position(u.id) : null; return at && this.eyes.sees(at) ? at : null; } })), wait));
+  }
+
+  // ---- Vorgath, see blood.ts
+
+  /** Someone's middle, for as long as they can be seen. */
+  private middle(u: Unit) { const at = this.eyes.position(u.id); return at && this.eyes.sees(at) ? new THREE.Vector3(at.x, u.kind === 'hero' ? 4 : isBoss(u.kind) ? 3.5 : 1.6, at.z) : null; }
+
+  /** A blow of his cane has just met someone. */
+  bleed(at: Point, high: number) { this.act(bled(), new THREE.Vector3(at.x, high, at.z)); }
+
+  private drain(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number, bites: readonly number[]) {
+    const prey = this.nearestTo(state, e.to, hero);
+    if (prey) this.act(drawn(() => this.middle(prey), () => this.eyes.vampire(hero)?.jewel() ?? null, bites));
+  }
+
+  private banquet(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number, radius: number) {
+    const prey = this.nearestTo(state, e.to, hero);
+    const by = () => this.eyes.vampire(hero);
+    const here = () => { const p = by() && this.eyes.position(hero); return p ? new THREE.Vector3(p.x, 0, p.z) : null; };
+    const team = state.units.find((u) => u.id === hero)?.team;
+    this.act(feast(() => prey && this.middle(prey), () => by()?.mouth() ?? null, () => by()?.jewel() ?? null, here, () => {
+      const at = here();
+      return !at ? [] : (this.state ?? state).units.filter((u) => u.team !== team && u.id !== prey?.id && isAlive(u) && Math.hypot(u.x - at.x, u.z - at.z) - radiusOf(u) < radius).flatMap((u) => this.middle(u) ?? []);
+    }));
+  }
+
+  // ---- Old Marrow, see voodoo.ts
+
+  private hex(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number, seconds: number) {
+    const prey = this.nearestTo(state, e.to, hero);
+    if (!prey) return;
+    const big = prey.kind === 'hero';
+    const act = this.act(hexed(() => this.eyes.voodoo(hero)?.mouth() ?? null,
+      () => { const at = this.eyes.position(prey.id); return at && this.eyes.sees(at) ? new THREE.Vector3(at.x, 0, at.z) : null; },
+      () => prey.hp > 0, seconds, big ? 2.7 : radiusOf(prey) + 1.2, big ? 4.7 : 2.6));
+    this.cover(prey.id, 'silence', act);
+    this.cover(prey.id, 'slow', act);
+  }
+
+  /** What stays where he put it: see addZone(). */
+  private raise(a: Ability, l: { radius: number }, at: Point, team: Team, hero: number, units: () => Unit[]) {
+    if (a.look === 'totem') return new Totem(l.radius);
+    const from = this.eyes.voodoo(hero)?.mouth().sub(new THREE.Vector3(at.x, 0, at.z)) ?? null;
+    return new Serpent(l.radius, a.zone!.every, () => units().filter((u) => u.team !== team && isAlive(u) && Math.hypot(u.x - at.x, u.z - at.z) - radiusOf(u) < l.radius)
+      .map((u) => ({ at: () => { const p = isAlive(u) ? this.eyes.position(u.id) : null; return p && new THREE.Vector3(p.x, u.kind === 'hero' ? 5 : 1.8, p.z); } })), from);
+  }
+
+  // ---- Bram, see gunner.ts
+
+  /** One shot from a barrel to the middle of someone, `high` above the ground. */
+  slug(gunner: Gunner, by: number, target: number, high: number) {
+    const [him, prey, from] = [this.eyes.position(by), this.eyes.position(target), gunner.muzzle(gunner.spent ? 1 : -1)];
+    this.act(slug(him && prey ? before(from, him, prey) : from, () => { const at = this.eyes.position(target); return at && new THREE.Vector3(at.x, high, at.z); }, gunner.hot));
+  }
+
+  private pellets(state: GameState, e: Point, hero: number, range: number, arc: number) {
+    const facing = state.units.find((u) => u.id === hero)?.facing ?? 0;
+    const out = this.eyes.gunner(hero)?.muzzle() ?? new THREE.Vector3(e.x, 4, e.z);
+    this.act(buckshot(range, arc, new THREE.Vector3(0, out.y, Math.hypot(out.x - e.x, out.z - e.z))), new THREE.Vector3(e.x, 0, e.z), facing);
+  }
+
+  /** The flask from his hand, turning over on its way to the ground. */
+  private flask(l: Lying, caster: number): Thrown {
+    return { leaves: TOSSES, fly: null, begin: () => {
+      const by = this.eyes.gunner(caster);
+      if (!by) return () => {};
+      const [mesh, from, to, drip] = [by.loose(), by.hand().sub(l.root.position), new THREE.Vector3(0, 0.3, 0), new Drip()];
+      const high = 1.6 + from.length() * 0.16;
+      l.root.add(mesh);
+      return (t, age, dt) => {
+        mesh.position.lerpVectors(from, to, t).y += 4 * high * t * (1 - t);
+        mesh.rotation.set(-age * 13, 0, age * 3);
+        if (!l.root.visible) return;
+        const at = mesh.getWorldPosition(new THREE.Vector3());
+        for (let n = drip.take(70, dt); n > 0; n--) this.fire.toss(at.x + jitter(0.15), at.y, at.z + jitter(0.15), jitter(0.5), 0.2, jitter(0.5), { size: 0.17, life: 0.35, ramp: 'sun', lift: -1 });
+      };
+    } };
+  }
+
+  /** He finds the one he aims at first, and then fires. See FIRES. */
+  private snipe(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number) {
+    const id = state.players[e.player].busy?.prey ?? null;
+    const at = new THREE.Vector3(e.to.x, 3.6, e.to.z);
+    const high = state.units.find((u) => u.id === id)?.kind === 'hero' ? 3.6 : 1.5;
+    this.act(longShot(() => { const [m, him] = [this.eyes.gunner(hero)?.muzzle(), this.eyes.position(hero)]; return m && him ? before(m, him, at) : m ?? null; }, () => { const p = id === null ? null : this.eyes.position(id); return p ? at.set(p.x, high, p.z) : at; }, () => !!this.eyes.gunner(hero) && state.units.some((u) => u.id === hero && isAlive(u))));
+  }
+
+  // ---- Isolde, see frost.ts
+
+  /** Rime where her staff met the ground, and more of it under everyone it slows. */
+  private rime(state: GameState, e: Point, hero: number, radius: number, seconds: number) {
+    const heel = this.eyes.queen(hero)?.heel();
+    if (heel) this.act(rime(1.7, 1.3), new THREE.Vector3(heel.x, 0, heel.z));
+    const team = state.units.find((u) => u.id === hero)?.team;
+    const caught = state.units.filter((u) => u.team !== team && 'slow' in u.fx && u.hp > 0 && Math.hypot(u.x - e.x, u.z - e.z) - radiusOf(u) < radius);
+    const wardens = caught.filter((u) => u.kind === 'hero');
+    // It follows wardens. Among anyone else, one is enough, or the ground would be full of it.
+    const near = caught.sort((a, b) => Math.hypot(a.x - e.x, a.z - e.z) - Math.hypot(b.x - e.x, b.z - e.z))[0];
+    const targets = wardens.length ? wardens : near ? [near] : [];
+    for (const u of targets) {
+      const flash = this.act(rime(radius, seconds, () => (u.hp > 0 ? this.eyes.position(u.id) : null)));
+      this.cover(u.id, 'slow', flash);
+    }
+    // Nobody there: it spreads over the place and shrinks away.
+    if (!targets.length) this.act(rime(radius, 1, () => e));
+  }
+
+  /** Ice closes round the legs of an enemy and melts for as long as they are held. */
+  private entrap(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number, seconds: number) {
+    const team = state.units.find((u) => u.id === hero)?.team;
+    const held = state.units.filter((u) => u.team !== team && u.hp > 0).sort((a, b) => Math.hypot(a.x - e.to.x, a.z - e.to.z) - Math.hypot(b.x - e.to.x, b.z - e.to.z))[0];
+    if (!held) return;
+    const big = held.kind === 'hero';
+    const wide = big ? 1.75 : radiusOf(held) * 1.05;
+    const flash = this.act(icebound(() => this.eyes.queen(hero)?.tip() ?? null, () => this.eyes.position(held.id), seconds, wide, big ? 3.5 : wide * 1.5, () => { const at = this.eyes.position(held.id); return held.hp > 0 && !!at && this.eyes.sees(at); }));
+    this.cover(held.id, 'root', flash);
+  }
+
+  /** Armor of frost in the shape of the friend's own. Those whose looks aren't final yet keep the bubble. */
+  private mantle(state: GameState, e: Extract<GameEvent, { type: 'cast' }>, seconds: number) {
+    const friend = this.friend(state, e);
+    if (!friend) return;
+    const warden = state.players.find((p) => p.heroId === friend.id)?.warden;
+    const skin = this.eyes.skin(friend.id);
+    if (!warden || !skin || !molds(warden)) { this.rise(e.to, 0xd0f4ff); this.pillar(e.to, 0xd0f4ff, 1.8, 0.6); return; }
+    for (const m of this.mantles) if (m.id === friend.id) m.flash.age = m.flash.life;
+    const flash = this.act(frostArmor(warden, skin, seconds, () => this.eyes.skin(friend.id) === skin && !!this.eyes.position(friend.id) && this.eyes.sees(this.eyes.position(friend.id)!), () => isAlive(friend) && 'shield' in friend.fx));
+    this.mantles.push({ id: friend.id, flash });
+    this.cover(friend.id, 'shield', flash);
+    this.cover(friend.id, 'tough', flash);
+  }
+
+  /** An icicle has reached its target. */
+  splinter(at: THREE.Vector3, facing: THREE.Vector3) { this.act(splinters(at.clone(), facing)); }
 
   /** What comes out of the orb for a curse: a stream to the pool it makes, and a small circle under the caster. */
   private channel(e: Extract<GameEvent, { type: 'cast' }>, a: Ability, hero: number) {
@@ -360,7 +604,7 @@ export class Magic {
 
   /** The ground cracks open from the hammer to the edge of the hitbox, throwing up dust on its way. */
   private quake(at: Point, facing: number, shape: Split) {
-    const split = splitGround(shape);
+    const split = splitGround(shape.kind === 'line' ? { ...shape, from: HAMMERED } : shape);
     split.root.position.set(at.x, 0, at.z);
     split.root.rotation.y = facing;
     const [sin, cos] = [Math.sin(facing), Math.cos(facing)];
@@ -505,6 +749,8 @@ export class Magic {
     // Among the dandelions, the petals that rise already show the healing.
     const at = this.eyes.position(id);
     if (at && [...this.zones.values()].some((l) => l.flowers && Math.hypot(at.x - l.root.position.x, at.z - l.root.position.z) < l.radius + 4)) kinds.push('regen');
+    if (at && [...this.zones.values()].some((l) => l.stays instanceof Totem && Math.hypot(at.x - l.root.position.x, at.z - l.root.position.z) < l.radius + 4)) kinds.push('regen');
+    if (this.eyes.butcher(id)?.drooling) kinds.push('regen');
     if (this.wings.some((w) => w.shows(id))) kinds.push('regen', 'tough');
     return kinds;
   }
@@ -556,38 +802,21 @@ export class Magic {
     });
   }
 
-  /** The turret is on its feet. */
-  private touchdown(at: Point) {
-    this.fire.burst(at, 0.3, 34, 7, { size: 0.5, life: 0.55, ramp: 'dust', lift: 1 });
-    this.wave(at, 2.6, 0x7ac8ff);
-  }
-
-  /** The shot of a turret. */
-  beam(from: THREE.Vector3, to: THREE.Vector3) {
-    const ray = laser(from, to);
-    this.flash(ray.root, 0.36, (t) => ray.show(t));
-    this.fire.burst(to, to.y, 16, 7, { size: 0.26, life: 0.35, ramp: 'frost', lift: -8 });
-  }
-
-  /** What comes down in a chosen place out of the hand, or off the slingshot, of the one who aimed. */
+  /** What comes down in a chosen place out of the hand of the one who aimed. */
   private throws(a: Ability, l: Lying, team: Team, caster: number): Thrown | null {
-    if (a.look !== 'dynamite' && a.look !== 'turret') return null;
-    const start = (thing: 'stick' | 'tball') => {
+    if (a.look === 'flask') return this.flask(l, caster);
+    if (a.look !== 'dynamite' && a.look !== 'molotov') return null;
+    const start = (thing: 'stick' | 'mol') => {
       const from = this.eyes.bomber(caster)?.where(thing);
       const by = this.eyes.position(caster) ?? l.root.position;
       return (from ?? new THREE.Vector3(by.x, 5, by.z)).sub(l.root.position);
     };
     const drip = new Drip();
-    if (a.look === 'turret') return { leaves: LOBBED, fly: null, begin: () => {
-      const seconds = l.lands - LOBBED;
-      const flight = turretFlight(mat(TEAM_COLOR[team]), start('tball'), 0.52);
-      l.root.add(flight.root);
-      return (t, _, dt) => flight.show(t, seconds, dt, l.root.visible ? this.fire : null);
-    } };
     return { leaves: FLUNG, fly: null, begin: () => {
-      const stick = this.eyes.bomber(caster)?.loose('stick');
+      const thing = a.look === 'molotov' ? 'mol' : 'stick';
+      const stick = this.eyes.bomber(caster)?.loose(thing);
       if (!stick) return () => {};
-      const [from, to] = [start('stick'), new THREE.Vector3(0, 0.35, 0)];
+      const [from, to] = [start(thing), new THREE.Vector3(0, 0.35, 0)];
       l.root.add(stick);
       return (t, age, dt) => { tumble(stick, from, to, t, 1 + from.length() * 0.12, age, 17); if (l.root.visible) fizz(stick, drip, dt, this.fire, 150); };
     } };
@@ -606,18 +835,22 @@ export class Magic {
 
   /** Call after each game step. */
   sync(state: GameState, team: Team) {
+    this.state = state;
     // The dandelions go when the one they circle falls.
     for (const c of this.covered) if (c.kind === 'regen' && !state.units.some((u) => u.id === c.id && u.hp > 0)) c.flash.age = c.flash.life;
     // Nor does a halo stay above someone who has fallen.
     for (const h of this.halos) if (!state.units.some((u) => u.id === h.id && u.hp > 0)) h.flash.age = Math.max(h.flash.age, h.seconds);
     // A crown fades as soon as the shield is used up.
     for (const c of this.crowns) if (!state.units.some((u) => u.id === c.id && u.hp > 0 && u.fx.shield)) { c.flash.age = Math.max(c.flash.age, c.seconds); this.eyes.paladin(c.by)?.spent(); }
+    for (const o of this.orbs) o.holds &&= state.units.some((u) => u.id === o.id && isAlive(u));
     const alive = new Set<number>();
     for (const m of state.shots) {
       alive.add(m.id);
       let f = this.shots.get(m.id);
       if (!f) this.shots.set(m.id, (f = this.addShot(abilityOf(state.players[m.player], m.slot), m.by, m, m.wait > 0)));
-      if (f.waits && m.wait <= 0) { f.waits = false; f.age = 0; f.ball.visible = true; f.to = { x: m.x, z: m.z }; f.start = this.leaves(f); if (f.look === 'axe') this.arm(f); if (f.look === 'lance') { const lance = this.eyes.seraph(f.caster)?.loose(); if (lance) f.ball.add(lance); } f.root.userData = { dx: Math.sin(f.root.rotation.y), dz: Math.cos(f.root.rotation.y) }; }
+      if (f.waits && m.wait <= 0) { f.waits = false; f.age = 0; f.ball.visible = true; f.to = { x: m.x, z: m.z }; f.start = this.leaves(f); if (f.look === 'axe') this.arm(f); if (f.look === 'hook') this.reel(f); if (f.look === 'glass') this.fling(state, f); if (f.look === 'windblade') this.gale(m.id, f); if (f.look === 'lance') { const lance = this.eyes.seraph(f.caster)?.loose(); if (lance) f.ball.add(lance); } f.root.userData = { dx: Math.sin(f.root.rotation.y), dz: Math.cos(f.root.rotation.y) }; }
+      // It has just hit someone, and leaps on to the next.
+      if (f.look === 'lash' && !f.waits && m.hit.length > f.color) { f.color = m.hit.length; f.age = 0; f.start = null; if (f.root.visible) this.fire.burst(f.to, 3.4, 34, 9, { size: 0.4, life: 0.45, ramp: 'void', lift: -4 }); }
       f.from = f.to;
       f.to = { x: m.x, z: m.z };
       f.root.visible = this.eyes.sees(m);
@@ -627,8 +860,13 @@ export class Magic {
       if (alive.has(id)) continue;
       // What never left the hands leaves nothing behind.
       if (f.root.visible && !f.waits) {
-        if (f.look === 'crescent') { this.fire.burst(f.to, f.root.position.y + 0.4, 90, 15, { size: 0.8, life: 0.6 }); this.wave(f.to, f.size * 0.8, f.color); }
+        if (f.look === 'lash') this.fire.burst(f.to, 3.4, 44, 10, { size: 0.42, life: 0.5, ramp: 'void', lift: -4 });
+        else if (f.look === 'hook') { if (f.met) this.fire.burst(f.to, f.root.position.y, 10, 6, { size: 0.3, life: 0.3, ramp: 'dust', lift: -10 }); }
+        else if (f.look === 'crescent') { this.fire.burst(f.to, f.root.position.y + 0.4, 90, 15, { size: 0.8, life: 0.6 }); this.wave(f.to, f.size * 0.8, f.color); }
         else if (f.look === 'axe') this.stick(f);
+        else if (f.look === 'bat') { /* it flies on, see blood.ts */ }
+        else if (f.look === 'windblade') { /* its flakes scatter by themselves, see wind.ts */ }
+        else if (f.look === 'glass') this.fire.burst(f.to, f.root.position.y, 34, 9, { size: 0.3, life: 0.4, ramp: 'void', lift: -8 });
         else if (f.look === 'lance') this.shatter(f);
         else if (f.look === 'volley') this.fire.burst(f.to, f.root.position.y, 7, 5, { size: 0.28, life: 0.3, ramp: 'dust', lift: -10 });
         else if (f.look === 'frost') this.fire.burst(f.to, f.root.position.y, 46, 9, { size: 0.42, life: 0.5, ramp: 'frost', lift: -8 });
@@ -637,18 +875,25 @@ export class Magic {
         else this.burst(f.to, f.size * 1.2, f.color);
         if (f.look === 'void') this.fire.burst(f.to, 2, 50, 9, { size: 0.5, life: 0.5, ramp: 'void' });
       }
+      if (f.met) f.met(this.caught(state, f));
       this.drop(this.shots, id);
     }
     for (const z of state.zones) {
       alive.add(z.id);
       const p = state.players[z.player];
       let l = this.zones.get(z.id);
-      if (!l) this.zones.set(z.id, (l = this.addZone(abilityOf(p, z.slot), z.lands, z.left, p.team === team, z.by)));
+      if (!l) this.zones.set(z.id, (l = this.addZone(abilityOf(p, z.slot), z.lands, z.left, p.team === team, z.by, z, p.team, () => (this.state ?? state).units)));
       const fresh = !l.age && !l.thrown;
       l.left = z.left;
       l.root.visible = this.eyes.sees(z);
       l.root.position.set(z.x, 0, z.z);
-      if (fresh && z.lands) l.thrown = this.throws(abilityOf(p, z.slot), l, p.team, z.by);
+      if (fresh && z.lands) {
+        const a = abilityOf(p, z.slot);
+        l.thrown = this.throws(a, l, p.team, z.by);
+        if (a.look === 'whirlwind' && l.root.visible) this.act(whirlwind(l.radius, z.left, a.hit!.stun![z.rank - 1]), new THREE.Vector3(z.x, 0, z.z));
+      }
+      if (fresh && l.root.visible) l.puddle?.splash();
+      if (fresh && !z.lands && l.root.visible && abilityOf(p, z.slot).look === 'snow') this.act(snowfall(l.radius, z.left), new THREE.Vector3(z.x, 0, z.z));
       if (l.flowers) this.heals(l, state, z, p.team);
       // He has wings wherever he stands, everyone else for as long as they heal.
       l.wings?.give(state.units.filter((u) => u.team === p.team && isAlive(u) && (u.id === z.by || Math.hypot(u.x - z.x, u.z - z.z) - radiusOf(u) < l!.radius)).map((u) => u.id), (id) => this.eyes.back(id));
@@ -711,7 +956,254 @@ export class Magic {
     }
     if (f.look === 'smite') return this.eyes.paladin(f.caster)?.head() ?? null;
     if (BOWED.has(f.look)) return this.eyes.ranger(f.caster)?.nock() ?? null;
-    return f.look === 'axe' || f.look === 'lance' ? this.eyes.hands(f.caster)?.[1] ?? null : this.eyes.orb(f.caster);
+    if (f.look === 'lash') return this.eyes.voodoo(f.caster)?.mouth() ?? null;
+    if (f.look === 'hook') return this.eyes.hands(f.caster)?.[0] ?? null;
+    if (f.look === 'windblade') return null;
+    return f.look === 'axe' || f.look === 'lance' || f.look === 'glass' ? this.eyes.hands(f.caster)?.[1] ?? null : this.eyes.orb(f.caster);
+  }
+
+  /** Who a hook has just met. */
+  private caught(state: GameState, f: Flying): number | null {
+    const near = state.events.flatMap((e) => e.type === 'hit' && e.by === f.caster ? state.units.filter((u) => u.id === e.target) : [])
+      .map((u) => ({ id: u.id, far: Math.hypot(u.x - f.to.x, u.z - f.to.z) })).sort((a, b) => a.far - b.far)[0];
+    return near && near.far < 6 ? near.id : null;
+  }
+
+  /** The hook itself on its chain: out to where the shot goes, and back into the fist together with whoever it has met. */
+  private reel(f: Flying) {
+    const by = this.eyes.butcher(f.caster);
+    if (!by) return;
+    const hook = new Cast(by, BUTCHER);
+    const [life, at, hand] = [3, new THREE.Vector3(), new THREE.Vector3()];
+    let [stage, caught, last, home]: ['out' | 'back' | 'home', number | null, number, number] = ['out', null, 0, 0];
+    let flash: Flash | null = null;
+    flash = this.flash(hook.root, life, (t) => {
+      const [age, dt] = [t * life, t * life - last];
+      last = age;
+      by.hand(hand);
+      if (stage === 'out') at.copy(f.root.position);
+      else {
+        home += dt;
+        const p = caught === null ? null : this.eyes.position(caught);
+        if (stage === 'back' && p) { at.set(p.x, at.y + (3 - at.y) * Math.min(1, dt * 12), p.z); if (home > 1.2 || (home > 0.15 && Math.hypot(p.x - hand.x, p.z - hand.z) < 6)) stage = 'home'; }
+        else {
+          stage = 'home';
+          const far = at.distanceTo(hand);
+          at.lerp(hand, far < 0.01 ? 1 : Math.min(1, (dt * REELS) / far));
+        }
+      }
+      hook.root.visible = f.root.visible || stage !== 'out';
+      hook.at(at, stage === 'out' ? 0.7 : 0.15);
+      if (!by.out || by.down || t >= 1 || (stage === 'home' && at.distanceTo(hand) < 0.6)) { hook.done(); if (flash) flash.age = life; }
+    });
+    f.met = (id) => { stage = 'back'; caught = id; by.hauls = true; };
+  }
+
+  /** The hook goes into an enemy and the chain holds them there until he has eaten. */
+  private devour(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number, seconds: number) {
+    const by = this.eyes.butcher(hero);
+    const prey = state.units.filter((u) => u.team !== state.players[e.player].team).sort((a, b) => Math.hypot(a.x - e.to.x, a.z - e.to.z) - Math.hypot(b.x - e.to.x, b.z - e.to.z))[0];
+    if (!by || !prey) return;
+    const hook = new Cast(by, BUTCHER);
+    const [life, at, hand] = [seconds + 0.25, new THREE.Vector3(), new THREE.Vector3()];
+    const high = prey.kind === 'hero' ? 4 : 1.7;
+    let flash: Flash | null = null;
+    flash = this.flash(hook.root, life, (t) => {
+      const age = t * life;
+      by.hand(hand);
+      const p = this.eyes.position(prey.id) ?? e.to;
+      const from = this.eyes.position(hero) ?? e;
+      const far = Math.max(0.01, Math.hypot(p.x - from.x, p.z - from.z));
+      // In the side of them that faces him.
+      at.set(p.x - ((p.x - from.x) / far) * 0.9, high, p.z - ((p.z - from.z) / far) * 0.9);
+      // In with the swing of the arm, and out again after the last bite.
+      at.lerpVectors(hand, at, Math.min(1, Math.max(0, (age - 0.08) / 0.12)) * Math.min(1, Math.max(0, (life - age) / 0.16)));
+      hook.at(at, 0);
+      if (!by.out || by.down || t >= 1) { hook.done(); if (flash) flash.age = life; }
+    });
+  }
+
+  // ---- Brannoc, see captain.ts
+
+  private act(act: Act, at?: THREE.Vector3, facing?: number) {
+    if (at) act.root.position.copy(at);
+    if (facing !== undefined) act.root.rotation.y = facing;
+    let was = 0;
+    return this.flash(act.root, act.life, (t) => { const age = t * act.life; act.move(age, age - was); was = age; });
+  }
+
+  /** Three cuts and a shove, each where he stands and looks by then. */
+  private combo(hero: number, e: Extract<GameEvent, { type: 'cast' }>, { combo, shape }: Ability) {
+    if (!combo || shape?.kind !== 'arc') return;
+    const cues: Array<[number, () => void]> = combo.at.map((at, i) => [at - 0.09, () => {
+      const p = this.eyes.position(hero)!;
+      this.act(sweep(shape.range, shape.arc, i === 1, [0.1, 0.14, 0.42][i]), new THREE.Vector3(p.x, 4.6, p.z), this.eyes.facing(hero));
+    }]);
+    cues.push([combo.bash.at - 0.03, () => {
+      const [p, facing] = [this.eyes.captain(hero)!.shield(), this.eyes.facing(hero)];
+      this.act(shove(3, true), p.add(tail.set(Math.sin(facing), 0, Math.cos(facing)).multiplyScalar(0.6)), facing);
+    }]);
+    const life = combo.bash.at + 0.1;
+    const none = new THREE.Group();
+    this.flash(none, life, (t) => {
+      const by = this.eyes.captain(hero);
+      if (!by || by.down) { cues.length = 0; return; }
+      while (cues.length && t * life >= cues[0][0]) cues.shift()![1]();
+    });
+  }
+
+  private stab(hero: number, e: Point, range: number, width: number) {
+    const at = this.eyes.captain(hero)?.hand() ?? new THREE.Vector3(e.x, 5, e.z);
+    const facing = this.eyes.facing(hero);
+    this.act(lunge(range - 1, width), new THREE.Vector3(e.x + Math.sin(facing), at.y, e.z + Math.cos(facing)), facing);
+  }
+
+  private rush(hero: number, e: Extract<GameEvent, { type: 'cast' }>, a: Ability) {
+    const by = this.eyes.captain(hero);
+    if (!by) return;
+    const seconds = a.dash![e.rank - 1] / a.pace!;
+    let last: Point | null = null;
+    const act = wedge(() => {
+      const p = this.eyes.position(hero);
+      if (!p || by.down || (last && Math.hypot(p.x - last.x, p.z - last.z) < 0.02 && Math.hypot(p.x - e.x, p.z - e.z) > 1)) return null;
+      last = { ...p };
+      for (let i = 0; i < 2; i++) this.fire.toss(p.x + jitter(1), 0.4, p.z + jitter(1), jitter(2) - Math.sin(e.facing) * 4, 1.5, jitter(2) - Math.cos(e.facing) * 4, { size: 0.5, life: 0.5, ramp: 'dust', lift: 1.5 });
+      return new THREE.Vector3(p.x + Math.sin(e.facing) * 1.6, 4.1, p.z + Math.cos(e.facing) * 1.6);
+    }, e.facing, seconds + 0.05);
+    this.act(act);
+  }
+
+  private crash(hero: number, e: Point) {
+    const facing = this.eyes.facing(hero);
+    const at = new THREE.Vector3(e.x + Math.sin(facing) * 2.2, 4.1, e.z + Math.cos(facing) * 2.2);
+    this.act(shove(4), at, facing);
+    this.fire.burst(at, at.y, 34, 12, { size: 0.19, life: 0.4, ramp: 'sun', lift: -12 });
+    this.fire.burst(at, 0.4, 24, 8, { size: 0.5, life: 0.5, ramp: 'dust', lift: 1 });
+  }
+
+  /** He stabs the ground, and a phantom of his sword comes up under them. */
+  private oath(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number) {
+    const by = this.eyes.captain(hero);
+    const prey = state.units.filter((u) => u.team !== state.players[e.player].team).sort((a, b) => Math.hypot(a.x - e.to.x, a.z - e.to.z) - Math.hypot(b.x - e.to.x, b.z - e.to.z))[0];
+    if (!by || !prey) return this.blade(e.to, 0x8a7bff);
+    const facing = Math.atan2(e.to.x - e.x, e.to.z - e.z);
+    const from = new THREE.Vector3(e.x + Math.sin(facing) * 2.4, 0, e.z + Math.cos(facing) * 2.4);
+    const last = new THREE.Vector3(e.to.x, 0, e.to.z);
+    let struck = false;
+    const act = phantom(by, from, () => { const p = this.eyes.position(prey.id); return p ? last.set(p.x, 0, p.z) : last; },
+      (at) => { for (let i = 0; i < 3; i++) this.fire.toss(at.x + jitter(0.5), at.y, at.z + jitter(0.5), jitter(1.5), 3 + 2 * Math.random(), jitter(1.5), { size: 0.34, life: 0.45, ramp: i ? 'void' : 'frost', lift: -4 }); });
+    const { move } = act;
+    act.move = (age, dt) => {
+      move(age, dt);
+      if (struck || age < STRIKES) return;
+      struck = true;
+      this.fire.burst(last, 0.4, 34, 10, { size: 0.5, life: 0.55, ramp: 'dust', lift: 1 });
+      this.fire.burst(last, 4, 26, 9, { size: 0.32, life: 0.5, ramp: 'void', lift: 1 });
+    };
+    this.act(act);
+  }
+
+  /** It ended them: they are stars now, and his sword is ready again. */
+  private reset(e: Extract<GameEvent, { type: 'reset' }>, hero: number) {
+    if (!this.eyes.sees(e)) return;
+    this.act(nova(new THREE.Vector3(e.x, 0, e.z), () => this.eyes.captain(hero)?.hand() ?? null));
+  }
+
+  // ---- Vesper, see shadow.ts
+
+  /** The dagger itself flies, and whoever it meets bleeds for as long as it slows them. */
+  private fling(state: GameState, f: Flying) {
+    const dagger = this.eyes.shadow(f.caster)?.loose();
+    if (dagger) f.ball.add(dagger);
+    const by = state.players.find((p) => p.heroId === f.caster);
+    const seconds = by && abilityOf(by, 'q').hit?.slow?.seconds;
+    f.met = (id) => {
+      const prey = state.units.find((u) => u.id === id);
+      if (!prey || !seconds) return;
+      this.act(bleed(this.blood, seconds, prey.kind === 'hero' ? 7 : 3.4, () => {
+        const at = prey.hp > 0 ? this.eyes.position(prey.id) : null;
+        return at && this.eyes.sees(at) ? at : null;
+      }));
+    };
+  }
+
+  /** Shadow runs from where Vesper left to where Vesper stands now. */
+  private slip(state: GameState, e: Extract<GameEvent, { type: 'cast' }>, hero: number, thin: boolean) {
+    const to = state.units.find((u) => u.id === hero);
+    if (to && (this.eyes.sees(e) || this.eyes.sees(to))) this.act(shade(new THREE.Vector3(e.x, 0, e.z), new THREE.Vector3(to.x, 0, to.z), thin));
+  }
+
+  private reap(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number) {
+    const prey = state.units.filter((u) => u.team !== state.players[e.player].team).sort((a, b) => Math.hypot(a.x - e.to.x, a.z - e.to.z) - Math.hypot(b.x - e.to.x, b.z - e.to.z))[0];
+    const last = new THREE.Vector3(e.to.x, 0, e.to.z);
+    this.act(reap(() => { const p = prey && this.eyes.position(prey.id); return p ? last.set(p.x, 0, p.z) : last; }, () => this.eyes.facing(hero), () => {
+      const by = this.eyes.shadow(hero);
+      return by && !by.down ? [by.hand('l'), by.hand('r')] : [];
+    }));
+  }
+
+  // ---- Fenra, see pack.ts
+
+  private call(hero: number, e: Extract<GameEvent, { type: 'cast' }>, red: boolean) {
+    this.act(howl(() => { const by = this.eyes.wolfman(hero); return by ? by.mouth() : null; }, e.facing, red));
+  }
+
+  /** He comes down on them, and they go over, away from him. */
+  private knock(state: GameState, e: Point, hero: number) {
+    const by = this.eyes.wolfman(hero);
+    if (by) by.lands = true;
+    this.fire.burst(e, 0.4, 44, 10, { size: 0.6, life: 0.55, ramp: 'dust', lift: 1 });
+    this.wave(e, 4.5, 0xd8c8a4);
+    for (const u of state.units) {
+      if (!isAlive(u) || u.fx.stun?.by !== hero) continue;
+      const front = Math.sin(u.facing) * (e.x - u.x) + Math.cos(u.facing) * (e.z - u.z) >= 0;
+      this.floored.set(u.id, { age: 0, way: front ? -1 : 1 });
+    }
+  }
+
+  /** How far over a unit is, from 0 to 1 on their face or to -1 on their back. Call each frame. */
+  tips(u: Unit, dt: number): number {
+    const f = this.floored.get(u.id);
+    if (!f) return 0;
+    f.age += dt;
+    if (u.fx.stun && isAlive(u)) return f.way * toppled(f.age, u.fx.stun.left);
+    this.floored.delete(u.id);
+    return 0;
+  }
+
+  /** A wolf goes back to where it came from. */
+  scatter(at: THREE.Vector3) { this.act(scatter(at.clone())); }
+
+  // ---- Kiru, see wind.ts
+
+  private gale(shot: number, f: Flying) {
+    const at = new THREE.Vector3();
+    this.act(phantomBlade(() => this.shots.get(shot) === f && f.root.visible ? at.copy(f.root.position).setY(3.6) : null, f.root.rotation.y));
+  }
+
+  /** The orb goes with the speed it gives, or when they fall. */
+  private orb(hero: number, seconds: number) {
+    const at = new THREE.Vector3();
+    const orb = { id: hero, holds: true };
+    this.orbs = [...this.orbs.filter((o) => o.id !== hero), orb];
+    const flash = this.act(windOrb(() => { const p = this.eyes.position(hero); return p && this.eyes.sees(p) ? at.set(p.x, 0, p.z) : null; }, () => orb.holds, seconds - 0.45));
+    this.cover(hero, 'shield', flash);
+  }
+
+  /** Whoever the whirlwind has caught leaves the ground. */
+  private catches(state: GameState, hero: number) {
+    for (const u of state.units) if (isAlive(u) && u.fx.stun?.by === hero) this.aloft.set(u.id, { age: 0, high: this.aloft.get(u.id)?.high ?? 0, held: true });
+  }
+
+  /** How far off the ground a unit is. Call each frame. */
+  lifts(u: Unit, dt: number): number {
+    const a = this.aloft.get(u.id);
+    if (!a) return 0;
+    a.age += dt;
+    a.held &&= !!u.fx.stun;
+    a.high += ((a.held ? lifted(a.age, u.fx.stun!.left) : 0) - a.high) * Math.min(1, dt * 16);
+    if (!a.held && a.high < 0.02) this.aloft.delete(u.id);
+    return a.high;
   }
 
   /** The axe itself, tumbling end over end with its blade first, and a thin streak behind the blade. */
@@ -753,7 +1245,7 @@ export class Magic {
   private addShot(a: Ability, caster: number, at: Point, waits: boolean): Flying {
     const width = a.shape?.kind === 'shot' ? a.shape.width : 2;
     const root = new THREE.Group();
-    const more = { caster, from: at, to: at, color: a.color, size: width, range: a.shape?.kind === 'shot' ? a.shape.range : 1, look: a.look, waits, age: 0, drip: new Drip(), start: null, ice: null, star: null };
+    const more = { caster, from: at, to: at, color: a.color, size: width, range: a.shape?.kind === 'shot' ? a.shape.range : 1, look: a.look, waits, age: 0, drip: new Drip(), start: null, ice: null, star: null, met: null, ghost: null };
     if (waits && a.look === 'void') {
       const ball = new THREE.Group();
       const core = new THREE.Mesh(BALL, glass(0x1c0a38, 1));
@@ -765,6 +1257,13 @@ export class Magic {
       root.add(ball);
       this.scene.add(root);
       return { root, ball, chain: null, ...more };
+    }
+    if (a.look === 'lash') {
+      const ghost = new Ghost(1.35);
+      ghost.root.visible = !waits;
+      root.add(ghost.root);
+      this.scene.add(root);
+      return { root, ball: ghost.root, chain: null, ...more, range: 30, color: 1, ghost };
     }
     if (waits && a.look === 'smite') {
       const light = star(width);
@@ -784,7 +1283,7 @@ export class Magic {
     }
     if (waits) {
       // Nothing but loose flames until it leaves the hands. See gather().
-      const ball = a.look === 'crescent' ? crescentModel(width) : a.look === 'axe' || a.look === 'lance' || a.look === 'swoop' ? new THREE.Group() : new THREE.Mesh(BALL, glass(a.color, 1));
+      const ball = a.look === 'crescent' ? crescentModel(width) : a.look === 'axe' || a.look === 'hook' || a.look === 'lance' || a.look === 'swoop' || a.look === 'glass' || a.look === 'windblade' || a.look === 'bat' ? new THREE.Group() : new THREE.Mesh(BALL, glass(a.color, 1));
       ball.visible = false;
       root.add(ball);
       this.scene.add(root);
@@ -805,11 +1304,12 @@ export class Magic {
     return { root, ball, chain, ...more };
   }
 
-  private addZone(a: Ability, lands: boolean, left: number, friendly: boolean, caster: number): Lying {
+  private addZone(a: Ability, lands: boolean, left: number, friendly: boolean, caster: number, at: Point, team: Team, units: () => Unit[]): Lying {
     const radius = a.shape?.kind === 'area' && lands ? a.shape.radius : a.zone?.radius ?? 1;
     const root = new THREE.Group();
-    const edge = new THREE.Mesh(flat(new THREE.RingGeometry(radius - 0.35, radius, 48)), glass(friendly ? a.color : DANGER, 0.9));
-    const fill = new THREE.Mesh(flat(new THREE.CircleGeometry(radius, 48)), glass(lands && !friendly ? DANGER : a.color, 0.3));
+    const harms = !friendly && a.look !== 'totem';
+    const edge = new THREE.Mesh(flat(new THREE.RingGeometry(radius - 0.35, radius, 48)), glass(harms ? DANGER : a.color, 0.9));
+    const fill = new THREE.Mesh(flat(new THREE.CircleGeometry(radius, 48)), glass(lands && harms ? DANGER : a.color, 0.3));
     edge.position.y = 0.17;
     fill.position.y = 0.15;
     root.add(edge, fill);
@@ -833,14 +1333,26 @@ export class Magic {
       fill.visible = false;
     }
     const whirls = a.look !== 'void' || lands ? null : (a.zone?.hit?.push ?? 0) < 0 ? 'in' : 'round';
-    if (whirls) {
+    const stays = !lands && (a.look === 'totem' || a.look === 'serpent') ? this.raise(a, { radius }, at, team, caster, units) : null;
+    if (stays) root.add(stays.root);
+    const puddle = a.look === 'molotov' && !lands ? new Puddle(radius, left) : null;
+    if (stays) {
+      fill.visible = false;
+      edge.scale.set(0.985, 1, 0.985);
+      edge.material.opacity = 0.6;
+    } else if (puddle) {
+      root.add(puddle.root);
+      fill.visible = false;
+      edge.scale.set(0.985, 1, 0.985);
+      edge.material.opacity = friendly ? 0.25 : 0.6;
+    } else if (whirls) {
       for (let i = 0; i < (whirls === 'in' ? PULLED : WHIRLS); i++) {
         const m = spark(i % 3 ? 0xa05ad0 : 0xd8a8ff, 0.85);
         m.scale.setScalar(i % 3 ? 0.36 : 0.26);
         m.userData.spark = i;
         root.add(m);
       }
-    } else if (a.look === 'plague' && !lands) {
+    } else if ((a.look === 'plague' || a.look === 'stench' || a.look === 'ball' || a.look === 'pool') && !lands) {
       // Nothing but poison in the air, inside a thin line that shows how far it goes. See miasma().
       fill.visible = false;
       edge.scale.set(0.985, 1, 0.985);
@@ -853,7 +1365,7 @@ export class Magic {
         root.add(m);
       }
     }
-    else if (!lands && a.look !== 'sanctuary') {
+    else if (!lands && a.look !== 'sanctuary' && a.look !== 'snow') {
       // Sparks that drift around inside, so a lasting place never looks like a warning.
       for (let i = 0; i < 9; i++) {
         const m = spark(a.color, 0.75);
@@ -865,7 +1377,7 @@ export class Magic {
       }
     }
     this.scene.add(root);
-    return { root, fill, caster: !lands && a.zone?.range === 0 ? caster : null, lands: lands ? left + DT : 0, left, age: 0, swirl, whirls, shed: new Drip(), slashes, radius, flowers, healed: new Map(), thrown: null, plague: a.look === 'plague' && !lands, wings: a.look === 'sanctuary' ? this.hallow(left + (a.zone?.boost?.seconds ?? 0)) : null };
+    return { root, fill, puddle, stays, caster: !lands && a.zone?.range === 0 ? caster : null, lands: lands ? left + DT : 0, left, age: 0, swirl, whirls, shed: new Drip(), slashes, radius, flowers, healed: new Map(), thrown: null, plague: (a.look === 'plague' || a.look === 'stench' || a.look === 'ball') && !lands, stench: a.look === 'stench', wings: a.look === 'sanctuary' ? this.hallow(left + (a.zone?.boost?.seconds ?? 0)) : null };
   }
 
   /** The healing goes on for a moment after the ground is no longer holy, and so do the wings. `seconds` is until its very end. */
@@ -912,7 +1424,7 @@ export class Magic {
     }
     if (orb) return;
     const hands = this.eyes.hands(f.caster);
-    if (!hands || BOWED.has(f.look) || f.look === 'quake' || f.look === 'swoop' || f.look === 'lance' || f.look === 'smite') return; // the lance sheds its own embers, see seraph.ts
+    if (!hands || BOWED.has(f.look) || f.look === 'buckshot' || f.look === 'lash' || f.look === 'bat' || f.look === 'quake' || f.look === 'glass' || f.look === 'windblade' || f.look === 'thrust' || f.look === 'swoop' || f.look === 'hook' || f.look === 'lance' || f.look === 'smite') return; // the lance sheds its own embers, see seraph.ts
     const [l, r] = hands;
     if (f.look === 'breath') {
       const wide = Math.min(0.75, 0.2 + f.age * 1.4);
@@ -961,18 +1473,19 @@ export class Magic {
   move(dt: number, blend: number) {
     for (const f of this.shots.values()) {
       const [x, z] = [f.from.x + (f.to.x - f.from.x) * blend, f.from.z + (f.to.z - f.from.z) * blend];
-      f.root.position.set(x, f.look === 'crescent' ? SLUNG : 2, z);
+      f.root.position.set(x, f.look === 'crescent' ? SLUNG : f.look === 'lash' ? 3.2 + 1.6 * Math.sin(Math.min(1, f.age * 4) * Math.PI) : 2, z);
       f.age += dt;
       if (f.start) {
         // It stays on the hand or the orb until its path has come that far, then goes down onto the path.
-        const [dx, dz] = [f.root.userData.dx as number, f.root.userData.dz as number];
+        const [dx, dz] = f.look === 'lash' ? [Math.sin(f.root.rotation.y), Math.cos(f.root.rotation.y)] : [f.root.userData.dx as number, f.root.userData.dz as number];
         const past = () => (x - f.start!.x) * dx + (z - f.start!.z) * dz;
         if (past() < 0) f.start = this.leaves(f) ?? f.start;
         f.root.position.lerpVectors(f.start, f.root.position.clone(), Math.min(1, Math.max(0, past() / 5)));
         // It crosses the whole map at the height of her hands.
         if (f.look === 'crescent') f.root.position.y = f.start.y;
+        if (f.look === 'lash') f.root.position.y = f.start.y + (3.2 - f.start.y) * Math.min(1, Math.max(0, past() / 7));
         // Arrows keep the height of the bow, and dip only a little.
-        if (BOWED.has(f.look) || f.look === 'smite') f.root.position.y = f.start.y - (f.start.y - 2.6) * Math.min(1, Math.max(0, past() / Math.min(f.range, 22)));
+        if (BOWED.has(f.look) || f.look === 'smite' || f.look === 'hook' || f.look === 'glass') f.root.position.y = f.start.y - (f.start.y - 2.6) * Math.min(1, Math.max(0, past() / Math.min(f.range, 22)));
         if (f.look === 'lance') {
           // Thrown like a javelin: it keeps the height of the hand and sinks only a little on its way.
           f.root.position.y = f.start.y - SINKS * Math.min(1, Math.max(0, past() / f.range));
@@ -980,12 +1493,23 @@ export class Magic {
         }
       }
       if (f.look === 'axe') f.ball.rotation.x += dt * 24;
+      else if (f.look === 'glass' && !f.waits) {
+        f.ball.rotation.x += dt * 30;
+        const p = f.root.position;
+        for (let n = f.root.visible ? f.drip.take(130, dt) : 0; n > 0; n--) this.fire.toss(p.x + jitter(0.35), p.y + jitter(0.5), p.z + jitter(0.35), jitter(1), jitter(1), jitter(1), { size: 0.3, life: 0.4, ramp: 'void', lift: 0 });
+      }
       else if (f.waits) this.gather(f, dt);
       else if (f.look === 'frost' || f.look === 'comet') this.freeze(f, dt);
       else if (f.star) {
         f.star.show(f.age);
         const [p, w] = [f.root.position, f.size * 0.4];
         for (let n = f.root.visible ? f.drip.take(170, dt) : 0; n > 0; n--) this.holy.rise(p.x + jitter(w), p.y + jitter(w), p.z + jitter(w), jitter(1.2), 0.45 + 0.4 * Math.random(), 0.15, 0.9, 6);
+      }
+      else if (f.ghost) {
+        f.ghost.gape(0.5 + 0.5 * Math.sin(f.age * 26));
+        f.ball.rotation.z = 0.25 * Math.sin(f.age * 13);
+        const p = f.root.position;
+        for (let n = f.root.visible && !f.waits ? f.drip.take(190, dt) : 0; n > 0; n--) this.fire.toss(p.x + jitter(0.6), p.y + jitter(0.6), p.z + jitter(0.6), jitter(1), 1.2 + jitter(1), jitter(1), { size: 0.45, life: 0.5, ramp: 'void', lift: 2 });
       }
       else if (f.look === 'crescent') this.trail(f, dt);
       else if (f.look === 'void' && f.root.visible) {
@@ -1016,6 +1540,9 @@ export class Magic {
       l.slashes?.move(this.eyes.axes(l.caster!), Math.min(1, l.age * 5, l.left * 4));
       l.flowers?.show(l.age, l.left);
       this.circle(l, dt);
+      if (l.stench && l.caster !== null) { const by = this.eyes.butcher(l.caster); if (by) by.spill = l.left; }
+      l.puddle?.move(dt);
+      l.stays?.move(dt, (l.left -= dt));
       if (l.plague && l.root.visible) this.miasma(l, dt);
       if (l.wings && l.root.visible) this.bless(l, dt);
       const sheds = l.whirls === 'in' && l.root.visible ? l.shed.take(55, dt) : 0;
@@ -1041,17 +1568,22 @@ export class Magic {
       }
     }
     this.holy.move(dt);
-    this.flashes = this.flashes.filter((f) => {
+    // One may set off another, which joins them afterwards.
+    const now = this.flashes;
+    this.flashes = [];
+    const go = now.filter((f) => {
       f.age += dt;
       f.show(Math.min(1, f.age / f.life));
       if (f.age < f.life) return true;
       this.covered = this.covered.filter((c) => c.flash !== f);
       this.halos = this.halos.filter((h) => h.flash !== f);
       this.crowns = this.crowns.filter((c) => c.flash !== f);
+      this.mantles = this.mantles.filter((c) => c.flash !== f);
       this.scene.remove(f.root);
       free(f.root);
       return false;
     });
+    this.flashes = [...go, ...this.flashes];
   }
 }
 

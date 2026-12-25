@@ -507,6 +507,7 @@ describe('levels and spells', () => {
     const { s, a, b } = duel();
     b.hp = 1;
     step(s, [cast('q', b.x, b.z)]);
+    runUntil(s, () => b.hp <= 0, 0.5);
     expect(b.hp).toBe(0);
     expect(s.players[0].level).toBeGreaterThan(1);
     expect(s.players[0].points).toBe(s.players[0].level);
@@ -522,7 +523,8 @@ describe('levels and spells', () => {
     run(s, SPELLS.q.cooldown[0]);
     b.hp = b.maxHp; b.x = -107; b.z = s.units[0].z - 5;
     step(s, [cast('q', b.x, b.z)]);
-    expect(b.maxHp - b.hp).toBeGreaterThan(SPELLS.q.hit.damage[0] - 5);
+    run(s, SPELLS.q.combo.at[0] + 0.1);
+    expect(b.maxHp - b.hp).toBeGreaterThan(SPELLS.q.hit.damage[0] / 3 - 5);
   });
   it('thrust reaches further than cleave', () => {
     const { s, a, b } = duel();
@@ -533,29 +535,32 @@ describe('levels and spells', () => {
     b.z = a.z - 14;
     b.hp = b.maxHp;
     step(s, [cast('w', b.x, b.z)]);
+    run(s, SPELLS.w.windup + 0.1);
     expect(b.hp).toBeLessThan(b.maxHp - 60);
   });
   it('dash moves quickly and stops at walls', () => {
     const { s, a } = duel();
     step(s, [cast('e', -90, -30)]);
-    run(s, 0.2);
+    run(s, 0.3);
     expect(a.x + 107).toBeCloseTo(SPELLS.e.dash[0], 0);
     s.players[0].cooldowns.e = 0;
     const edge = { x: -230, z: 222 };
     Object.assign(a, edge);
     step(s, [cast('e', -400, 222)]);
-    run(s, 0.2);
+    run(s, 0.4);
     expect(isBlocked(a)).toBe(false);
   });
   it('execute takes a fifth of full health, or everything below 35%', () => {
     const { s, b } = duel();
     step(s, [cast('r', b.x, b.z)]);
+    run(s, SPELLS.r.bites[0] + 0.05);
     expect(b.hp / b.maxHp).toBeCloseTo(0.8, 1);
     s.players[0].cooldowns.r = 0;
     s.players[0].busy = null;
     s.players[0].mana = HERO.mana;
     b.hp = b.maxHp * 0.34;
     step(s, [cast('r', b.x, b.z)]);
+    run(s, SPELLS.r.bites[0] + 0.05);
     expect(b.hp).toBe(0);
   });
 });

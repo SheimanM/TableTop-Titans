@@ -120,7 +120,7 @@ const UNIT = obj<UnitState>({
   repath: SECONDS, goal: maybe(POINT), cooldown: SECONDS, respawn: SECONDS,
   carry: maybe(obj({ res: word(RESOURCES), amount: num(0, 1000) })), returning: bool, working: bool, job: maybe(word(RESOURCES)), post: maybe(POINT),
   camp: maybe(int(0, CAMPS.length - 1)), target: maybe(ID), buffs,
-  dash: maybe(obj({ x: num(-1.01, 1.01), z: num(-1.01, 1.01), left: num(-1, 100), speed: num(0, 100), land: maybe(LAND) })), recall: SECONDS, revealed: SECONDS,
+  dash: maybe(obj({ x: num(-1.01, 1.01), z: num(-1.01, 1.01), left: num(-1, 100), speed: num(0, 100), land: maybe(LAND) })), recall: SECONDS, revealed: SECONDS, fired: int(0, 1),
   fx, warden: maybe(word(WARDEN_IDS)),
 });
 const BUILDING = obj<Of<'buildings'>>({
@@ -132,7 +132,7 @@ const PLAYER = obj<Of<'players'>>({
   id: OWNER, team: word(TEAMS), heroId: ID, training: list(SECONDS, 0, WORKER.max), upgrades: each(UPGRADE_KINDS, int(0, UPGRADE_MAX)),
   gathered: STOCK, spent: STOCK, kills: int(0, 1e6), deaths: int(0, 1e6), mana: num(0, 1e4),
   level: int(1, LEVEL_MAX), xp: num(0, 1e6), points: int(0, LEVEL_MAX), warden: word(WARDEN_IDS), spells: each(SLOTS, int(0, SPELL_RANKS)), cooldowns: each(SLOTS, SECONDS),
-  busy: maybe(obj({ slot: word(SLOTS), left: num(0, 10) })),
+  busy: maybe(obj({ slot: word(SLOTS), left: num(0, 10), prey: maybe(ID) })),
 });
 const STATE = obj<GameState>({
   tick: int(0, 1e8), nextId: ID, winner: maybe(word(TEAMS)), players: list(PLAYER, 1, 4), stock: each(TEAMS, STOCK),
@@ -161,9 +161,10 @@ export function isGameState(raw: unknown): raw is GameState {
   const made = (m: { player: number; slot: 'q' | 'w' | 'e' | 'r' }) => { const p = s.players[m.player]; return p && wardenOf(p.warden).abilities[m.slot]; };
   const throwable = (m: (typeof s.shots)[number]) => {
     const a = made(m);
-    return a?.shape?.kind === 'shot' ? m.wait <= (a.windup ?? 0) : (a?.shape?.kind === 'line' || a?.shape?.kind === 'nova') && m.wait > 0 && m.wait <= (a.windup ?? 0);
+    if (a?.shape?.kind === 'one') return !!a.shape.speed && m.wait <= (a.windup ?? 0);
+    return a?.shape?.kind === 'shot' ? m.wait <= (a.windup ?? 0) : (a?.shape?.kind === 'arc' || a?.shape?.kind === 'line' || a?.shape?.kind === 'nova') && m.wait > 0 && m.wait <= (a.windup ?? 0);
   };
-  if (!s.shots.every(throwable) || !s.zones.every((z) => (z.lands ? made(z)?.shape?.kind === 'area' || !!made(z)?.summon?.throw : !!made(z)?.zone))) return false;
+  if (!s.shots.every(throwable) || !s.zones.every((z) => (z.lands ? made(z)?.shape?.kind === 'area' || !!made(z)?.zone?.after : !!made(z)?.zone))) return false;
   const ownerFits = (t: { owner: number | null; team: string }) => t.owner === null || s.players[t.owner]?.team === t.team;
   return s.players.every((p, i) => p.id === i && (!p.busy || p.busy.left <= wardenOf(p.warden).abilities[p.busy.slot].takes) && s.units.some((u) => u.id === p.heroId && u.kind === 'hero' && u.owner === i && u.warden === p.warden))
     && s.units.every((u) => {

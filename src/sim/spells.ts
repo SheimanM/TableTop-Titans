@@ -14,6 +14,8 @@ import { PET_GROWTH, wardenOf, type Ability, type Boost, type FxKind, type Hit, 
 const PUSH_SPEED = 45;
 /** How far lightning and spirits leap to the next enemy. */
 const JUMP = 9;
+/** How far something flies after someone before it gives up. */
+const CHASE = 90;
 /** How far beside someone the pointer may be and still mean them. */
 const NEARBY = 4;
 
@@ -71,8 +73,9 @@ function applyHit(s: GameState, by: Unit, t: Unit, hit: Hit, rank: number, from:
   const damage = (hit.damage?.[i] ?? 0) * counter('hero', t.kind) + (hit.share ?? 0) * t.maxHp + (hit.missing?.[i] ?? 0) * (t.maxHp - t.hp);
   // The killing blow ignores armor.
   if (hit.below && t.hp < t.maxHp * hit.below) blow(by, t, Infinity);
+  else if (hit.dooms) give(t, 'doom', hit.dooms, damage, by.id);
   else if (damage) strike(s, by, t, damage, false, hit.drain);
-  if (hit.stun) give(t, 'stun', hit.stun[i]);
+  if (hit.stun) give(t, 'stun', hit.stun[i], 1, by.id);
   if (hit.root) give(t, 'root', hit.root[i]);
   if (hit.silence) give(t, 'silence', hit.silence[i]);
   if (hit.slow) give(t, 'slow', hit.slow.seconds, hit.slow.by);
@@ -85,11 +88,15 @@ function applyHit(s: GameState, by: Unit, t: Unit, hit: Hit, rank: number, from:
   if (left > 0.1 && d > 0.01) t.dash = { x: ((t.x - from.x) / d) * away, z: ((t.z - from.z) / d) * away, left, speed: PUSH_SPEED, land: null };
 }
 
-/** Burning goes on wherever the one who lit it is. */
+/** Burning goes on wherever the one who lit it is, and so does the wait for lightning. */
 function runBurns(s: GameState) {
   for (const u of s.units) {
     const by = u.fx.burn && isAlive(u) ? unitById(s, u.fx.burn.by) : undefined;
     if (by) blow(by, u, u.fx.burn!.power * DT);
+    // The cloud above them lets go in the last step before it is gone.
+    const doom = u.fx.doom;
+    const storm = doom && isAlive(u) && doom.left > DT * 0.5 && doom.left <= DT * 1.5 ? unitById(s, doom.by) : undefined;
+    if (storm) strike(s, storm, u, doom!.power, false);
   }
 }
 
@@ -139,7 +146,6 @@ export function shapeHits(s: GameState, hero: Unit, shape: Shape, aim: Point): U
     });
     case 'area': return inside(foes, reachTo(hero, aim, shape.range), shape.radius);
     case 'nova': return inside(foes, hero, shape.radius);
-    case 'everywhere': return foes.filter((o) => o.kind === 'hero' && canSee(s, hero.team, o));
     case 'one': {
       const first = aimedEnemy(s, hero, aim, shape.range);
       const chain = first ? [first] : [];
@@ -157,7 +163,81 @@ export function shapeHits(s: GameState, hero: Unit, shape: Shape, aim: Point): U
 // ---------------------------------------------------------------- casting
 
 /** Gathering an ability that is about to leave their hands. They stand still for it. */
-export const isWindingUp = (s: GameState, u: Unit) => s.shots.some((m) => m.by === u.id && m.wait > 0);
+export const isWindingUp = (s: GameState, u: Unit) =>
+  s.shots.some((m) => m.by === u.id && m.wait > 0) || (u.kind === 'hero' && s.players[u.owner!].busy?.prey != null);
+
+/** Three swings and a bash, each where they face by then. A stunned arm hits nobody. */
+function runCombo(s: GameState, p: Player, a: Ability, rank: number) {
+  const hero = unitById(s, p.heroId);
+  if (!hero || !isAlive(hero) || has(hero, 'stun') || a.shape?.kind !== 'arc') return;
+  const { at, bash } = a.combo!;
+  const age = a.takes - p.busy!.left;
+  const due = (t: number) => age < t - 1e-9 && age + DT >= t - 1e-9;
+  const ahead = { x: hero.x + Math.sin(hero.facing), z: hero.z + Math.cos(hero.facing) };
+  const share = a.hit!.damage!.map((d) => d / at.length) as unknown as Hit['damage'];
+  if (at.some(due)) for (const o of shapeHits(s, hero, a.shape, ahead)) applyHit(s, hero, o, { ...a.hit, damage: share }, rank, hero);
+  if (due(bash.at)) for (const o of shapeHits(s, hero, { kind: 'arc', range: bash.range, arc: bash.arc }, ahead)) applyHit(s, hero, o, bash.hit, rank, hero);
+}
+
+/** Call each tick while an ability is going on: whoever is being bitten loses their share at each bite. */
+export function runBites(s: GameState, p: Player) {
+  const { slot, left, prey } = p.busy!;
+  const a = abilityOf(p, slot);
+  if (a.combo) return runCombo(s, p, a, p.spells[slot]);
+  if (prey === null) return;
+  const hero = unitById(s, p.heroId);
+  if (a.pounce) { if (hero && isAlive(hero)) feast(s, p, hero, a, a.takes - left, prey); return; }
+  const target = unitById(s, prey);
+  const age = a.takes - left;
+  // Damage counts at the end of a step, so whether it ended them shows one step later.
+  if (a.resets && target?.kind === 'hero' && !isAlive(target) && a.bites!.some((at) => Math.abs(age - DT - at) <= DT)) {
+    p.cooldowns[slot] = 0;
+    s.events.push({ type: 'reset', player: p.id, spell: slot, target: target.id, x: target.x, z: target.z });
+  }
+  // Those who can't be held may walk away from it. What isn't meant to hold them finds them anywhere.
+  if (!hero || !isAlive(hero) || !target || !isAlive(target) || a.shape?.kind !== 'one' || (!!a.hit!.stun && dist(hero, target) - radiusOf(target) - radiusOf(hero) > a.shape.range + 2)) { p.busy!.prey = null; return; }
+  const { damage, share, below, drain } = a.hit!;
+  const each: Hit = a.behind || a.late ? a.hit! : { damage: damage?.map((d) => d / a.bites!.length) as unknown as Hit['damage'], share: share && share / a.bites!.length, below, drain };
+  for (const at of a.bites!) if (age < at - 1e-9 && age + DT >= at - 1e-9) applyHit(s, hero, target, each, p.spells[slot], hero);
+}
+
+/** The one someone leaps to by themselves: the nearest warden in reach, or else the nearest of the others. */
+export function pouncedOn(s: GameState, hero: Unit, reach: number): Unit | undefined {
+  const far = (o: Unit) => dist(o, hero) - radiusOf(o) - HERO.radius;
+  return foesOf(s, hero).filter((o) => far(o) < reach && canSee(s, hero.team, o))
+    .sort((a, b) => Number(b.kind === 'hero') - Number(a.kind === 'hero') || far(a) - far(b))[0];
+}
+
+/** After the leap everyone around loses a share at each bite, also when the one he drinks from is gone. */
+function feast(s: GameState, p: Player, hero: Unit, a: Ability, age: number, prey: number) {
+  const rank = p.spells[p.busy!.slot];
+  const n = a.bites!.findIndex((at) => age < at - 1e-9 && age + DT >= at - 1e-9);
+  if (n < 0 || a.shape?.kind !== 'nova') return;
+  const target = unitById(s, prey);
+  if (n === 0 && target && isAlive(target) && dist(target, hero) - radiusOf(target) < a.shape.radius) give(target, 'stun', a.pounce!.holds, 1, hero.id);
+  const each: Hit = { ...a.hit, damage: a.hit!.damage?.map((d) => d / a.bites!.length) as unknown as Hit['damage'] };
+  for (const o of shapeHits(s, hero, a.shape, hero)) applyHit(s, hero, o, each, rank, hero);
+}
+
+/** Where someone in the air comes down: beside the one they leapt at, on the side they came from. */
+export function trackPrey(s: GameState, u: Unit, d: NonNullable<Unit['dash']>) {
+  const p = u.kind === 'hero' ? s.players[u.owner!] : null;
+  const a = p?.busy && abilityOf(p, p.busy.slot);
+  if (!a?.pounce || p!.busy!.prey === null) return;
+  const down = a.pounce.down - (a.takes - p!.busy!.left);
+  const prey = unitById(s, p!.busy!.prey);
+  if (down <= 1e-9 || !prey || !isAlive(prey)) return;
+  const far = dist(u, prey);
+  const gap = radiusOf(prey) + HERO.radius + 0.5;
+  const side = far > 0.01 ? { x: (u.x - prey.x) / far, z: (u.z - prey.z) / far } : { x: -Math.sin(u.facing), z: -Math.cos(u.facing) };
+  const at = far <= gap ? u : nearestFree({ x: prey.x + side.x * gap, z: prey.z + side.z * gap });
+  const left = dist(u, at);
+  face(u, prey);
+  d.x = left > 0.01 ? (at.x - u.x) / left : 0;
+  d.z = left > 0.01 ? (at.z - u.z) / left : 0;
+  d.left = left;
+  d.speed = left / Math.max(DT, down);
+}
 
 export const stillBusy = (p: Player) => `${abilityOf(p, p.busy!.slot).name} is not finished yet`;
 
@@ -171,31 +251,35 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   if (hero.dash) return;
   if (has(hero, 'stun')) return refuse('Stunned');
   if (has(hero, 'silence')) return refuse('Silenced');
-  if (has(hero, 'root') && (a.dash || a.blink || a.leap)) return refuse('Something holds your feet');
+  if (has(hero, 'root') && (a.dash || a.blink || a.leap || a.behind || a.pounce)) return refuse('Something holds your feet');
   if (p.cooldowns[slot] > 0) return refuse(`${a.name} is not ready`);
   if (p.mana < a.mana) return refuse('Not enough mana');
-  const chosen = shape?.kind === 'one' || shape?.kind === 'everywhere' ? shapeHits(s, hero, shape, aim) : null;
-  if (chosen && !chosen.length) return refuse(shape!.kind === 'one' ? 'No enemy there in reach' : 'No enemy warden in sight');
+  const pounced = a.pounce && pouncedOn(s, hero, a.pounce.reach);
+  const chosen = a.pounce ? (pounced ? [pounced] : []) : shape && (shape.kind === 'one' || a.hit?.dooms) ? shapeHits(s, hero, shape, aim) : null;
+  if (chosen && !chosen.length) return refuse(shape!.kind === 'one' ? 'No enemy there in reach' : 'No enemy close enough');
   const friend = typeof a.gives === 'object' && 'friend' in a.gives ? aimedFriend(s, hero, aim, a.gives.friend) : null;
 
   p.mana -= a.mana;
   p.cooldowns[slot] = a.cooldown[rank - 1];
-  p.busy = { slot, left: a.takes };
-  if (friend !== hero && a.gives !== 'self') face(hero, chosen?.[0] ?? friend ?? aim);
+  p.busy = { slot, left: a.takes, prey: a.bites ? chosen![0].id : null };
+  if (friend !== hero && a.gives !== 'self') face(hero, ((shape?.kind === 'one' || a.pounce) && chosen?.[0]) || friend || aim);
   if ((a.dash && !a.sidestep) || a.blink || a.leap) face(hero, aim);
   delete hero.fx.hidden;
   if (a.hit || a.zone?.hit || a.summon) hero.revealed = REVEAL_SECONDS;
   const start = { x: hero.x, z: hero.z };
-  const to = chosen?.[0] ?? friend ?? aim;
+  const to = ((shape?.kind === 'one' || a.pounce) && chosen?.[0]) || friend || aim;
   s.events.push({ type: 'cast', player: p.id, spell: slot, rank, x: hero.x, z: hero.z, facing: hero.facing, to: { x: to.x, z: to.z } });
 
   const made = { by: hero.id, player: p.id, slot, rank };
   const moves = !!(a.dash || a.blink);
   // Those that strike where they land stop at the pointer. The others always go all the way.
   const lands = shape?.kind === 'nova' && !shape.start;
-  const far = a.dash ? (lands ? Math.min(a.dash[rank - 1], Math.max(1, dist(start, aim))) : a.dash[rank - 1]) : 0;
-  if (shape && a.hit) {
-    if (shape.kind === 'shot' || ((shape.kind === 'line' || shape.kind === 'nova') && a.windup)) {
+  const far = a.dash ? (lands && !a.rams ? Math.min(a.dash[rank - 1], Math.max(1, dist(start, aim))) : a.dash[rank - 1]) : 0;
+  if (pounced) {
+    hero.dash = { x: 0, z: 0, speed: 0, left: 0, land: null }; // see trackPrey()
+    s.events.push({ type: 'zap', player: p.id, spell: slot, x: hero.x, z: hero.z, to: { x: pounced.x, z: pounced.z } });
+  } else if (shape && a.hit) {
+    if (shape.kind === 'shot' || ((shape.kind === 'arc' || shape.kind === 'line' || shape.kind === 'nova') && a.windup)) {
       const [dx, dz] = aheadOf(hero, aim);
       const { count, arc } = (shape.kind === 'shot' && shape.fan) || { count: 1, arc: 0 };
       for (let i = 0; i < count; i++) {
@@ -203,6 +287,9 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
         const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
         s.shots.push({ id: s.nextId++, ...made, x: hero.x, z: hero.z, dx: dx * cos + dz * sin, dz: dz * cos - dx * sin, left: shape.kind === 'nova' ? far : shape.range, wait: a.windup ?? 0, hit: [] });
       }
+    } else if (shape.kind === 'one' && shape.speed) {
+      const [dx, dz] = aheadOf(hero, chosen![0]);
+      s.shots.push({ id: s.nextId++, ...made, x: hero.x, z: hero.z, dx, dz, left: CHASE, wait: a.windup ?? 0, hit: [chosen![0].id] });
     } else if (shape.kind === 'area') {
       const at = a.leap ? nearestFree(reachTo(hero, aim, shape.range)) : reachTo(hero, aim, shape.range);
       s.zones.push({ id: s.nextId++, ...made, x: at.x, z: at.z, lands: true, left: shape.delay, wait: 0 });
@@ -210,10 +297,10 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
         const d = dist(hero, at);
         hero.dash = { x: d > 0.01 ? (at.x - hero.x) / d : 0, z: d > 0.01 ? (at.z - hero.z) / d : 0, speed: d / (shape.delay - a.leap), left: d, land: null };
       }
-    } else if (shape.kind !== 'nova' || !moves || shape.start) {
+    } else if (!a.combo && (shape.kind !== 'nova' || !moves || shape.start)) {
       let from: Point = start;
       for (const o of shapeHits(s, hero, shape, aim)) {
-        applyHit(s, hero, o, a.hit, rank, hero);
+        applyHit(s, hero, o, a.behind || a.late ? {} : a.bites ? { ...a.hit, damage: undefined, share: undefined, below: undefined } : a.hit, rank, hero);
         if (shape.kind === 'one') s.events.push({ type: 'zap', player: p.id, spell: slot, x: from.x, z: from.z, to: { x: o.x, z: o.z } });
         from = { x: o.x, z: o.z };
       }
@@ -224,9 +311,10 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
     else if (friend) boost(friend, a.boost, rank);
     else if (typeof a.gives === 'object' && 'friends' in a.gives) for (const o of friendsNear(s, hero, hero, a.gives.friends)) boost(o, a.boost, rank);
   }
-  if (a.zone) {
+  // What comes down first lies there from then on. See runZones().
+  if (a.zone && shape?.kind !== 'area') {
     const at = a.zone.range ? reachTo(hero, aim, a.zone.range) : start;
-    s.zones.push({ id: s.nextId++, ...made, x: at.x, z: at.z, lands: false, left: a.zone.seconds, wait: 0 });
+    s.zones.push({ id: s.nextId++, ...made, x: at.x, z: at.z, lands: !!a.zone.after, left: a.zone.after ?? a.zone.seconds, wait: 0 });
   }
   // With a windup they set off when that is over. See runShots().
   const [ax, az] = a.sidestep && dist(hero, aim) > 0.01 ? aheadOf(hero, aim) : [Math.sin(hero.facing), Math.cos(hero.facing)];
@@ -237,22 +325,29 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
     setOrder(hero, { kind: 'idle' });
     if (shape?.kind === 'nova') landDash(s, hero, slot, rank);
   }
-  if (a.summon?.throw) s.zones.push({ id: s.nextId++, ...made, ...nearestFree(reachTo(hero, aim, a.summon.throw.range)), lands: true, left: a.summon.throw.delay, wait: 0 });
-  else if (a.summon) callPets(s, hero, a.summon, rank);
+  if (a.behind) {
+    const [prey, [dx, dz]] = [chosen![0], aheadOf(start, chosen![0])];
+    const gap = radiusOf(prey) + HERO.radius + 0.6;
+    // Against a wall there may be no room behind them.
+    const at = [gap, -gap].map((d) => ({ x: prey.x + dx * d, z: prey.z + dz * d })).find((p) => !isBlocked(p)) ?? nearestFree(prey);
+    if (!isBlocked(at)) { hero.x = at.x; hero.z = at.z; }
+    face(hero, prey);
+    setOrder(hero, { kind: 'attack', target: prey.id });
+  }
+  if (a.summon) callPets(s, hero, a.summon, rank);
 }
 
-/** `at` is where the only one of them comes down. Otherwise they appear around the caster. */
-function callPets(s: GameState, hero: Unit, { kind, count, seconds }: NonNullable<Ability['summon']>, rank: number, at?: Point) {
+/** They appear around the caster. */
+function callPets(s: GameState, hero: Unit, { kind, count, seconds }: NonNullable<Ability['summon']>, rank: number) {
   // A second call replaces the first.
   for (const u of s.units) if (u.kind === kind && u.owner === hero.owner) u.hp = 0;
   const n = count[rank - 1];
   for (let i = 0; i < n; i++) {
     const turn = hero.facing + (n === 1 ? 0 : ((i + 0.5) / n - 0.5) * Math.PI * (n > 2 ? 2 : 1));
-    const u = addUnit(s, kind, hero.team, hero.owner!, nearestFree(at ?? { x: hero.x + Math.sin(turn) * 4, z: hero.z + Math.cos(turn) * 4 }));
+    const u = addUnit(s, kind, hero.team, hero.owner!, nearestFree({ x: hero.x + Math.sin(turn) * 4, z: hero.z + Math.cos(turn) * 4 }));
     const size = 1 + (rank - 1) * PET_GROWTH;
     u.hp = u.maxHp = Math.round(u.maxHp * size);
     u.facing = turn;
-    if (at) u.cooldown = 0.5; // it finds its feet first
     give(u, 'life', seconds);
     if (rank > 1) give(u, 'rage', seconds, size - 1);
   }
@@ -273,9 +368,39 @@ export function landDash(s: GameState, hero: Unit, slot: Slot, rank: number) {
 export function leapOf(s: GameState, u: Unit): { off: number; down: number } | null {
   const busy = u.kind === 'hero' ? s.players[u.owner!].busy : null;
   const a = busy && abilityOf(s.players[u.owner!], busy.slot);
-  if (!a?.leap || a.shape?.kind !== 'area') return null;
+  if (!a) return null;
   const age = a.takes - busy!.left;
+  if (a.pounce) return age < a.pounce.down ? { off: a.pounce.off - age, down: a.pounce.down - age } : null;
+  if (!a.leap || a.shape?.kind !== 'area') return null;
   return { off: a.leap - age, down: a.shape.delay - age };
+}
+
+/** Whether someone rushing along `d` has just met an enemy warden or boss. */
+export function rammed(s: GameState, u: Unit, d: NonNullable<Unit['dash']>): boolean {
+  if (!d.land || !abilityOf(s.players[u.owner!], d.land.slot).rams) return false;
+  return foesOf(s, u).some((o) => (o.kind === 'hero' || isBoss(o.kind)) && dist(o, u) < radiusOf(o) + radiusOf(u) + 0.6 && (o.x - u.x) * d.x + (o.z - u.z) * d.z > 0);
+}
+
+/** Flies after the last one in `hit`, strikes them and goes on to the next. False once it is done. */
+function hunt(s: GameState, hero: Unit, m: GameState['shots'][number], speed: number, jumps: number, hit: Hit): boolean {
+  const next = () => foesOf(s, hero).filter((o) => !m.hit.includes(o.id) && dist(o, m) < JUMP && canSee(s, hero.team, o)).sort((a, b) => dist(a, m) - dist(b, m))[0];
+  const prey = unitById(s, m.hit[m.hit.length - 1]);
+  const lost = !prey || !isAlive(prey);
+  const far = lost ? 0 : dist(prey, m);
+  if (!lost && far > speed * DT) {
+    [m.dx, m.dz] = [(prey.x - m.x) / far, (prey.z - m.z) / far];
+    m.x += m.dx * speed * DT;
+    m.z += m.dz * speed * DT;
+    m.left -= speed * DT;
+    return m.left > 0;
+  }
+  if (!lost) {
+    [m.x, m.z] = [prey.x, prey.z];
+    applyHit(s, hero, prey, hit, m.rank, hero);
+  }
+  const after = m.hit.length > jumps ? undefined : next();
+  if (after) m.hit.push(after.id);
+  return !!after;
 }
 
 export function runShots(s: GameState) {
@@ -296,8 +421,9 @@ export function runShots(s: GameState) {
         return false;
       }
       s.events.push({ type: 'boom', player: m.player, spell: m.slot, x: m.x, z: m.z });
-      if (shape?.kind === 'line' || shape?.kind === 'nova') for (const o of shapeHits(s, hero, shape, { x: m.x + m.dx, z: m.z + m.dz })) applyHit(s, hero, o, hit, m.rank, hero);
+      if (shape?.kind === 'arc' || shape?.kind === 'line' || shape?.kind === 'nova') for (const o of shapeHits(s, hero, shape, { x: m.x + m.dx, z: m.z + m.dz })) applyHit(s, hero, o, hit, m.rank, hero);
     }
+    if (shape?.kind === 'one' && shape.speed) return hunt(s, hero, m, shape.speed, shape.jumps ?? 0, hit);
     if (shape?.kind !== 'shot') return false;
     const go = Math.min(m.left, shape.speed * DT);
     const met = foesOf(s, hero).filter((o) => !shape.wardens || o.kind === 'hero').map((o) => ({ o, ahead: (o.x - m.x) * m.dx + (o.z - m.z) * m.dz, off: Math.abs((o.x - m.x) * m.dz - (o.z - m.z) * m.dx), r: radiusOf(o) }))
@@ -325,8 +451,13 @@ export function runZones(s: GameState) {
       if (z.left > 1e-9) return true;
       s.events.push({ type: 'boom', player: z.player, spell: z.slot, x: z.x, z: z.z });
       if (a.shape?.kind === 'area' && a.hit) for (const o of inside(foesOf(s, hero), z, a.shape.radius)) applyHit(s, hero, o, a.hit, z.rank, z);
-      if (a.summon) callPets(s, hero, a.summon, z.rank, z);
-      return false;
+      if (!a.zone) return false;
+      // What it leaves behind begins now.
+      z.id = s.nextId++;
+      z.lands = false;
+      z.left = a.zone.seconds;
+      if (a.zone.after && a.zone.hit) z.wait = a.zone.every; // whoever is under it sees it coming
+      return true;
     }
     if (!a.zone) return false;
     if (!a.zone.range) {
@@ -362,6 +493,7 @@ export function thinkPet(s: GameState, u: Unit) {
 /** Kept here for the computer players: whether an ability is meant for enemies, and how far it reaches. */
 export function reachOf(a: Ability): number {
   const shape = a.shape;
+  if (a.pounce) return a.pounce.reach;
   if (shape && 'range' in shape) return shape.range + (shape.kind === 'area' ? shape.radius : 0);
   const moves = a.dash?.[0] ?? a.blink?.[0] ?? 0;
   if (shape?.kind === 'nova') return shape.radius + (shape.start ? 0 : moves);
