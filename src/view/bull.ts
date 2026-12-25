@@ -94,7 +94,7 @@ class Furrow {
     const index: number[] = [];
     for (let i = 1; i < BITS; i++) for (let k = 0; k < 3; k++) { const [p, q] = [(i - 1) * 4 + k, i * 4 + k]; index.push(p, q, p + 1, q, q + 1, p + 1); }
     geo.setIndex(index);
-    this.groove = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    this.groove = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, forceSinglePass: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
     this.crumbs.setColorAt(0, GLOW);
     this.crumbs.count = 0; // nothing to see before the first step, as in the portraits
     this.crumbs.castShadow = true;
@@ -196,7 +196,7 @@ export class Bull {
     this.head = body.getObjectByName('head')!;
     const bones = skin.skeleton.bones;
     this.hammer = study(skin, bones.indexOf(this.hand as THREE.Bone));
-    this.mark = new THREE.Mesh(this.hammer.mark, new THREE.MeshBasicMaterial({ transparent: true, side: THREE.DoubleSide, toneMapped: false }));
+    this.mark = new THREE.Mesh(this.hammer.mark, new THREE.MeshBasicMaterial({ transparent: true, forceSinglePass: true, side: THREE.DoubleSide, toneMapped: false }));
     this.halo.position.copy(this.hammer.middle);
     this.hand.add(this.mark, this.halo, this.arcs);
     const seen = skin.skeleton.boneInverses[bones.indexOf(this.head as THREE.Bone)].clone().multiply(skin.bindMatrix);
@@ -238,7 +238,8 @@ export class Bull {
     this.hand.updateWorldMatrix(true, false);
     this.hand.localToWorld(spot.copy(this.hammer.middle));
     const [x, z] = [spot.x, spot.z];
-    const low = moving && !down && HOOVES.furrow ? Math.min(...this.hammer.stone.map((p) => this.hand.localToWorld(spot.copy(p)).y)) : 9e9;
+    let low = 9e9;
+    if (moving && !down && HOOVES.furrow) for (const p of this.hammer.stone) low = Math.min(low, spot.copy(p).applyMatrix4(this.hand.matrixWorld).y);
     const base = this.body.getWorldPosition(spot).y;
     const drags = low - base < 0.07 * unit;
     this.furrow.plow(x, z, drags, unit);

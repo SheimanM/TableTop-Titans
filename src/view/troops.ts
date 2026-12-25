@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import simplerModels from '../assets/simpler.bin.gz?inline';
+import type { Army } from './army';
 import { Detail, castSimply, readSimpler } from './lod';
 import footman from '../assets/footman.glb.gz?inline';
 import dreadsworn from '../assets/dreadsworn.glb.gz?inline';
@@ -452,6 +453,7 @@ export class Troop3D {
   private upper = false;
   private skin: THREE.SkinnedMesh | null = null;
   private whole: THREE.BufferGeometry | null = null;
+  private enlisted = false;
   private blaze: THREE.SkinnedMesh | null = null;
   private lights = 0;
   private hard = false;
@@ -900,7 +902,16 @@ export class Troop3D {
     this.whole = this.skin.geometry;
     this.skin.geometry = detail.level(level);
   }
+  /** Lets an army draw a foot soldier, if they look like all the others. */
+  enlist(army: Army) {
+    if (this.look.spells || !this.skin?.visible || !this.whole || !Object.values(skins.soldiers).includes(this.skin.material as THREE.MeshStandardMaterial)) return;
+    army.add(this.skin);
+    this.skin.visible = false;
+    this.enlisted = true;
+  }
   restore() {
+    if (this.enlisted) this.skin!.visible = true;
+    this.enlisted = false;
     if (this.whole) this.skin!.geometry = this.whole;
     this.whole = null;
   }

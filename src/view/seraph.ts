@@ -14,7 +14,7 @@ export const GRACES = {
   /** She breaks into light and feathers when she falls. The move for it is `falls` in LOOKS. */ parting: true,
 };
 const shine = (color: number, opacity: number, back = true) =>
-  new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: back ? THREE.DoubleSide : THREE.FrontSide, toneMapped: false });
+  new THREE.MeshBasicMaterial({ color, transparent: true, forceSinglePass: true, opacity, depthWrite: false, side: back ? THREE.DoubleSide : THREE.FrontSide, toneMapped: false });
 
 // ---------------------------------------------------------------- wings
 

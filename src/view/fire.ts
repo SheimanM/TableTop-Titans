@@ -248,6 +248,7 @@ export function blazeAround(body: THREE.SkinnedMesh): THREE.SkinnedMesh {
   shell.quaternion.copy(body.quaternion);
   shell.scale.copy(body.scale);
   shell.frustumCulled = false;
+  shell.boundingSphere = body.boundingSphere; // or three.js goes through every point to find it
   shell.raycast = () => {};
   body.parent!.add(shell);
   return shell;

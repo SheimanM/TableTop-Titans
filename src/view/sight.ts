@@ -44,6 +44,8 @@ export class TeamSight {
   private team: Team = 'good';
   private state: GameState | null = null;
   private lastLook = -REFRESH;
+  /** Whether any of it still has to change. */
+  private fading = true;
   private goal = new Uint8Array(SIGHT_SIZE * SIGHT_SIZE);
   private shown = new Float32Array(SIGHT_SIZE * SIGHT_SIZE);
   private bytes = new Uint8Array(SIGHT_SIZE * SIGHT_SIZE);
@@ -89,6 +91,7 @@ export class TeamSight {
 
   private look(state: GameState) {
     this.lastLook = state.tick;
+    this.fading = true;
     this.goal.fill(0);
     for (const v of viewersOf(state, this.team)) {
       const [cx, cz] = [v.square % SIGHT_SIZE, Math.floor(v.square / SIGHT_SIZE)];
@@ -114,11 +117,17 @@ export class TeamSight {
 
   /** Fade towards what is seen now, so the edge of the fog glides. */
   fade(dt: number) {
+    if (!this.fading) return;
     const ease = 1 - Math.exp(-dt * 7);
+    let most = 0;
     for (let i = 0; i < this.goal.length; i++) {
-      this.shown[i] += (this.goal[i] - this.shown[i]) * ease;
+      const left = this.goal[i] - this.shown[i];
+      if (!left) continue;
+      most = Math.max(most, Math.abs(left));
+      this.shown[i] = Math.abs(left) < 0.004 ? this.goal[i] : this.shown[i] + left * ease;
       this.bytes[i] = this.shown[i] * 255;
     }
     this.map.needsUpdate = true;
+    this.fading = most > 0;
   }
 }

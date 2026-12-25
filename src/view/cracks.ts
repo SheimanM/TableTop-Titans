@@ -69,7 +69,7 @@ export function splitGround(shape: Split) {
     }
     pieces.sort((a, b) => a.far - b.far);
     const geo = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pieces.flatMap((p) => p.spots), 3));
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, forceSinglePass: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
     return { mesh, paint: mesh.material, open: (reach: number) => geo.setDrawRange(0, pieces.filter((p) => p.far <= reach).length * 6) };
   };
   const dark = strip(1, 0.2, DARK);

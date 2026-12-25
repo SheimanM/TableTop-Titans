@@ -2,7 +2,6 @@
 // high ground everywhere else.
 
 import * as THREE from 'three';
-import { castSimply, split } from './lod';
 import {
   BASES, FORT, FORTS, GATE_SITES, HALF, HALFWAY_SITES, NODES, PLOTS, TOWER_SITES, dist, distToLine, groundAt, openness, type Ground, type Point,
 } from '../sim/map';
@@ -14,6 +13,7 @@ const SIZE = HALF * 2;
 const TILE = 50;
 /** Where the sun stands, seen from what it shines on. */
 export const SUN = new THREE.Vector3(-45, 85, 30);
+const SHADOW_ONLY = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 
 /** Paved circles: where the bases, towers and plots stand. The fountains bring their own floor. */
 const DISCS = [
@@ -164,6 +164,9 @@ export class Terrain {
     map.anisotropy = 8;
     const material = fogged(new THREE.MeshStandardMaterial({ map, roughness: 1, flatShading: true }));
     const group = new THREE.Group();
+    // Only slopes that face away from the sun cast a shadow, and most of the board is flat. Those few are one shape.
+    const dark: number[] = [];
+    const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     for (let tz = -HALF; tz < HALF; tz += TILE) {
       for (let tx = -HALF; tx < HALF; tx += TILE) {
         const geo = new THREE.PlaneGeometry(TILE, TILE, TILE, TILE).rotateX(-Math.PI / 2).translate(tx + TILE / 2, 0, tz + TILE / 2);
@@ -176,20 +179,22 @@ export class Terrain {
         }
         geo.computeBoundingSphere();
         const mesh = new THREE.Mesh(geo, material);
-        mesh.castShadow = mesh.receiveShadow = true;
-        // Only slopes that face away from the sun cast a shadow, and most of the board is flat.
-        const all = [...geo.index!.array];
-        const dark: number[] = [];
-        for (let i = 0; i < all.length; i += 3) {
-          const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(p, all[i + k]));
-          if (b.sub(a).cross(c.sub(a)).dot(SUN) < 0) dark.push(all[i], all[i + 1], all[i + 2]);
+        mesh.receiveShadow = true;
+        const { array } = geo.index!;
+        for (let i = 0; i < array.length; i += 3) {
+          a.fromBufferAttribute(p, array[i]);
+          b.fromBufferAttribute(p, array[i + 1]);
+          c.fromBufferAttribute(p, array[i + 2]);
+          const corners = [...a, ...b, ...c];
+          if (b.sub(a).cross(c.sub(a)).dot(SUN) < 0) dark.push(...corners);
         }
-        geo.setIndex([...all, ...dark]);
-        split(geo, all.length);
-        castSimply(mesh);
         group.add(mesh);
       }
     }
+    const caster = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(dark, 3)), SHADOW_ONLY);
+    caster.castShadow = true;
+    caster.raycast = () => {};
+    group.add(caster);
     return group;
   }
 

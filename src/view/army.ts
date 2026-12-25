@@ -1,0 +1,111 @@
+// Draws all foot soldiers of a side in one go, each in a pose of their own. The usual way asks the graphics card
+// for every single one, twice, and hands over their bones one by one.
+
+import * as THREE from 'three';
+import { castSimply } from './lod';
+
+const START = 32;
+/** A matrix without its last row, which is always 0 0 0 1. */
+const TEXELS = 3;
+
+const POSE = /* glsl */`
+  attribute vec4 skinIndex;
+  attribute vec4 skinWeight;
+  uniform highp sampler2D poses;
+  mat4 bone(float n) {
+    ivec2 at = ivec2(int(n) * ${TEXELS}, gl_InstanceID);
+    vec4 x = texelFetch(poses, at, 0), y = texelFetch(poses, at + ivec2(1, 0), 0), z = texelFetch(poses, at + ivec2(2, 0), 0);
+    return transpose(mat4(x, y, z, vec4(0.0, 0.0, 0.0, 1.0)));
+  }
+`;
+
+/** Makes a paint bend whoever wears it by the row of `poses` that is theirs. */
+function posed<T extends THREE.Material>(paint: T, poses: { value: THREE.DataTexture }): T {
+  const before = paint.onBeforeCompile;
+  paint.onBeforeCompile = (shader, renderer) => {
+    before.call(paint, shader, renderer);
+    shader.uniforms.poses = poses;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${POSE}`)
+      .replace('#include <skinbase_vertex>', 'mat4 pose = bone(skinIndex.x) * skinWeight.x + bone(skinIndex.y) * skinWeight.y + bone(skinIndex.z) * skinWeight.z + bone(skinIndex.w) * skinWeight.w;')
+      .replace('#include <skinnormal_vertex>', 'objectNormal = mat3(pose) * objectNormal;')
+      .replace('#include <skinning_vertex>', 'transformed = (pose * vec4(transformed, 1.0)).xyz;');
+  };
+  paint.customProgramCacheKey = () => `posed ${before}`;
+  return paint;
+}
+
+const world = new THREE.Matrix4();
+
+/** Everyone with the same body and paint. */
+class Rank {
+  private readonly bones: number;
+  private room = 0;
+  private poses = { value: null as unknown as THREE.DataTexture };
+  private rows!: Float32Array;
+  private readonly geo = new THREE.InstancedBufferGeometry();
+  private readonly mesh: THREE.Mesh;
+  private n = 0;
+
+  constructor(scene: THREE.Scene, like: THREE.SkinnedMesh) {
+    this.bones = like.skeleton.bones.length;
+    this.grow(START);
+    this.geo.attributes = like.geometry.attributes;
+    this.geo.setIndex(like.geometry.index);
+    this.geo.drawRange = like.geometry.drawRange;
+    this.geo.userData = like.geometry.userData;
+    const paint = like.material as THREE.Material;
+    const mine = paint.clone();
+    mine.onBeforeCompile = paint.onBeforeCompile;
+    this.mesh = new THREE.Mesh(this.geo, posed(mine, this.poses));
+    this.mesh.customDepthMaterial = posed(new THREE.MeshDepthMaterial(), this.poses);
+    this.mesh.castShadow = this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    this.mesh.matrixAutoUpdate = false;
+    this.mesh.raycast = () => {};
+    castSimply(this.mesh);
+    scene.add(this.mesh);
+  }
+
+  private grow(room: number) {
+    const old = this.rows;
+    this.poses.value?.dispose();
+    this.room = room;
+    this.rows = new Float32Array(this.bones * TEXELS * 4 * room);
+    if (old) this.rows.set(old);
+    this.poses.value = new THREE.DataTexture(this.rows, this.bones * TEXELS, room, THREE.RGBAFormat, THREE.FloatType);
+  }
+
+  add(skin: THREE.SkinnedMesh) {
+    if (this.n === this.room) this.grow(this.room * 2);
+    const { bones, boneInverses } = skin.skeleton;
+    let at = this.n++ * this.bones * TEXELS * 4;
+    for (let i = 0; i < bones.length; i++) {
+      const e = world.multiplyMatrices(bones[i].matrixWorld, boneInverses[i]).multiply(skin.bindMatrix).elements;
+      for (let row = 0; row < TEXELS; row++) for (let k = 0; k < 4; k++) this.rows[at++] = e[k * 4 + row];
+    }
+  }
+
+  done() {
+    this.mesh.visible = this.n > 0;
+    this.geo.instanceCount = this.n;
+    if (this.n) this.poses.value.needsUpdate = true;
+    this.n = 0;
+  }
+}
+
+export class Army {
+  private ranks = new Map<string, Rank>();
+
+  constructor(private scene: THREE.Scene) {}
+
+  /** One more, in the pose they have now. */
+  add(skin: THREE.SkinnedMesh) {
+    const key = `${skin.geometry.id} ${(skin.material as THREE.Material).id}`;
+    let r = this.ranks.get(key);
+    if (!r) this.ranks.set(key, (r = new Rank(this.scene, skin)));
+    r.add(skin);
+  }
+
+  done() { for (const r of this.ranks.values()) r.done(); }
+}

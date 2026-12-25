@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import type { Unit } from '../sim/game';
 import type { FxKind } from '../sim/wardens';
 import type { Crowd } from './crowd';
-import { glass } from './magic';
+import { shared } from './magic';
 
 const BALL = new THREE.IcosahedronGeometry(1, 2);
 const SPARK = new THREE.OctahedronGeometry(0.42);
@@ -17,14 +17,8 @@ const HALO = new THREE.TorusGeometry(1.1, 0.16, 5, 20).rotateX(Math.PI / 2);
 const BAR = new THREE.BoxGeometry(2.2, 0.16, 0.3).rotateY(Math.PI / 4);
 
 type Sign = { when: FxKind[]; make(g: THREE.Group): void; move?(g: THREE.Group, time: number): void };
-const paints = new Map<string, THREE.MeshBasicMaterial>();
-const paint = (color: number, opacity: number) => {
-  const key = `${color} ${opacity}`;
-  if (!paints.has(key)) paints.set(key, glass(color, opacity));
-  return paints.get(key)!;
-};
 const add = (g: THREE.Group, geo: THREE.BufferGeometry, color: number, opacity: number, y: number) => {
-  const m = new THREE.Mesh(geo, paint(color, opacity));
+  const m = new THREE.Mesh(geo, shared(color, opacity));
   m.visible = false; // a Crowd draws it
   m.position.y = y;
   g.add(m);

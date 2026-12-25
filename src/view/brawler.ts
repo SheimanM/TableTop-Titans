@@ -337,7 +337,7 @@ export function slash(radius: number, wide: number, long: number, color: number)
   geo.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(tint, 4));
   geo.setIndex(index);
-  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, forceSinglePass: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
 }
 
 /** Slashes on the ground under both axes while he spins. Put `root` at his feet. */

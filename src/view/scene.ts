@@ -9,6 +9,7 @@ import { abilityOf, isWindingUp, power } from '../sim/spells';
 import type { FxKind } from '../sim/wardens';
 import { HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type Bar, type BuildingModel, type UnitModel } from './models';
 import { Blood } from './brawler';
+import { Army } from './army';
 import { Crowd } from './crowd';
 import { Drip, Fire, jitter, type Ramp } from './fire';
 import { Footprints, PETALS, SEED } from './grove';
@@ -24,6 +25,13 @@ import { FALL_SECONDS, type Holder, type Troop3D } from './troops';
 import { SUN, type Terrain } from './terrain';
 import { Smooth } from './smooth';
 
+const m4 = new THREE.Matrix4();
+const reach = new THREE.Sphere();
+/** Scenery never moves, so where it stands needs no working out each frame. */
+const still = (root: THREE.Object3D) => {
+  root.updateMatrixWorld(true);
+  root.updateMatrixWorld = () => {};
+};
 export interface Ground { group: THREE.Group; colorAt: Terrain['colorAt'] }
 
 export type Pick = { kind: 'unit'; id: number } | { kind: 'building'; id: number } | { kind: 'node'; id: number } | { kind: 'ground'; x: number; z: number };
@@ -117,6 +125,8 @@ export class SceneView {
   private shots: Shot[] = [];
   private puffs: Puff[] = [];
   private crowd = new Crowd(this.scene);
+  private army = new Army(this.scene);
+  private view = new THREE.Frustum();
   private smooth = new Smooth();
   private fire = new Fire(this.scene);
   private blood = new Blood(this.scene);
@@ -155,7 +165,7 @@ export class SceneView {
   private settled = false;
 
   /** `borrowed` is the renderer of the view on the page, for one that only rehearses. */
-  constructor(canvas: HTMLCanvasElement, private terrain: Ground, private sight: TeamSight, borrowed?: THREE.WebGLRenderer) {
+  constructor(canvas: HTMLCanvasElement, private terrain: Ground, private sight: TeamSight, private borrowed?: THREE.WebGLRenderer) {
     this.renderer = borrowed ?? new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.info.autoReset = false; // the picture is drawn in two goes
     this.renderer.debug.checkShaderErrors = false; // asking for errors makes the browser wait
@@ -173,6 +183,7 @@ export class SceneView {
     this.sun.shadow.normalBias = 0.05;
 
     s.add(terrain.group);
+    still(terrain.group);
 
     // A wooden rim, so the battlefield reads as a game board on a table.
     for (const [x, z, w, d] of [[0, -1, 1, 0], [0, 1, 1, 0], [-1, 0, 0, 1], [1, 0, 0, 1]]) {
@@ -732,32 +743,37 @@ export class SceneView {
 
   /** Hands everything that is drawn in crowds to them, once everyone stands where they should. */
   private gather() {
-    this.scene.updateMatrixWorld();
+    // Whoever is out of sight can wait until they come back.
+    for (const o of this.scene.children) if (o.visible) o.updateMatrixWorld();
     const bar = (b: Bar) => {
       if (!b.group.visible) return;
       this.crowd.add(b.back);
       this.crowd.add(b.fill, b.tint);
     };
-    const far = this.zoom * 1.6 + 10;
+    this.view.setFromProjectionMatrix(m4.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
     // How many of the screen's pixels something one unit high covers in the middle of the picture.
     const pixels = (innerHeight * devicePixelRatio) / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.zoom);
     const { detail } = this.quality;
     const simplify = (d: Drawn) => {
       const high = (d.ring ? HERO_TOP : 2.6) * pixels * detail;
       const [near, middle] = d.ring ? [450, 115] : [150, 45];
-      d.troop?.simplify(high > near ? 0 : high > middle ? 1 : 2);
+      // While everything is prepared before a match, every version gets its turn.
+      d.troop?.simplify(this.borrowed ? (this.frames % 3) as 0 | 1 | 2 : high > near ? 0 : high > middle ? 1 : 2);
     };
     for (const f of this.fallen) simplify(f.d);
     for (const d of this.units.values()) {
-      const { x, z } = d.root.position;
-      if (!d.root.visible || Math.hypot(x - this.focus.x, z - this.focus.z) > far) continue;
+      // Shadows of those just outside the picture still reach into it.
+      if (!d.root.visible || !this.view.intersectsSphere(reach.set(d.root.position, 12))) continue;
       simplify(d);
+      if (!d.ghost) d.troop?.enlist(this.army);
       if (!d.ghost) for (const m of d.parts) this.crowd.add(m);
       bar(d.bar);
       d.marks.gather(this.crowd);
     }
     for (const m of this.buildings.values()) bar(m.bar);
+    this.magic.crowd(this.crowd);
     this.crowd.done();
+    this.army.done();
   }
 
   /** Give up some of the picture if this computer can't keep about 45 frames a second. */

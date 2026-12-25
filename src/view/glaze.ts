@@ -95,6 +95,7 @@ export function glaze(skin: THREE.SkinnedMesh, wanted: (t: Tile) => boolean, cod
   mesh.scale.copy(skin.scale);
   mesh.bind(skin.skeleton, skin.bindMatrix);
   mesh.frustumCulled = false;
+  mesh.boundingSphere = skin.boundingSphere; // or three.js goes through every point to find it
   mesh.raycast = () => {};
   mesh.userData.own = true;
   mesh.visible = false;

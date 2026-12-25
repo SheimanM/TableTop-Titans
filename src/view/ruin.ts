@@ -201,6 +201,7 @@ class Rubble {
     this.mesh.bindMode = THREE.DetachedBindMode;
     this.mesh.bind(new THREE.Skeleton(bones, bones.map(() => new THREE.Matrix4())), new THREE.Matrix4());
     this.mesh.frustumCulled = false;
+    this.mesh.boundingSphere = new THREE.Sphere(); // or three.js goes through every point to find it
     this.mesh.castShadow = this.mesh.receiveShadow = true;
     this.mesh.raycast = () => {};
     this.mesh.userData.own = true;

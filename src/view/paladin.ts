@@ -7,7 +7,7 @@ import { Swarm, hues, pick } from './swarm';
 
 const { lerp, smoothstep } = THREE.MathUtils;
 const light = (color: number, opacity: number) =>
-  new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  new THREE.MeshBasicMaterial({ color, transparent: true, forceSinglePass: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
 const HOLY = hues(0xffffff, 0xfff6d8, 0xffe9a0, 0xffd766);
 const off = (n: number) => (Math.random() - 0.5) * 2 * n;
 const at = new THREE.Vector3();

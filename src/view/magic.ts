@@ -15,6 +15,7 @@ import { arrow, iceArrow, type Ranger } from './ranger';
 import { FLUNG, LOBBED, blaze, embers, fizz, pop, tumble, type Bomber } from './bomber';
 import { laser, turretFlight } from './turret';
 import { FLOWS, Holy, WAVES, Wings, crown, star, type Back, type Paladin } from './paladin';
+import type { Crowd } from './crowd';
 import { TEAM_COLOR, mat } from './models';
 import { flowerRing, garland, rootsBurst } from './grove';
 import { Drip, crescentModel, jitter, sunSwirl, type Fire } from './fire';
@@ -22,7 +23,21 @@ import { Drip, crescentModel, jitter, sunSwirl, type Fire } from './fire';
 const BALL = new THREE.IcosahedronGeometry(1, 1);
 const DANGER = 0xff3a2a;
 export const glass = (color: number, opacity: number) =>
-  new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  new THREE.MeshBasicMaterial({ color, transparent: true, forceSinglePass: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+const paints = new Map<string, THREE.MeshBasicMaterial>();
+/** One paint for everything of this color, so that a Crowd can draw it all in one go. */
+export const shared = (color: number, opacity: number) => {
+  const key = `${color} ${opacity}`;
+  if (!paints.has(key)) paints.set(key, glass(color, opacity));
+  return paints.get(key)!;
+};
+/** One of the many balls that drift about in a lasting place. A Crowd draws them. */
+const spark = (color: number, opacity: number) => {
+  const m = new THREE.Mesh(BALL, shared(color, opacity));
+  m.visible = false;
+  m.userData.kept = true;
+  return m;
+};
 const flat = (geo: THREE.BufferGeometry) => geo.rotateX(-Math.PI / 2);
 const free = (root: THREE.Object3D) => root.traverse((o) => {
   if (o instanceof THREE.InstancedMesh) o.dispose();
@@ -128,6 +143,11 @@ export class Magic {
     this.holy.clear();
     this.shots.clear();
     this.zones.clear();
+  }
+
+  /** Hands the sparks of lasting places to the crowd that draws them. */
+  crowd(crowd: Crowd) {
+    for (const l of this.zones.values()) if (l.root.visible) for (const m of l.root.children) if (m.userData.spark !== undefined) crowd.add(m as THREE.Mesh);
   }
 
   // -------------------------------------------------------------- short effects
@@ -815,7 +835,7 @@ export class Magic {
     const whirls = a.look !== 'void' || lands ? null : (a.zone?.hit?.push ?? 0) < 0 ? 'in' : 'round';
     if (whirls) {
       for (let i = 0; i < (whirls === 'in' ? PULLED : WHIRLS); i++) {
-        const m = new THREE.Mesh(BALL, glass(i % 3 ? 0xa05ad0 : 0xd8a8ff, 0.85));
+        const m = spark(i % 3 ? 0xa05ad0 : 0xd8a8ff, 0.85);
         m.scale.setScalar(i % 3 ? 0.36 : 0.26);
         m.userData.spark = i;
         root.add(m);
@@ -828,7 +848,7 @@ export class Magic {
     } else if (slashes) root.add(slashes.root);
     else if (flowers) {
       for (let i = 0; i < 46; i++) {
-        const m = new THREE.Mesh(BALL, glass([0xff9ed0, 0xff70b8, 0xffc4e2][i % 3], 0.95));
+        const m = spark([0xff9ed0, 0xff70b8, 0xffc4e2][i % 3], 0.95);
         m.userData.spark = i;
         root.add(m);
       }
@@ -836,7 +856,7 @@ export class Magic {
     else if (!lands && a.look !== 'sanctuary') {
       // Sparks that drift around inside, so a lasting place never looks like a warning.
       for (let i = 0; i < 9; i++) {
-        const m = new THREE.Mesh(BALL, glass(a.color, 0.75));
+        const m = spark(a.color, 0.75);
         const [turn, out] = [i * 2.4, radius * Math.sqrt((i + 0.5) / 9)];
         m.position.set(Math.cos(turn) * out, 0.5, Math.sin(turn) * out);
         m.scale.setScalar(0.32);

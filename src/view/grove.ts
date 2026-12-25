@@ -304,7 +304,7 @@ function sole(kind: number, share: number): THREE.BufferGeometry {
   return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(spots, 3));
 }
 const SOLES = [0, 1, 2, 3].map((k) => [sole(k, 1), sole(k, 0.45)]);
-const shine = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+const shine = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true, forceSinglePass: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
 
 /** The flowers of her ring, each on a short stem of its own with two leaves. */
 export const SPROUTED = BLOOMS.map((color) => mergeGeometries([
