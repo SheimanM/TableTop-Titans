@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { light } from './orb';
 import { Motes } from './seraph';
+import { grow, lifeOf, sendFirst } from './swarm';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
 /** Each of these can go on its own. */
@@ -24,6 +25,7 @@ const pose = new THREE.Matrix4();
 const still = new THREE.Quaternion();
 const size = new THREE.Vector3();
 const hue = new THREE.Color();
+const away = new THREE.Matrix4();
 
 // ---------------------------------------------------------------- smoke
 
@@ -67,20 +69,20 @@ export class Smoke {
   }
 
   move(dt: number) {
-    this.all = this.all.filter((p) => (p.age += dt) < p.life);
+    grow(this.all, dt, lifeOf);
     this.mesh.count = this.all.length;
     this.mesh.visible = this.all.length > 0;
     if (!this.all.length) return;
     this.mesh.updateWorldMatrix(true, false);
-    const home = this.mesh.matrixWorld.clone().invert();
+    const home = away.copy(this.mesh.matrixWorld).invert();
     this.all.forEach((p, i) => {
       const k = p.age / p.life;
       p.at.addScaledVector(p.go, dt);
       this.mesh.setMatrixAt(i, pose.compose(p.at, still, size.setScalar(p.size * (0.5 + 0.7 * k))).premultiply(home));
       this.mesh.setColorAt(i, hue.setScalar(this.thick * Math.min(1, k * 5) * (1 - k)));
     });
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor!.needsUpdate = true;
+    sendFirst(this.mesh.instanceMatrix, this.all.length * 16);
+    sendFirst(this.mesh.instanceColor!, this.all.length * 3);
   }
 
   dispose() { this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh.dispose(); }

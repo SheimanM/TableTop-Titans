@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { cutOut, slash, type Blood, type Tint } from './brawler';
 import type { Act } from './captain';
 import { Brands } from './fallen';
+import { corners, pose, spread } from './skin';
 import { hues, pick, Swarm } from './swarm';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
@@ -165,9 +166,10 @@ export function leftBehind(skin: THREE.SkinnedMesh, at: THREE.Vector3, unit = 1)
   root.add(likeness.mesh);
   skin.updateWorldMatrix(true, false);
   const middle = skin.parent!.getWorldPosition(new THREE.Vector3());
-  const all = skin.geometry.getAttribute('position').count;
+  const spots = new Float32Array(N * 3);
+  corners(skin.geometry, pose(null, skin), spread(skin, N), N, spots);
   for (let i = 0; i < N; i++) {
-    skin.getVertexPosition(Math.floor(((i * 0.6180339887) % 1) * all), spot).applyMatrix4(skin.matrixWorld);
+    spot.fromArray(spots, i * 3);
     const [x, y, z] = [at.x + (spot.x - middle.x) / unit, spot.y / unit, at.z + (spot.z - middle.z) / unit];
     const [a, far, up, wave] = [round(), 0.5 + 1.9 * Math.random(), 0.8 + 2.6 * Math.random(), round()];
     const leaves = (stays + 0.07 * y + 0.2 * Math.random()) / life;

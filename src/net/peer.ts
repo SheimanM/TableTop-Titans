@@ -1,8 +1,9 @@
 // Connects two browsers directly. The free PeerJS server only introduces them to each other
 // by room code; the match itself goes straight between the players.
 
-import { Peer, type DataConnection, type PeerOptions } from 'peerjs';
-import type { Link } from './room';
+import { BufferedConnection, Peer, type DataConnection, type PeerOptions } from 'peerjs';
+import { MAX_STATE_TEXT, type Link } from './room';
+import { squeezer } from './squeeze';
 
 const PREFIX = 'tabletop-titans-';
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // none that look alike
@@ -12,18 +13,36 @@ const newCode = () => Array.from(crypto.getRandomValues(new Uint32Array(CODE_LEN
 
 /** For automated tests: ?broker=9000 uses an introduction server on this computer. Only for a page that is served from it. */
 const localPort = location.hostname === 'localhost' && Number(new URLSearchParams(location.search).get('broker'));
-const OPTIONS: PeerOptions = localPort ? { host: 'localhost', port: localPort, path: '/', secure: false, debug: 0 } : { debug: 0 };
 
-function linkOf(conn: DataConnection): Link {
+/**
+ * Hands over what arrives as it is. PeerJS's own ways to pack messages must never see what a stranger sends:
+ * with a few bytes they can be told to make room for gigabytes. Whichever way the other side asks for, it gets this one.
+ */
+class Plain extends BufferedConnection {
+  readonly serialization = 'raw';
+  protected _handleDataMessage({ data }: MessageEvent) { this.emit('data', data); }
+  protected _send(data: ArrayBuffer) { this._bufferedSend(data); }
+}
+const serializers = { raw: Plain, json: Plain, binary: Plain, 'binary-utf8': Plain, default: Plain };
+const OPTIONS: PeerOptions = { debug: 0, serializers, ...(localPort && { host: 'localhost', port: localPort, path: '/', secure: false }) };
+
+/** Connections to a room that are still being made, and seconds each may take. More are turned away. */
+const MAX_MAKING = 24;
+const MAKING_SECONDS = 20;
+
+/** `most` is how long a message that arrives squeezed may be once it is unpacked. Guests have nothing that long to say. */
+function linkOf(conn: DataConnection, most = 0): Link {
+  const squeeze = squeezer((data) => { if (conn.open) void conn.send(data); }, (text) => link.onMessage(text), most);
   const link: Link = {
-    send: (text) => { if (conn.open) void conn.send(text); },
+    send: (text) => squeeze.send(text),
     close: () => conn.close(),
     onMessage: () => {},
     onClose: () => {},
     stats: () => conn.peerConnection.getStats(),
     backlog: () => conn.dataChannel?.bufferedAmount ?? 0,
+    saved: squeeze.saved,
   };
-  conn.on('data', (d) => { if (typeof d === 'string') link.onMessage(d); });
+  conn.on('data', (d) => squeeze.receive(d));
   conn.on('close', () => link.onClose());
   conn.on('error', () => link.onClose());
   return link;
@@ -44,7 +63,22 @@ export function openRoom(onGuest: (link: Link) => void): Promise<Hosting> {
         clearTimeout(timer);
         resolve({ code, close: () => peer.destroy() });
       });
-      peer.on('connection', (conn) => conn.on('open', () => onGuest(linkOf(conn))));
+      let making = 0;
+      peer.on('connection', (conn) => {
+        if (making >= MAX_MAKING) return conn.close();
+        making++;
+        let made = false;
+        const settle = () => { if (!made) { made = true; making--; clearTimeout(late); } };
+        const late = setTimeout(() => { settle(); conn.close(); }, MAKING_SECONDS * 1000);
+        conn.on('close', settle);
+        conn.on('error', settle);
+        conn.on('open', () => {
+          settle();
+          if (conn.options.serialization === 'raw') return onGuest(linkOf(conn));
+          void conn.send(oldWords(OLD_PAGE));
+          setTimeout(() => conn.close(), 3000);
+        });
+      });
       // Losing the introduction server doesn't touch the match, but nobody new could join.
       peer.on('disconnected', () => { if (open) setTimeout(() => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); }, 3000); });
       peer.on('error', (e) => {
@@ -58,6 +92,13 @@ export function openRoom(onGuest: (link: Link) => void): Promise<Hosting> {
     attempt(4);
   });
 }
+
+const OLD_PAGE = JSON.stringify({ t: 'no', why: "Your page and the host's are different versions. Both reload and try again" });
+/** Up to version 15, pages only understood text packed PeerJS's way. This is how that looks. */
+const oldWords = (text: string) => {
+  const words = new TextEncoder().encode(text);
+  return new Uint8Array([0xd8, words.length >> 8, words.length & 255, ...words]).buffer;
+};
 
 const NO_SERVICE = "Couldn't reach the service that connects players. Check your internet connection and try again.";
 
@@ -79,12 +120,12 @@ export function joinRoom(code: string): Promise<Link> {
     peer.on('open', () => {
       if (done) return;
       introduced = true;
-      const conn = peer.connect(PREFIX + code, { reliable: true });
+      const conn = peer.connect(PREFIX + code, { reliable: true, serialization: 'raw' });
       conn.on('open', () => {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        const link = linkOf(conn);
+        const link = linkOf(conn, MAX_STATE_TEXT);
         const close = link.close;
         link.close = () => { close(); peer.destroy(); };
         resolve(link);

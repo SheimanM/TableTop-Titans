@@ -1,6 +1,7 @@
 // Caelia: wings that never stop beating, a lance that can glow and leave the hand, the swirl of light a new one comes out of, the motes that fall from the wings, and the halo they lend to friends.
 import * as THREE from 'three';
 import { cutOut } from './brawler';
+import { grow, lifeOf, sendFirst } from './swarm';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
 const RAD = Math.PI / 180;
@@ -508,7 +509,7 @@ export class Motes {
   lands: ((at: THREE.Vector3) => void) | null = null;
 
   move(dt: number) {
-    this.all = this.all.filter((m) => (m.age += dt) < m.life);
+    grow(this.all, dt, lifeOf);
     if (this.lands && this.all.length) {
       const floor = this.mesh.getWorldPosition(spot).y + 0.05;
       const down = this.all.filter((m) => m.at.y <= floor);
@@ -536,8 +537,8 @@ export class Motes {
       this.mesh.setMatrixAt(i, pose);
       this.mesh.setColorAt(i, m.color);
     });
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor!.needsUpdate = true;
+    sendFirst(this.mesh.instanceMatrix, this.all.length * 16);
+    sendFirst(this.mesh.instanceColor!, this.all.length * 3);
   }
 
   dispose() { this.mesh.geometry.dispose(); (this.mesh.material as THREE.Material).dispose(); this.mesh.dispose(); }

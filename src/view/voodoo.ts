@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { cutOut } from './brawler';
 import type { Act } from './captain';
-import { hues, pick, Swarm } from './swarm';
+import { hues, pick, sendFirst, Swarm } from './swarm';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
 /** Seconds into Q at which the ghost leaves the staff and when it reaches its prey. They fit Swirl in marrow.py and `bites` in wardens.ts. */
@@ -576,7 +576,7 @@ export class Serpent {
       this.shells.setColorAt(i, HOT[d.meant ? 2 : 3]);
       if (d.meant && dt > 0) trail(air, at.add(home), air.take(`t${i}`, 40, dt), 0.45 * unit, 0.6);
     });
-    if (this.drops.length) { this.shells.instanceMatrix.needsUpdate = true; this.shells.instanceColor!.needsUpdate = true; }
+    if (this.drops.length) { sendFirst(this.shells.instanceMatrix, this.drops.length * 16); sendFirst(this.shells.instanceColor!, this.drops.length * 3); }
     // Specks that come off it as it goes.
     if (!goes || goes < 0.6) for (let n = air.take('dust', 60, dt); n > 0; n--) { frame(Math.random() * LONG); trail(air, at.copy(p).add(home), 1, 0.7 * unit, -0.8); }
     air.move(dt);

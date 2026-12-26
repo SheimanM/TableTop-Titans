@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { cutOut } from './brawler';
 import { flare, glaze, tiles, type Glaze } from './glaze';
 import { HEAVEN, Motes, hallowed } from './seraph';
-import { Swarm, hues, pick } from './swarm';
+import { Swarm, hues, pick, sendFirst } from './swarm';
 
 const { lerp, smoothstep } = THREE.MathUtils;
 const light = (color: number, opacity: number) =>
@@ -542,8 +542,8 @@ export class Wings {
     });
     this.feathers.count = n;
     this.arms.count = arms;
-    this.feathers.instanceMatrix.needsUpdate = this.arms.instanceMatrix.needsUpdate = true;
-    this.feathers.instanceColor!.needsUpdate = true;
+    if (n) { sendFirst(this.feathers.instanceMatrix, n * 16); sendFirst(this.feathers.instanceColor!, n * 3); }
+    if (arms) sendFirst(this.arms.instanceMatrix, arms * 16);
   }
 
   /** Whether the wings and the feathers show that someone heals. */

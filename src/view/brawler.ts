@@ -1,6 +1,7 @@
 // Grusk: axes that can leave the hand, blades that drip, skin that reddens, and slashes that follow the blades along the ground.
 import * as THREE from 'three';
 import { light } from './orb';
+import { grow, sendFirst } from './swarm';
 
 /** Each of these can go on its own. His restless stand and his fall are `stand` and `falls` in LOOKS. */
 export const SCARS = {
@@ -48,7 +49,10 @@ export class Blood {
   }
 
   move(dt: number) {
-    this.drops = this.drops.filter((d) => (d.age += dt) < DRIES);
+    grow(this.drops, dt, () => DRIES);
+    this.mesh.count = this.drops.length;
+    this.mesh.visible = this.drops.length > 0;
+    if (!this.drops.length) return;
     this.drops.forEach((d, i) => {
       if (!d.landed) {
         d.go.y -= FALLS * this.unit * dt;
@@ -68,9 +72,8 @@ export class Blood {
       this.mesh.setMatrixAt(i, this.pose.compose(d.at, this.turn, this.size));
       this.mesh.setColorAt(i, d.landed ? this.color.setHex(d.tint.lands).lerp(DRY.setHex(d.tint.dries), t) : this.color.setHex(d.tint.wet));
     });
-    this.mesh.count = this.drops.length;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor!.needsUpdate = true;
+    sendFirst(this.mesh.instanceMatrix, this.drops.length * 16);
+    sendFirst(this.mesh.instanceColor!, this.drops.length * 3);
   }
 }
 const DRY = new THREE.Color();

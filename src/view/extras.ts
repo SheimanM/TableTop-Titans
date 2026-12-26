@@ -7,7 +7,7 @@ import type { Captain } from './captain';
 import { flare, glaze, type Glaze } from './glaze';
 import type { Gunner } from './gunner';
 import type { Storm } from './storm';
-import { hues, pick, Swarm } from './swarm';
+import { hues, pick, sendFirst, Swarm } from './swarm';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -371,7 +371,7 @@ class IsoldeExtras extends Extras {
       this.flowers.setMatrixAt(i, m.compose(spot.set(b.x, b.y, b.z), turned.setFromAxisAngle(UP, b.turn), size.set(b.big * opens * (1 - 0.55 * melts), Math.max(0.001, b.big * opens * (1 - melts) ** 1.6), b.big * opens * (1 - 0.55 * melts))).premultiply(back));
     });
     this.flowers.count = this.beds.length;
-    this.flowers.instanceMatrix.needsUpdate = true;
+    if (this.beds.length) sendFirst(this.flowers.instanceMatrix, this.beds.length * 16);
     // Her breath, a little longer out than in
     const breath = this.age % 2.5;
     if (!down && breath < 0.7) {

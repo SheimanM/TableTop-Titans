@@ -145,8 +145,12 @@ function load(dt: number) {
 // ---------------------------------------------------------------- playing with friends
 
 /** Lets a friend whose page reloads take their own seat again. */
-const token = sessionStorage.getItem('token') ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
-sessionStorage.setItem('token', token);
+const tokenFor = (code: string) => {
+  // One for each room, so no host learns the one that keeps a seat in someone else's.
+  const token = sessionStorage.getItem(`token ${code}`) ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+  sessionStorage.setItem(`token ${code}`, token);
+  return token;
+};
 /** Goes up when we leave, so late answers to old attempts are ignored. */
 let attempt = 0;
 
@@ -188,7 +192,7 @@ async function join(code: string, name: string, tries = 0) {
   try {
     const link = await joinRoom(code);
     if (mine !== attempt) return link.close();
-    const room = new GuestRoom(link, name, token);
+    const room = new GuestRoom(link, name, tokenFor(code));
     session = { kind: 'guest', room, code, name };
     room.onChange = () => {
       if (!room.lobby!.playing) { started = back = false; loading = null; menu.room(room.lobby!, room.mySeat, false, null); }

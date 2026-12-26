@@ -7,6 +7,7 @@ import { graspingHand } from './fallen';
 import { flare } from './glaze';
 import { Spirit } from './pack';
 import { Motes, PLUME } from './seraph';
+import { corners, dropBorrowed, facets, pose } from './skin';
 import { hues, pick, Swarm } from './swarm';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
@@ -45,6 +46,7 @@ const size = new THREE.Vector3();
 const turn = new THREE.Quaternion();
 const AHEAD = new THREE.Vector3(0, 0, 1);
 const toBody = new THREE.Matrix4();
+const one = new Float32Array(3);
 const round = () => Math.random() * Math.PI * 2;
 const near = (n: number) => (Math.random() - 0.5) * 2 * n;
 
@@ -213,53 +215,51 @@ class Rubble {
   readonly mesh: THREE.SkinnedMesh;
   readonly pieces: Piece[] = [];
 
-  /** `mats` are the bones of the body as they are now, as the body sees them. */
-  constructor(skin: THREE.SkinnedMesh, groups: Map<string, Side[]>, mats: THREE.Matrix4[], paint: THREE.Material) {
-    const { position, uv, skinIndex, skinWeight } = skin.geometry.attributes;
-    const [spots, maps, places, owners, weights]: number[][] = [[], [], [], [], []];
+  /** `now` are the bones of the body, see pose(). */
+  constructor(skin: THREE.SkinnedMesh, groups: Map<string, Side[]>, now: Float64Array, paint: THREE.Material) {
+    const { uv } = skin.geometry.attributes;
+    let count = 0;
+    for (const sides of groups.values()) count += sides.length * 3;
+    const which = new Uint32Array(count);
+    let n = 0;
+    for (const sides of groups.values()) for (const { corners: c } of sides) { which[n++] = c[0]; which[n++] = c[1]; which[n++] = c[2]; }
+    const places = new Float32Array(count * 3);
+    corners(skin.geometry, now, which, count, places);
+    const [spots, maps, owners, weights] = [places.slice(), new Float32Array(count * 2), new (groups.size > 256 ? Uint16Array : Uint8Array)(count * 4), new Uint8Array(count * 4)];
+    for (let i = 0; i < count; i++) { maps[i * 2] = uv.getX(which[i]); maps[i * 2 + 1] = uv.getY(which[i]); weights[i * 4] = 255; }
     const bones: THREE.Bone[] = [];
+    let start = 0;
     for (const [key, sides] of groups) {
-      const [min, max, start] = [new THREE.Vector3(1e9, 1e9, 1e9), new THREE.Vector3(-1e9, -1e9, -1e9), spots.length];
-      for (const { corners } of sides) for (const i of corners) {
-        spot.set(0, 0, 0);
-        for (let k = 0; k < 4; k++) {
-          const w = skinWeight.getComponent(i, k);
-          if (w) spot.addScaledVector(from.fromBufferAttribute(position, i).applyMatrix4(mats[skinIndex.getComponent(i, k)]), w);
-        }
-        min.min(spot);
-        max.max(spot);
-        spots.push(spot.x, spot.y, spot.z);
-        maps.push(uv.getX(i), uv.getY(i));
-        places.push(spot.x, spot.y, spot.z);
-        owners.push(bones.length, 0, 0, 0);
-        weights.push(1, 0, 0, 0);
-      }
+      const end = start + sides.length * 9;
+      const [min, max] = [new THREE.Vector3(1e9, 1e9, 1e9), new THREE.Vector3(-1e9, -1e9, -1e9)];
+      for (let i = start; i < end; i += 3) { spot.set(spots[i], spots[i + 1], spots[i + 2]); min.min(spot); max.max(spot); }
       const mid = min.clone().add(max).multiplyScalar(0.5);
-      for (let i = start; i < spots.length; i += 3) { spots[i] -= mid.x; spots[i + 1] -= mid.y; spots[i + 2] -= mid.z; }
+      for (let i = start; i < end; i += 3) { spots[i] -= mid.x; spots[i + 1] -= mid.y; spots[i + 2] -= mid.z; owners[(i / 3) * 4] = bones.length; }
       const bone = new THREE.Bone();
       bones.push(bone);
       // A few of its corners are enough to tell how it lies.
-      const corners = (spots.length - start) / 3;
-      const every = Math.ceil(corners / (corners > 300 ? 240 : 24)) * 3;
+      const many = sides.length * 3;
+      const every = Math.ceil(many / (many > 300 ? 240 : 24)) * 3;
       const shape: THREE.Vector3[] = [];
-      for (let i = start; i < spots.length; i += every) shape.push(new THREE.Vector3().fromArray(spots, i));
+      for (let i = start; i < end; i += every) shape.push(new THREE.Vector3().fromArray(spots, i));
+      start = end;
       // It comes to lie on its broad side: across its longest line, and whatever is farthest from that.
       const long = shape.reduce((a, b) => (b.lengthSq() > a.lengthSq() ? b : a));
       way.set(0, 0, 0);
       for (const p of shape) if (from.crossVectors(long, p).lengthSq() > way.lengthSq()) way.copy(from);
       if (way.lengthSq() < 1e-12) way.set(0, 1, 0);
       if (way.normalize().y < 0) way.negate();
-      const big = corners > 1500;
+      const big = many > 1500;
       const rest = new THREE.Quaternion().setFromUnitVectors(way, big ? THREE.Object3D.DEFAULT_UP : spot.set(near(0.3), 1, near(0.3)).normalize()).premultiply(turn.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, big ? 0 : round()));
       this.pieces.push({ bone, key, start: mid.clone(), mid, shape, go: new THREE.Vector3(), turn: new THREE.Quaternion(), axis: new THREE.Vector3().randomDirection(), spin: 3 + 6 * Math.random(), rest, bed: 0, waits: 0, landed: false, pull: PULL, wide: 1 });
     }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(spots, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(maps, 2));
-    geo.setAttribute('place', new THREE.Float32BufferAttribute(places, 3));
-    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(owners, 4));
-    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
-    geo.computeVertexNormals();
+    geo.setAttribute('position', new THREE.BufferAttribute(spots, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(maps, 2));
+    geo.setAttribute('place', new THREE.BufferAttribute(places, 3));
+    geo.setAttribute('skinIndex', new THREE.BufferAttribute(owners, 4));
+    geo.setAttribute('skinWeight', new THREE.BufferAttribute(weights, 4, true));
+    geo.setAttribute('normal', new THREE.BufferAttribute(facets(spots), 3));
     this.mesh = new THREE.SkinnedMesh(geo, paint);
     this.mesh.bindMode = THREE.DetachedBindMode;
     this.mesh.bind(new THREE.Skeleton(bones, bones.map(() => new THREE.Matrix4())), new THREE.Matrix4());
@@ -363,7 +363,7 @@ const ENDINGS: Partial<Record<string, Ending>> = {
 export const endingOf = (who: string): Ending | null => ENDINGS[who] ?? null;
 
 /** Long bones, a skull and the arch of some ribs, each around its own middle. Bones lie along x, and the skull looks along z. */
-const relics = () => {
+const makeRelics = () => {
   const [bone, dark] = [new THREE.MeshStandardMaterial({ color: 0xe9dcb8, flatShading: true, roughness: 0.85 }), new THREE.MeshStandardMaterial({ color: 0x2a2118, flatShading: true, roughness: 1 })];
   const add = (to: THREE.Group, geo: THREE.BufferGeometry, m: THREE.Material, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = o.receiveShadow = true; o.raycast = () => {}; o.userData.own = true; to.add(o); return o; };
   const long = (size: number) => {
@@ -391,6 +391,13 @@ const relics = () => {
     m.geometry.rotateZ(-Math.PI / 2);
   }
   return { skull, ribs, thigh: long(0.42), shin: long(0.36), arm: long(0.3) };
+};
+let made: ReturnType<typeof makeRelics> | null = null;
+/** Copies of them, which share their shapes. Those stay for the next one who ends like this. */
+const relics = () => {
+  made ??= makeRelics();
+  const copy = (g: THREE.Group) => { const c = g.clone(); c.traverse((o) => { o.raycast = () => {}; }); return c; };
+  return { skull: copy(made.skull), ribs: copy(made.ribs), thigh: copy(made.thigh), shin: copy(made.shin), arm: copy(made.arm) };
 };
 
 export class Ruin {
@@ -447,7 +454,7 @@ export class Ruin {
     this.t = 0;
     this.rubble?.dispose();
     this.rubble = null;
-    this.part?.dispose();
+    if (this.part) dropBorrowed(this.part);
     this.part = null;
     this.skin.geometry = this.whole;
     this.skin.visible = true;
@@ -459,7 +466,9 @@ export class Ruin {
     this.body.position.z = 0;
     this.tear?.dispose();
     this.tear = null;
-    for (const o of [this.bat?.bat, this.relics]) { o?.removeFromParent(); o?.traverse((m) => { if (m instanceof THREE.Mesh) { m.geometry.dispose(); m.material.dispose(); } }); }
+    this.relics?.removeFromParent();
+    this.bat?.bat.removeFromParent();
+    this.bat?.bat.traverse((m) => { if (m instanceof THREE.Mesh) { m.geometry.dispose(); m.material.dispose(); } });
     this.bat = this.relics = null;
     this.burn.visible = false;
     this.burn.position.z = 0;
@@ -514,11 +523,7 @@ export class Ruin {
   /** A bone's place on the board. */
   private bone(name: string, out = new THREE.Vector3()) { return this.body.getObjectByName(name)!.getWorldPosition(out); }
 
-  private pose() {
-    toBody.copy(this.body.matrixWorld).invert();
-    const { bones, boneInverses } = this.skin.skeleton;
-    return bones.map((b, i) => new THREE.Matrix4().multiplyMatrices(toBody, b.matrixWorld).multiply(boneInverses[i]).multiply(this.skin.bindMatrix));
-  }
+  private pose() { return pose(this.body, this.skin); }
 
   /** The body comes apart where it is now. */
   private break(sort: Sort, each: (p: Piece) => void) {
@@ -527,7 +532,7 @@ export class Ruin {
     for (const side of this.sides) {
       const key = sort(side);
       if (key === null) stays.push(...side.corners);
-      else if (key) { if (!groups.has(key)) groups.set(key, []); groups.get(key)!.push(side); }
+      else if (key) { const g = groups.get(key); if (g) g.push(side); else groups.set(key, [side]); }
     }
     this.rubble = new Rubble(this.skin, groups, this.pose(), this.dead.paint);
     this.rubble.pieces.forEach(each);
@@ -541,11 +546,9 @@ export class Ruin {
   }
 
   /** Where a corner of the model is on the board now. */
-  private corner(i: number, mats: THREE.Matrix4[], out: THREE.Vector3) {
-    const { position, skinIndex, skinWeight } = this.whole.attributes;
-    out.set(0, 0, 0);
-    for (let k = 0; k < 4; k++) { const w = skinWeight.getComponent(i, k); if (w) out.addScaledVector(from.fromBufferAttribute(position, i).applyMatrix4(mats[skinIndex.getComponent(i, k)]), w); }
-    return out.applyMatrix4(this.body.matrixWorld);
+  private corner(i: number, now: Float64Array, out: THREE.Vector3) {
+    corners(this.whole, now, [i], 1, one);
+    return out.fromArray(one).applyMatrix4(this.body.matrixWorld);
   }
 
   /** Specks that burst out of a place on the board. */
@@ -567,8 +570,8 @@ export class Ruin {
     return out.divideScalar(n || 1);
   }
   /** Places on the body, sorted by when it will be their turn, for `due`. */
-  private line(count: number, when: (s: Side) => number, wanted: (s: Side) => boolean = () => true) {
-    const sides = this.sides.filter(wanted);
+  private line(count: number, when: (s: Side) => number, wanted?: (s: Side) => boolean) {
+    const sides = wanted ? this.sides.filter(wanted) : this.sides;
     this.queue = Array.from({ length: count }, () => { const s = pick(sides); return { corner: s.corners[0], when: when(s) }; }).sort((a, b) => a.when - b.when);
   }
   private queue: Array<{ corner: number; when: number }> = [];

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { splitGround, SPLIT_SECONDS } from './cracks';
 import { Smoke } from './hollow';
 import { light } from './orb';
+import { sendFirst } from './swarm';
 
 const { clamp, smoothstep } = THREE.MathUtils;
 /** Each of these can go on its own. */
@@ -148,7 +149,10 @@ class Furrow {
     const steps = Math.max(0, this.path.length - 1);
     this.groove.visible = steps > 0;
     this.groove.geometry.setDrawRange(0, steps * 18);
-    position.needsUpdate = color.needsUpdate = true;
+    if (steps) {
+      sendFirst(position as THREE.BufferAttribute, this.path.length * 12);
+      sendFirst(color as THREE.BufferAttribute, this.path.length * 16);
+    }
     this.bits = this.bits.filter((b) => (b.age += dt) < HEALS);
     this.crumbs.count = this.bits.length;
     this.crumbs.visible = this.bits.length > 0;
@@ -162,8 +166,9 @@ class Furrow {
       this.crumbs.setMatrixAt(i, pose.compose(b.at, b.turn, size.setScalar(b.size * Math.min(1, (1 - b.age / HEALS) * 3))));
       this.crumbs.setColorAt(i, tint.set(i % 3 ? 0x7a6146 : 0x594330));
     });
-    this.crumbs.instanceMatrix.needsUpdate = true;
-    this.crumbs.instanceColor!.needsUpdate = true;
+    if (!this.bits.length) return;
+    sendFirst(this.crumbs.instanceMatrix, this.bits.length * 16);
+    sendFirst(this.crumbs.instanceColor!, this.bits.length * 3);
   }
 
   clear() { this.path = []; this.bits = []; this.open = false; }

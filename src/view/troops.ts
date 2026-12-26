@@ -500,6 +500,18 @@ const CLICK_BOX = new THREE.BoxGeometry(1.7, 2.8, 1.7).translate(0, 1.4, 0);
 const BIG_CLICK_BOX = new THREE.BoxGeometry(2.4, 4, 2.4).translate(0, 2, 0);
 
 /** One body and what it is doing. */
+/** Bones have nothing to draw. Those that carry nothing are passed over, until someone puts something in their hands. True if this one carries something. */
+function quiet(bone: THREE.Object3D): boolean {
+  let carries = false;
+  for (const c of bone.children) if (!(c as THREE.Bone).isBone || quiet(c)) carries = true;
+  bone.visible = carries;
+  bone.add = (...all) => {
+    for (let b: THREE.Object3D | null = bone; b && (b as THREE.Bone).isBone; b = b.parent) b.visible = true;
+    return THREE.Object3D.prototype.add.apply(bone, all);
+  };
+  return carries;
+}
+
 export class Troop3D {
   readonly root = new THREE.Group();
   private look: Look;
@@ -613,6 +625,7 @@ export class Troop3D {
     const box = new THREE.Mesh(this.look.spells ? BIG_CLICK_BOX : CLICK_BOX, UNSEEN);
     box.name = 'clicks';
     this.root.add(this.body, box);
+    this.body.traverse((o) => { if ((o as THREE.Bone).isBone && !(o.parent as THREE.Bone).isBone) quiet(o); });
     this.mixer = new THREE.AnimationMixer(this.body);
     this.hop = this.look.walks ? new Hop(this.look.scale * HERO.scale, this.look.bounds?.stands, this.look.bounds?.carries) : null;
     this.strikes = seed;

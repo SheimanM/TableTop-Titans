@@ -1,6 +1,7 @@
 // Ignara: hair that sheds flames when she casts, seams that glow slowly like breathing coals, and a fire that goes out and leaves her armor in a heap of embers.
 import * as THREE from 'three';
 import { Motes } from './seraph';
+import { corners, pose as bonesOf } from './skin';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
 /** Each of these can go on its own. */
@@ -26,6 +27,7 @@ const at = new THREE.Vector3();
 const way = new THREE.Vector3();
 const turn = new THREE.Quaternion();
 const pose = new THREE.Matrix4();
+const turned = new THREE.Matrix4();
 const size = new THREE.Vector3();
 const hue = new THREE.Color();
 
@@ -223,6 +225,8 @@ class Heap {
   private shape: THREE.BufferGeometry;
   private spots: THREE.BufferAttribute;
   private offsets: Float32Array;
+  /** Where all of it would be on the body. */
+  private stand: Float32Array | null = null;
   private loose: Loose[];
   private coals: THREE.InstancedMesh;
   private beds: Array<{ at: THREE.Vector3; size: number; wide: number; phase: number; turn: THREE.Quaternion }>;
@@ -251,14 +255,15 @@ class Heap {
   /** `front` is how high the fire has gone out by now, `share` how much of the coals can be seen, `light` how bright they are. */
   move(dt: number, body: THREE.Object3D, skin: THREE.SkinnedMesh, front: number, share: number, light: number, beat: number) {
     const spots = this.spots.array as Float32Array;
-    pose.copy(body.matrixWorld).invert().multiply(skin.matrixWorld);
+    let now: Float64Array | null = null;
     for (const l of this.loose) {
       const { part } = l;
       if (!l.free) {
         l.mid.set(0, 0, 0);
+        if (!now) corners(skin.geometry, (now = bonesOf(body, skin)), this.armor.from, this.armor.from.length, (this.stand ??= new Float32Array(spots.length)));
         for (const i of part.corners) {
-          skin.getVertexPosition(this.armor.from[i], spot).applyMatrix4(pose).toArray(spots, i * 3);
-          l.mid.add(spot);
+          const [o, from] = [i * 3, this.stand!];
+          l.mid.x += spots[o] = from[o]; l.mid.y += spots[o + 1] = from[o + 1]; l.mid.z += spots[o + 2] = from[o + 2];
         }
         l.mid.divideScalar(part.corners.length);
         l.high = l.mid.y;
@@ -270,11 +275,15 @@ class Heap {
       l.mid.addScaledVector(l.go, dt);
       if (l.down) l.turn.slerp(l.rest, 1 - Math.exp(-dt * 11));
       else l.turn.premultiply(turn.setFromAxisAngle(l.axis, l.spin * dt));
+      const [t0, t1, t2, , t4, t5, t6, , t8, t9, t10] = turned.makeRotationFromQuaternion(l.turn).elements;
+      const { offsets } = this;
       let low = Infinity;
       for (const i of part.corners) {
-        spot.fromArray(this.offsets, i * 3).applyQuaternion(l.turn);
-        low = Math.min(low, spot.y);
-        spot.add(l.mid).toArray(spots, i * 3);
+        const o = i * 3;
+        const [x, y, z] = [offsets[o], offsets[o + 1], offsets[o + 2]];
+        const high = t1 * x + t5 * y + t9 * z;
+        if (high < low) low = high;
+        spots[o] = t0 * x + t4 * y + t8 * z + l.mid.x; spots[o + 1] = high + l.mid.y; spots[o + 2] = t2 * x + t6 * y + t10 * z + l.mid.z;
       }
       const under = l.bed - (l.mid.y + low);
       if (under <= 0) continue;

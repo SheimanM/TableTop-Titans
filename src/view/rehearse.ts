@@ -2,8 +2,8 @@
 // The first time anything is drawn, a computer needs a moment to prepare for it, which would otherwise be a stutter in a fight.
 
 import type * as THREE from 'three';
-import { DT, HERO } from '../sim/balance';
-import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type GameState } from '../sim/game';
+import { BOSSES, DT, HERO, SOLDIERS, type SoldierKind } from '../sim/balance';
+import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type GameState, type MonsterKind } from '../sim/game';
 import type { Point, Team } from '../sim/map';
 import { SLOTS, WARDEN_IDS } from '../sim/wardens';
 import { SceneView, type Ground } from './scene';
@@ -37,7 +37,10 @@ export class Rehearsal {
       for (const k of SLOTS) p.spells[k] = 1;
       Object.assign(heroOf(this.s, p.id), { x: STAGE.x + (i % 2 ? 6 : -6), z: STAGE.z + ((i >> 1) - 4.5) * 4 });
     });
-    for (const team of ['good', 'evil'] as const) for (const kind of ['footman', 'archer'] as const) addUnit(this.s, kind, team, null, { x: STAGE.x + (team === 'good' ? -12 : 12), z: STAGE.z });
+    // Everyone who can turn up in a match, so that the first horse or ogre is no surprise to the card either.
+    const [soldiers, monsters] = [Object.keys(SOLDIERS) as SoldierKind[], ['goblin', 'brute', ...Object.keys(BOSSES)] as MonsterKind[]];
+    for (const [i, kind] of soldiers.entries()) for (const team of ['good', 'evil'] as const) addUnit(this.s, kind, team, null, { x: STAGE.x + (team === 'good' ? -12 : 12), z: STAGE.z + (i - soldiers.length / 2) * 3 });
+    for (const [i, kind] of monsters.entries()) addUnit(this.s, kind, 'evil', null, { x: STAGE.x + 16, z: STAGE.z + (i - monsters.length / 2) * 5 });
     this.sight.play(this.s, 'good');
     this.view.play(0, 'good');
     Object.assign(this.view.focus, STAGE);

@@ -1,5 +1,6 @@
 // A thin layer of light over some of the colors of a model. It bends with the body because it hangs on the same bones.
 import * as THREE from 'three';
+import { dropBorrowed } from './skin';
 
 /** One triangle: the number of its color on the chart in assets/wardens.png, its bone, and its middle as built, in the model's own size, with the feet at 0. */
 export interface Tile { color: number; bone: string; mid: THREE.Vector3 }
@@ -100,7 +101,7 @@ export function glaze(skin: THREE.SkinnedMesh, wanted: (t: Tile) => boolean, cod
   mesh.userData.own = true;
   mesh.visible = false;
   skin.parent!.add(mesh);
-  return { mesh, lit, age, dispose() { mesh.removeFromParent(); shape.dispose(); paint.dispose(); } };
+  return { mesh, lit, age, dispose() { mesh.removeFromParent(); dropBorrowed(shape); paint.dispose(); } };
 }
 
 /** A soft round light that always faces the camera, `wide` across, with `rays` running out of it (0 for none). Its `shown` is how bright it is. */

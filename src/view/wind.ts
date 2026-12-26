@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { slash } from './brawler';
 import type { Act } from './captain';
+import { corners, pose, spread } from './skin';
 import { hues, pick, Swarm } from './swarm';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
@@ -134,11 +135,12 @@ export function mirrorImage(skin: THREE.SkinnedMesh, wide = 1, lasts = 0.42): Ac
   const past: Array<{ age: number; at: Float32Array }> = [];
   let shown: Float32Array = new Float32Array(N * 3);
   const life = lasts + 0.5;
-  const pose = (age: number) => {
-    const at = new Float32Array(N * 3);
-    const all = skin.geometry.getAttribute('position').count;
+  const which = spread(skin, N);
+  const free: Float32Array[] = [];
+  const take = (age: number) => {
+    const at = free.pop() ?? new Float32Array(N * 3);
     skin.updateWorldMatrix(true, false);
-    for (let i = 0; i < N; i++) skin.getVertexPosition(Math.floor(((i * 0.6180339887) % 1) * all), spot).applyMatrix4(skin.matrixWorld).toArray(at, i * 3);
+    corners(skin.geometry, pose(null, skin), which, N, at);
     past.push({ age, at });
   };
   for (let i = 0; i < N; i++) {
@@ -146,14 +148,13 @@ export function mirrorImage(skin: THREE.SkinnedMesh, wide = 1, lasts = 0.42): Ac
     likeness.send((k, out) => {
       // Past the end of the dash every flake goes its own way.
       const loose = Math.max(0, k * life - lasts - starts * 0.5);
-      out.fromArray(shown, i * 3);
-      out.x += dx * loose * 2; out.y += dy * loose * 2; out.z += dz * loose * 2;
+      out.set(shown[i * 3] + dx * loose * 2, shown[i * 3 + 1] + dy * loose * 2, shown[i * 3 + 2] + dz * loose * 2);
     }, life * (0.72 + 0.28 * Math.random()), (0.05 + 0.065 * Math.random()) * wide, pick(i % 5 ? PHANTOM : WIND));
   }
   let last: THREE.Vector3 | null = null;
   return { root, life, move: (age, dt) => {
-    if (age <= lasts + LAGS || !past.length) pose(age);
-    while (past.length > 1 && past[1].age <= age - LAGS) past.shift();
+    if (age <= lasts + LAGS || !past.length) take(age);
+    while (past.length > 1 && past[1].age <= age - LAGS) free.push(past.shift()!.at);
     shown = past[0].at;
     likeness.mesh.visible = age > 0;
     const p = skin.getWorldPosition(spot).clone();
