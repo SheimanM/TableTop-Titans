@@ -327,7 +327,7 @@ export class SceneView {
       const jumped = Math.hypot(u.x - d.to.x, u.z - d.to.z) > 8 || (visible && !d.seen);
       // A warden with a real model falls over where they stood, if anyone was there to see it.
       if (d.troop && u.kind === 'hero') {
-        if (!isAlive(u) && d.down === null) { d.down = d.seen ? 0 : d.troop.lies; d.troop.fall(); }
+        if (!isAlive(u) && d.down === null) { this.haunt(d, false); d.down = d.seen ? 0 : d.troop.lies; d.troop.fall(); }
         if (isAlive(u) && d.down !== null) { d.down = null; d.troop.rise(); }
       }
       d.seen = visible;
@@ -903,6 +903,18 @@ export class SceneView {
     this.keep();
   }
 
+  /** Shows someone who is hidden as a ghost, or as themselves again. Whoever falls needs their own paints back first, because endings change them. */
+  private haunt(d: Drawn, ghost: boolean) {
+    if (ghost === d.ghost) return;
+    d.ghost = ghost;
+    d.figure.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || o.name === 'clicks') return;
+      o.userData.paint ??= o.material;
+      o.material = ghost ? GHOST : o.userData.paint;
+      if (d.parts.includes(o)) o.visible = ghost;
+    });
+  }
+
   /** An effect that ends would take what the card prepared for it along, and the next one like it would have to wait again. */
   private keep() {
     let fresh = false;
@@ -1116,16 +1128,7 @@ export class SceneView {
     const size = u.kind === 'hero' ? HERO.scale : isBoss(u.kind) ? BOSSES[u.kind].scale : u.kind === 'lookout' ? 1.35 : 1;
     d.figure.scale.setScalar(size * (1 + d.flash * 0.12) * (d.troop?.size ?? 1));
     d.marks.show(u, time / TICK_RATE, size * 0.95, d.troop?.wolfman?.wild ? WILD : d.troop?.vampire ? DRENCHED : d.troop?.brawler?.raging ? RAGING : d.troop?.brawler ? BLEEDING : d.troop?.gunner ? PRIMED : d.troop?.burns ? [d.troop.burns] : undefined, this.magic.covers(u.id));
-    const ghost = 'hidden' in u.fx;
-    if (ghost !== d.ghost) {
-      d.ghost = ghost;
-      d.figure.traverse((o) => {
-        if (!(o instanceof THREE.Mesh) || o.name === 'clicks') return;
-        o.userData.paint ??= o.material;
-        o.material = ghost ? GHOST : o.userData.paint;
-        if (d.parts.includes(o)) o.visible = ghost;
-      });
-    }
+    this.haunt(d, 'hidden' in u.fx && d.down === null);
 
     if (d.sack) {
       d.sack.visible = !!u.carry && u.carry.amount >= 1;
