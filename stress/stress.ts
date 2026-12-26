@@ -179,6 +179,27 @@ function best() {
 }
 
 let live: HTMLElement | null = null;
+/** How often the window went out of sight, which stops browsers from showing anything. */
+let away = 0;
+document.addEventListener('visibilitychange', () => { if (document.hidden) away++; });
+/** Lets the browser show the picture, and waits while the window is out of sight. Tells for how many milliseconds that was. */
+async function show() {
+  await breathe();
+  const from = performance.now();
+  if (document.hidden) {
+    const said = live?.textContent;
+    if (live) live.textContent = 'Paused. Bring this window to the front to go on';
+    while (document.hidden) await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true }));
+    if (live) live.textContent = said ?? '';
+  }
+  const lost = performance.now() - from;
+  // The first thing drawn after a picture was shown can wait for the screen. That isn't the game's doing, so it happens here, where nobody counts.
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  return lost;
+}
+/** The middle of what was measured, without the slowest tenth. Better than a single value in browsers that round to whole milliseconds. */
+const typical = (all: number[]) => { const l = [...all].sort((a, b) => a - b); return mean(l.slice(0, Math.max(1, Math.ceil(l.length * 0.9)))); };
 /** Plays one round in real time for `length` seconds. */
 async function measure(round: Round, length: number): Promise<Result> {
   const m = setUp(round);
@@ -188,7 +209,7 @@ async function measure(round: Round, length: number): Promise<Result> {
   view.patient = !round.adapts;
   let [owed, last, start, told] = [0, 16, 0, 0];
   const warm = round.adapts ? 8 : 1.5; // adapting takes a while, and everything is drawn for the first time in here
-  const began = performance.now();
+  let began = performance.now();
   let shown = began;
   // On a very slow machine a round still gets a few frames.
   for (let frames = 0; ; frames++) {
@@ -229,7 +250,7 @@ async function measure(round: Round, length: number): Promise<Result> {
         told = done;
       }
     }
-    if (done - shown > 12) { await breathe(); shown = performance.now(); }
+    if (done - shown > 12) { const lost = await show(); began += lost; if (start) start += lost; shown = performance.now(); }
   }
   into.quality = `${canvas.width} x ${canvas.height}`;
   if (round.adapts) best();
@@ -244,11 +265,13 @@ async function paced(length: number): Promise<string[][]> {
   const card = new CardTimer(gl);
   const [gaps, script]: number[][] = [[], []];
   const steps: string[] = [];
-  const began = performance.now();
-  let [owed, last] = [0, began];
+  let began = performance.now();
+  let [owed, last, seen] = [0, began, away];
   await new Promise<void>((resolve) => {
     const frame = () => {
       const now = performance.now();
+      // No picture was wanted while the window was out of sight.
+      if (seen !== away) { seen = away; began += now - last; last = now; requestAnimationFrame(frame); return; }
       const at = (now - began) / 1000;
       if (at > 3) gaps.push(now - last);
       const dt = Math.min(0.1, (now - last) / 1000);
@@ -288,7 +311,7 @@ async function perWarden(length: number): Promise<string[][]> {
     view.zoom = 62;
     const took = { script: [] as number[], card: [] as number[], triangles: 0, calls: 0 };
     let owed = 0;
-    const began = performance.now();
+    let began = performance.now();
     for (let shown = began, last = 16; performance.now() - began < length * 1000 || took.card.length < 5;) {
       const from = performance.now();
       const dt = Math.min(0.1, last / 1000);
@@ -302,7 +325,7 @@ async function perWarden(length: number): Promise<string[][]> {
       took.card.push(from + last - written);
       took.triangles = Math.max(took.triangles, view.renderer.info.render.triangles);
       took.calls = Math.max(took.calls, view.renderer.info.render.calls);
-      if (performance.now() - shown > 12) { await breathe(); shown = performance.now(); }
+      if (performance.now() - shown > 12) { began += await show(); shown = performance.now(); }
     }
     return took;
   };
@@ -325,15 +348,15 @@ async function costs(length: number): Promise<string[][]> {
   view.zoom = 62;
   const frame = async (seconds: number) => {
     const took: number[] = [];
-    const began = performance.now();
+    let began = performance.now();
     for (let shown = began; performance.now() - began < seconds * 1000 || took.length < 5;) {
       const from = performance.now();
       view.render(m.s, 1, 0, null);
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
       took.push(performance.now() - from);
-      if (performance.now() - shown > 12) { await breathe(); shown = performance.now(); }
+      if (performance.now() - shown > 12) { began += await show(); shown = performance.now(); }
     }
-    return took.sort((a, b) => a - b)[took.length >> 1];
+    return typical(took);
   };
   const { shadowMap } = view.renderer;
   const units = view['units'];
@@ -536,7 +559,7 @@ async function connect(code: string | null) {
   requestAnimationFrame(beat);
 }
 
-if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, costs, step, rates, rehearse } });
+if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, costs, paced, perWarden, step, rates, rehearse } });
 else menu();
 
 function menu() {
