@@ -221,7 +221,7 @@ export const armySize = (s: GameState, player: number) => armyOf(s, player).leng
 
 /** One player per entry. Anyone without a choice gets the first warden. */
 /** How many wardens a side can have. The computer fills the places nobody takes. */
-export const TEAM_SIZES = [2, 3, 4] as const;
+export const TEAM_SIZES = [2, 4] as const;
 export type TeamSize = (typeof TEAM_SIZES)[number];
 /** Everyone's side in a match of this size, in the order of their seats. */
 export const sidesOf = (size: TeamSize): Team[] => [...Array<Team>(size).fill('good'), ...Array<Team>(size).fill('evil')];

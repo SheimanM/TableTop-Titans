@@ -161,12 +161,16 @@ describe('bigger teams', () => {
     expect(host.lobby.seats.map((s) => s?.name)).toEqual(['Ann', 'Cy', undefined, undefined, 'Bo', undefined, undefined, undefined]);
     expect([bo.mySeat, cy.mySeat, bo.lobby!.size]).toEqual([4, 1, 4]);
     bo.takeSeat(3);
-    const more = ['Di', 'Ed'].map((n) => join(host, n).guest);
+    const [di, ed] = ['Di', 'Ed'].map((n) => join(host, n));
     host.resize(2); // five people don't fit into four places
     expect(host.lobby.size).toBe(4);
-    host.resize(3);
-    expect(host.lobby.seats.map((s) => s?.name)).toEqual(['Ann', 'Cy', 'Bo', 'Di', 'Ed', undefined]);
-    expect([bo, cy, ...more].map((g) => g.mySeat)).toEqual([2, 1, 3, 4]);
+    ed.link.close();
+    host.resize(3 as never); // there is no 3v3
+    expect(host.lobby.size).toBe(4);
+    host.resize(2);
+    expect(host.lobby.size).toBe(2);
+    expect(host.lobby.seats.map((s) => s?.name)).toEqual(['Ann', 'Cy', 'Di', 'Bo']);
+    expect([bo, cy, di.guest].map((g) => g.mySeat)).toEqual([3, 1, 2]);
     expect(host.lobby.seats[0]!.warden).toBe('kiru');
   });
   it('plays 4v4 with eight different wardens, the same everywhere', () => {

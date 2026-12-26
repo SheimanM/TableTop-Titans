@@ -71,7 +71,7 @@ describe('mercenary camps', () => {
     step(s, [hire(1), hire(0), hire(2)]);
     expect([0, 1, 2].map((p) => armySize(s, p))).toEqual([SOLDIERS.wolfrider.squad, SOLDIERS.wolfrider.squad, 0]);
     expect(s.stock.good.gold).toBe(gold - 2 * SOLDIERS.wolfrider.cost.gold);
-    expect(s.units.find((u) => u.kind === 'wolfrider')!.order.kind).toBe('march');
+    expect(s.units.find((u) => u.kind === 'wolfrider' && u.team === 'good')!.order.kind).toBe('march');
     const before = armySize(s, 0);
     step(s, [{ player: 0, type: 'hire', building: b.id, unit: 'footman' }]);
     expect([armySize(s, 0), b.charges]).toEqual([before, HIRES.charges - 2]);
@@ -137,10 +137,11 @@ describe('raider camps', () => {
     addUnit(s, 'worker', 'good', 0, { x: b.x + 8, z: b.z });
     run(s, 5);
     expect(garrison(s, b).every((g) => g.order.kind === 'idle')).toBe(true);
-    Object.assign(h, { x: b.x + 9, z: b.z });
+    Object.assign(h, { x: b.x - 9, z: b.z }); // in the open: on the other side is high ground
     run(s, 3);
     expect(h.order.kind).toBe('idle');
-    step(s, [{ player: 0, type: 'attack', target: garrison(s, b)[0].id }]);
+    const nearest = garrison(s, b).sort((p, q) => Math.hypot(p.x - h.x, p.z - h.z) - Math.hypot(q.x - h.x, q.z - h.z))[0];
+    step(s, [{ player: 0, type: 'attack', target: nearest.id }]);
     run(s, 2);
     expect(garrison(s, b).every((g) => g.order.kind === 'attack')).toBe(true);
   });

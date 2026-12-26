@@ -1,6 +1,6 @@
 # TableTop Titans
 
-A two-lane mix of real-time strategy and MOBA, in Three.js, for 2v2, 3v3 or 4v4. Play alone
+A two-lane mix of real-time strategy and MOBA, in Three.js, for 2v2 or 4v4. Play alone
 against computer players, or with friends by room code.
 Drag a box around your workers, or click one, and right-click a resource or a place to send them; after that you control your warden again.
 Teams share their sight, fog covers the rest, and tall grass blocks sight for anyone outside it.

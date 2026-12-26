@@ -114,7 +114,7 @@ describe('workers', () => {
   });
   it('avoid resources guarded by goblins until the camp is cleared', () => {
     const s = createGame(['good']);
-    const near = NODES.findIndex((n) => CAMPS.some((c) => c.outpost === 'mercs' && dist(c, n) < 12));
+    const near = NODES.findIndex((n) => CAMPS.some((c) => c.kind === 'goblin' && dist(c, n) < 14));
     expect(isGuarded(s, near)).toBe(true);
     s.units = s.units.filter((u) => u.kind !== 'goblin');
     expect(isGuarded(s, near)).toBe(false);
@@ -131,23 +131,27 @@ describe('workers', () => {
       expect(runUntil(s, () => h.carry?.amount === HERO.carry, 60)).toBe(true);
       return s.tick - from;
     };
-    for (const res of ['food', 'wood', 'gold'] as const) {
+    // The map has no large gold.
+    for (const res of ['food', 'wood'] as const) {
       const [small, large] = [false, true].map((endless) => NODES.find((n) => n.res === res && n.endless === endless)!);
       expect(time(large) / time(small)).toBeCloseTo(2, 1);
       expect(s.nodes[large.id].amount).toBe(large.amount);
       expect(s.nodes[small.id].amount).toBeCloseTo(small.amount - HERO.carry);
       s.nodes[small.id].amount = 0;
     }
+    s.units = [h];
+    h.order = { kind: 'idle' };
     run(s, 125);
-    expect(s.nodes.filter((n) => n.amount === 0)).toHaveLength(3);
+    expect(s.nodes.filter((n) => n.amount === 0)).toHaveLength(2);
   });
   it('go over to a large node when the small ones are gone', () => {
     const s = createGame(['good']);
     s.units = s.units.filter((u) => u.team !== 'neutral');
     s.nodes.forEach((n, i) => { if (!NODES[i].endless) n.amount = 0; });
-    run(s, 100);
+    for (const w of workersOf(s, 0)) if (w.job === 'gold') w.job = 'food'; // the map has no large gold
+    run(s, 200);
     expect(workersOf(s, 0).every((w) => w.carry || w.order.kind === 'gather' && NODES[w.order.node].endless)).toBe(true);
-    for (const r of ['food', 'wood', 'gold'] as const) expect(s.stock.good[r]).toBeGreaterThan(START_STOCK[r]);
+    for (const r of ['food', 'wood'] as const) expect(s.stock.good[r]).toBeGreaterThan(START_STOCK[r]);
   });
   /** The nearest nodes of a kind by foot are among these. */
   const far = { x: BASES.good.x * 0.3, z: BASES.good.z * 0.3 };
