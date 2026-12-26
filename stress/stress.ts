@@ -1,6 +1,7 @@
 // Puts far more on the board than a match ever could and measures the frame rate. Every frame is timed until the
 // graphics card has finished it, so a screen's own limit doesn't hide anything.
 
+import '../src/sim/today';
 import { Group, MeshBasicMaterial } from 'three';
 import { ARMY_MAX, BUILDINGS, DT, HERO, WORKER, type BuildingKind, type SoldierKind } from '../src/sim/balance';
 import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type Unit } from '../src/sim/game';
@@ -11,6 +12,7 @@ import { QUALITY, SceneView } from '../src/view/scene';
 import { TeamSight } from '../src/view/sight';
 import { Terrain } from '../src/view/terrain';
 import { loadTroops } from '../src/view/troops';
+import { breathe, CardTimer, drift, fingerprint, heap, machine, online, share, stutters, suspects, traffic, type Frame, type Online } from './logs';
 
 interface Round {
   name: string; about: string; wardens: number;
@@ -35,7 +37,7 @@ const ROUNDS: Round[] = [
 ];
 const LOWEST = 30; // the ramp stops below this many frames a second
 const RAMP = { wardens: 10, soldiers: 50, steps: 12 };
-interface Result { round: Round; frame: number[]; script: number[]; triangles: number; calls: number; quality: string }
+interface Result { round: Round; frame: number[]; script: number[]; triangles: number; calls: number; quality: string; frames: Frame[] }
 
 const MIX: SoldierKind[] = ['footman', 'spearman', 'archer', 'cavalry'];
 /** Open ground beside Good's base. */
@@ -51,7 +53,6 @@ const sharp = option('sharp', 1);
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const box = document.getElementById('box')!;
 const mean = (l: number[]) => l.reduce((a, b) => a + b, 0) / l.length;
-const share = (l: number[], p: number) => [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))];
 const fps = (ms: number) => (1000 / ms).toFixed(ms > 100 ? 1 : 0);
 /** Minimum, maximum and average frame rate. The average is all frames over all the time they took. */
 const rates = (l: number[]) => ({ min: fps(l.reduce((a, b) => Math.max(a, b))), max: fps(l.reduce((a, b) => Math.min(a, b))), average: fps(mean(l)), low: fps(share(l, 0.99)) });
@@ -75,9 +76,9 @@ addEventListener('resize', () => view.resize());
 const gl = view.renderer.getContext();
 const pixel = new Uint8Array(4);
 
-function setUp(round: Round) {
+function setUp(round: Round, only: WardenId | null = null) {
   const teams = Array.from({ length: round.wardens }, (_, i): Team => (i % 2 ? 'evil' : 'good'));
-  const wardens = teams.map((_, i): WardenId => WARDEN_IDS[i % WARDEN_IDS.length]);
+  const wardens = teams.map((_, i): WardenId => only ?? WARDEN_IDS[i % WARDEN_IDS.length]);
   const s = createGame(teams, wardens);
   const homes = new Map<number, Point>();
   s.players.forEach((p, i) => {
@@ -99,7 +100,7 @@ function setUp(round: Round) {
     const kind = kinds[CIRCLES.indexOf(c) % kinds.length];
     const team: Team = Math.hypot(c.x - BASES.good.x, c.z - BASES.good.z) < Math.hypot(c.x - BASES.evil.x, c.z - BASES.evil.z) ? 'good' : 'evil';
     if (s.buildings.some((b) => Math.hypot(b.x - c.x, b.z - c.z) < c.radius)) continue;
-    s.buildings.push({ id: s.nextId++, kind, team, owner: team === 'good' ? 0 : 1, x: c.x, z: c.z, hp: BUILDINGS[kind].hp, built: 1, lane: 'top', queue: [], repeat: null, cooldown: 0, claim: null, camp: null });
+    s.buildings.push({ id: s.nextId++, kind, team, owner: team === 'good' ? 0 : 1, x: c.x, z: c.z, hp: BUILDINGS[kind].hp, built: 1, lane: 'top', queue: [], repeat: null, cooldown: 0, charges: 0, claim: null, camp: null });
   }
   sight.play(s, 'good');
   view.play(0, 'good');
@@ -168,9 +169,6 @@ function orders(m: Match): Command[] {
   });
 }
 
-/** Let the browser show the picture and react to clicks. */
-const breathe = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
-
 const rehearse = () => new Rehearsal(view.renderer, canvas, { group: new Group(), colorAt: (p) => terrain.colorAt(p) });
 
 /** Back to the quality that all other rounds share. */
@@ -184,7 +182,8 @@ let live: HTMLElement | null = null;
 /** Plays one round in real time for `length` seconds. */
 async function measure(round: Round, length: number): Promise<Result> {
   const m = setUp(round);
-  const into: Result = { round, frame: [], script: [], triangles: 0, calls: 0, quality: '' };
+  const into: Result = { round, frame: [], script: [], triangles: 0, calls: 0, quality: '', frames: [] };
+  const { memory, programs } = view.renderer.info;
   view.sync(m.s);
   view.patient = !round.adapts;
   let [owed, last, start, told] = [0, 16, 0, 0];
@@ -198,10 +197,18 @@ async function measure(round: Round, length: number): Promise<Result> {
     if (start && (from - start) / 1000 >= length && into.frame.length >= 5) break;
     const dt = Math.min(0.1, last / 1000); // the same limit as the game
     owed += dt;
+    let [rules, update] = [0, 0];
+    const casts: string[] = [];
     while (owed >= DT) {
       owed -= DT;
-      step(m.s, orders(m));
+      const before = performance.now();
+      const list = orders(m);
+      for (const c of list) if (c.type === 'cast') casts.push(`${m.s.players[c.player].warden} ${c.spell.toUpperCase()}`);
+      step(m.s, list);
+      const between = performance.now();
       view.sync(m.s);
+      rules += between - before;
+      update += performance.now() - between;
     }
     // From close up, where few things fill the screen, to as far out as the game allows.
     view.zoom = 80 - 48 * Math.cos(((from - (start || from)) / 1000 / length) * Math.PI * 4);
@@ -213,6 +220,7 @@ async function measure(round: Round, length: number): Promise<Result> {
     if (start) {
       into.frame.push(last);
       into.script.push(written - from);
+      into.frames.push({ at: (from - start) / 1000, total: last, rules, update, draw: written - from - rules - update, card: done - written, programs: programs?.length ?? 0, uploads: memory.geometries + memory.textures, heap: heap(), casts });
       into.triangles = Math.max(into.triangles, view.renderer.info.render.triangles);
       into.calls = Math.max(into.calls, view.renderer.info.render.calls);
       if (live && done - told > 250) {
@@ -226,6 +234,88 @@ async function measure(round: Round, length: number): Promise<Result> {
   into.quality = `${canvas.width} x ${canvas.height}`;
   if (round.adapts) best();
   return into;
+}
+
+/** The fullest match the way the game itself shows it: one picture whenever the screen wants one, without waiting for the card. */
+async function paced(length: number): Promise<string[][]> {
+  const m = setUp(ROUNDS[1]);
+  view.sync(m.s);
+  view.patient = false;
+  const card = new CardTimer(gl);
+  const [gaps, script]: number[][] = [[], []];
+  const steps: string[] = [];
+  const began = performance.now();
+  let [owed, last] = [0, began];
+  await new Promise<void>((resolve) => {
+    const frame = () => {
+      const now = performance.now();
+      const at = (now - began) / 1000;
+      if (at > 3) gaps.push(now - last);
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      owed += dt;
+      while (owed >= DT) { owed -= DT; step(m.s, orders(m)); view.sync(m.s); }
+      const q = `${QUALITY.indexOf(view['quality']) + 1 || 1}`;
+      if (steps.at(-1)?.split(' ')[0] !== q) steps.push(`${q} at ${at.toFixed(0)} s`);
+      card.begin();
+      view.render(m.s, owed / DT, dt, null);
+      card.end();
+      if (at > 3) script.push(performance.now() - now);
+      if (at < length + 3 || gaps.length < 5) requestAnimationFrame(frame); else resolve();
+    };
+    requestAnimationFrame(frame);
+  });
+  view.patient = true;
+  const usual = share(gaps, 0.5);
+  const quality = steps.join(', ');
+  best();
+  return [
+    ['Frames per second', `${fps(mean(gaps))}, slowest 1% ${fps(share(gaps, 0.99))}`],
+    ['Uneven frames (more than half again as long as usual)', `${(gaps.filter((g) => g > usual * 1.5).length / gaps.length * 100).toFixed(1)}% of ${gaps.length}, usual ${usual.toFixed(1)} ms, worst ${share(gaps, 1).toFixed(0)} ms`],
+    ['Processor part of a frame', `${mean(script).toFixed(1)} ms, slowest 1% ${share(script, 0.99).toFixed(1)} ms`],
+    ['Graphics card part of a frame', card.took.length ? `${mean(card.took).toFixed(1)} ms, slowest 1% ${share(card.took, 0.99).toFixed(1)} ms` : 'not told by this browser'],
+    [`Picture quality used (1 is best, ${QUALITY.length} lowest)`, quality],
+  ];
+}
+
+/** What ten of the same warden cost while they cast everything, compared to an empty board. */
+async function perWarden(length: number): Promise<string[][]> {
+  const cost = async (only: WardenId | null) => {
+    const round: Round = { name: '', about: '', wardens: only ? 10 : 2, soldiers: 0, calm: !only };
+    const m = setUp(round, only);
+    view.sync(m.s);
+    if (!only) for (const p of m.s.players) Object.assign(heroOf(m.s, p.id), { x: BASES.evil.x, z: BASES.evil.z });
+    view.zoom = 62;
+    const took = { script: [] as number[], card: [] as number[], triangles: 0, calls: 0 };
+    let owed = 0;
+    const began = performance.now();
+    for (let shown = began, last = 16; performance.now() - began < length * 1000 || took.card.length < 5;) {
+      const from = performance.now();
+      const dt = Math.min(0.1, last / 1000);
+      owed += dt;
+      while (owed >= DT) { owed -= DT; step(m.s, orders(m)); view.sync(m.s); }
+      view.render(m.s, owed / DT, dt, null);
+      const written = performance.now();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      last = performance.now() - from;
+      took.script.push(written - from);
+      took.card.push(from + last - written);
+      took.triangles = Math.max(took.triangles, view.renderer.info.render.triangles);
+      took.calls = Math.max(took.calls, view.renderer.info.render.calls);
+      if (performance.now() - shown > 12) { await breathe(); shown = performance.now(); }
+    }
+    return took;
+  };
+  await cost(null);
+  const empty = await cost(null);
+  const rows: Array<{ sum: number; row: string[] }> = [];
+  for (const id of WARDEN_IDS) {
+    if (live) live.textContent = `${id[0].toUpperCase()}${id.slice(1)}`;
+    const c = await cost(id);
+    const [script, card] = [mean(c.script) - mean(empty.script), mean(c.card) - mean(empty.card)];
+    rows.push({ sum: script + card, row: [id, `${(script + card).toFixed(1)} ms`, `${script.toFixed(1)} ms`, `${card.toFixed(1)} ms`, (c.triangles - empty.triangles).toLocaleString('en-US'), String(c.calls - empty.calls), `${share(c.script, 0.99).toFixed(0)} ms`] });
+  }
+  return rows.sort((a, b) => b.sum - a.sum).map((r) => r.row);
 }
 
 /** Freezes the fullest real match, leaves one thing out at a time, and tells how many milliseconds of each frame that saves. */
@@ -287,6 +377,16 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', ...inside:
   e.append(...inside);
   return e;
 };
+/** One part of the results. */
+interface Section { name: string; about?: string; head?: string[]; rows: string[][] }
+const written = (list: Section[]) => list.flatMap((s) => ['', `${s.name}:`, ...(s.head ? [s.head.join(' | ')] : []), ...s.rows.map((r) => r.join(' | '))]);
+const shown = (s: Section): Node[] => [el('h2', s.name), ...(s.about ? [el('p', s.about)] : []), el('table', '', ...(s.head ? [el('tr', '', ...s.head.map((h) => el('th', h)))] : []), ...s.rows.map((r) => el('tr', '', ...r.map((c) => el('td', c)))))];
+/** Saves the results as a file, with every single frame in it, for a closer look later. */
+const save = (text: string, frames: unknown = null) => button('Save as a file', () => {
+  const url = URL.createObjectURL(new Blob([frames ? `${text}\n\nEvery frame:\n${JSON.stringify(frames, (_, v: unknown) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v))}` : text], { type: 'text/plain' }));
+  Object.assign(document.createElement('a'), { href: url, download: `stress test ${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+});
 const button = (text: string, act: () => void) => { const b = el('button', text); b.onclick = act; return b; };
 
 function begin(name: string, about: string) {
@@ -319,6 +419,14 @@ async function run() {
   }
   begin('What costs the most', 'one frozen moment, with one thing left out at a time. The picture will flicker');
   const parts = await costs(Math.min(1, seconds / 5));
+  begin('As the game shows it', 'the fullest match again, one picture for each time the screen wants one');
+  const even = await paced(Math.min(12, seconds));
+  begin('Each warden by itself', 'ten of the same warden cast everything');
+  const wardens = await perWarden(Math.min(1.5, seconds / 10));
+  begin('Network', 'a whole online match inside this page, faster than real time. The picture stands still');
+  const say = (t: string) => { if (live) live.textContent = t; };
+  const sent = await traffic(option('match', 480), say);
+  const same = await fingerprint(option('same', 90), say);
   await measure(ROUNDS[0], 0.5);
   const after = memory.geometries + memory.textures;
   live = null;
@@ -335,13 +443,30 @@ async function run() {
   ];
   const rows = results.map(rowOf);
   const table = el('table', '', el('tr', '', ...HEAD.map((h) => el('th', h))), ...rows.map((r) => el('tr', '', ...r.map((c) => el('td', c)))));
-  const text = ['TableTop Titans stress test', [HEAD, ...rows].map((r) => r.join(' | ')).join('\n'), ...lines, 'What costs the most in one frame of the fullest match:', ...parts.map((r) => r.join(' | '))].join('\n');
+  const stalls = results.map((r) => ({ name: r.round.name, ...stutters(r.frames) }));
+  const parted = results.map((r) => {
+    const part = (k: 'rules' | 'update' | 'draw' | 'card') => `${mean(r.frames.map((f) => f[k])).toFixed(1)} ms`;
+    const heaps = r.frames.map((f) => f.heap).filter((h) => h !== null);
+    const slower = drift(r.frame);
+    return [r.round.name, part('rules'), part('update'), part('draw'), part('card'), String(stalls.find((s) => s.name === r.round.name)!.count), `${slower > 0 ? '+' : ''}${slower.toFixed(0)}%`, heaps.length ? `${Math.min(...heaps).toFixed(0)} to ${Math.max(...heaps).toFixed(0)} MB` : 'not told'];
+  });
+  const sections: Section[] = [
+    { name: 'This computer', rows: await machine(gl, card) },
+    { name: 'Where the time of a frame goes', about: 'Averages. The last columns count frames that took far longer than usual, and tell how much slower the end of a round was than its start, which shows a computer getting hot.', head: ['Round', 'Rules of the game', 'Updating the board', 'Drawing', 'Waiting for the graphics card', 'Stutters', 'Slower at the end', 'Memory'], rows: parted },
+    { name: 'The worst stutters', head: ['Round', 'When', 'Took', 'Longest part', 'New in that frame'], rows: stalls.flatMap((s) => s.rows.map((r) => [s.name, ...r])) },
+    { name: 'Abilities cast just before stutters', rows: [['More often than others', suspects(results.map((r) => r.frames))]] },
+    { name: 'As the game shows it', rows: even },
+    { name: 'What each warden costs', about: 'Ten of the same warden casting everything, compared to an empty board, for each frame.', head: ['Warden', 'Together', 'Processor', 'Graphics card', 'Triangles', 'Draw calls', 'Slowest 1%, processor'], rows: wardens },
+    { name: 'What an online match sends', rows: sent },
+    { name: 'The same match on every computer', about: 'Five matches played from the same start. Every computer must show exactly the same code. If two differ, they would drift apart online.', rows: [['Code', same]] },
+  ];
+  const text = ['TableTop Titans stress test', [HEAD, ...rows].map((r) => r.join(' | ')).join('\n'), ...lines, 'What costs the most in one frame of the fullest match:', ...parts.map((r) => r.join(' | ')), ...written(sections)].join('\n');
   const copy = button('Copy the results', () => {
     void navigator.clipboard.writeText(text).then(() => { copy.textContent = 'Copied'; }, () => { copy.textContent = 'Copying is blocked here'; });
   });
   const said = lines.map((l) => el('p', l));
   if (problems.length) said[3].className = 'bad';
-  box.replaceChildren(el('h1', 'Stress test results'), el('p', 'Frame rates are in frames per second. 60 or more is smooth. Only the round called “as in the game” lowers the picture quality when a computer struggles, as the real game does.'), table, ...said, el('h2', 'What costs the most in one frame of the fullest match'), el('table', '', ...parts.map((r) => el('tr', '', ...r.map((c) => el('td', c))))), copy, button('Run again', () => void go()));
+  box.replaceChildren(el('h1', 'Stress test results'), el('p', 'Frame rates are in frames per second. 60 or more is smooth. Only the round called “as in the game” lowers the picture quality when a computer struggles, as the real game does.'), table, ...said, el('h2', 'What costs the most in one frame of the fullest match'), el('table', '', ...parts.map((r) => el('tr', '', ...r.map((c) => el('td', c))))), ...sections.flatMap(shown), copy, save(text, results.map((r) => ({ round: r.round.name, frames: r.frames }))), button('Run again', () => void go()));
   Object.assign(window, { results, text });
 }
 
@@ -350,13 +475,80 @@ const go = () => run().catch((e: unknown) => {
   Object.assign(window, { text: `Stopped: ${e instanceof Error ? e.stack : String(e)}` });
 });
 
+/** Plays an online match with another computer that has this page open, and writes down how the connection did. */
+async function connect(code: string | null) {
+  let link: Online;
+  try {
+    box.replaceChildren(el('h1', 'Connection test'), el('p', code === null ? 'Opening a room' : 'Looking for the other computer'));
+    link = await online(code, code === null ? 'Host' : 'Guest');
+  } catch (e) {
+    return void box.replaceChildren(el('h1', 'Connection test'), el('p', e instanceof Error ? e.message : String(e)), button('Back', menu));
+  }
+  const length = option('online', 90);
+  const said = el('p');
+  let [began, last, owed, over] = [0, performance.now(), 0, false];
+  const gaps: number[] = [];
+  const go = button(`Start ${length} seconds of play`, () => { if (link.ready()) { link.start(); began = performance.now(); go.remove(); } });
+  live = el('p', '');
+  live.id = 'live';
+  box.replaceChildren(el('h1', 'Connection test'), ...(link.host ? [el('p', 'Open this page on the other computer, choose “Join another computer” and type this code:'), Object.assign(el('p', link.code), { id: 'live' })] : []), said, live, ...(link.host ? [go] : []), button('Stop', () => { over = true; }));
+  let state = link.state();
+  const beat = () => {
+    const now = performance.now();
+    if (!link.host && !began && link.ready()) { link.start(); began = now; }
+    owed += Math.min(2, (now - last) / 1000);
+    if (began) gaps.push(now - last);
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    while (owed >= DT) {
+      owed -= DT;
+      if (!began || over) continue;
+      // The other side ends the match first, or the time is up.
+      if (!link.tick()) over = now - began > 3000 || over;
+      const fresh = link.state();
+      if (fresh && fresh !== state) { state = fresh; sight.play(state, 'good'); view.play(0, 'good'); view.patient = false; }
+      if (state) view.sync(state);
+    }
+    if (state) { Object.assign(view.focus, heroOf(state, 0)); view.render(state, owed / DT, dt, null); }
+    said.textContent = link.status();
+    if (began) live!.textContent = `${Math.max(0, length - (now - began) / 1000).toFixed(0)} seconds to go`;
+    if (began && (now - began) / 1000 > length) over = true;
+    if (!over) return void requestAnimationFrame(beat);
+    void finish();
+  };
+  const finish = async () => {
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    const sections: Section[] = [{ name: 'This computer', rows: await machine(gl, info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : 'unknown') }];
+    if (began) {
+      const rows = await link.rows();
+      sections.unshift({ name: link.host ? 'This computer was the host' : 'This computer was the guest', rows: [...rows, ['Frames per second meanwhile', `${fps(mean(gaps))}, slowest 1% ${fps(share(gaps, 0.99))}`]] });
+    }
+    // The guest needs the last ticks before the room closes.
+    setTimeout(() => link.stop(), 1500);
+    best();
+    view.patient = true;
+    live = null;
+    const text = ['TableTop Titans connection test', ...written(sections)].join('\n');
+    const copy = button('Copy the results', () => void navigator.clipboard.writeText(text).then(() => { copy.textContent = 'Copied'; }, () => { copy.textContent = 'Copying is blocked here'; }));
+    box.replaceChildren(el('h1', 'Connection test results'), ...sections.flatMap(shown), copy, save(text), button('Back', menu));
+    Object.assign(window, { text });
+  };
+  requestAnimationFrame(beat);
+}
+
 if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, costs, step, rates, rehearse } });
-else {
-  const minutes = Math.ceil((ROUNDS.length * (seconds + 2) + 90) / 60);
+else menu();
+
+function menu() {
+  const minutes = Math.ceil((ROUNDS.length * (seconds + 2) + 210) / 60);
+  const code = Object.assign(el('input'), { placeholder: 'Code', maxLength: 8, size: 8 });
   box.replaceChildren(
     el('h1', 'Stress test'),
     el('p', `Six rounds, from a quiet board to 40 wardens and 400 soldiers in one pile. Then it adds fighters until your computer drops under ${LOWEST} frames per second. It takes about ${minutes} minutes.`),
     el('p', 'For the best numbers, close other heavy programs, plug in a laptop, and keep this window in front. Effects flash quickly.'),
     button('Start', () => void go()),
+    el('h2', 'Connection test'),
+    el('p', 'Two computers with this page open play a short online match and write down how the connection did.'),
+    button('Be the host', () => void connect(null)), code, button('Join another computer', () => { if (code.value.trim()) void connect(code.value); }),
   );
 }

@@ -615,7 +615,7 @@ describe('a match of wardens', () => {
     const spoil = (f: (t: GameState) => void) => { const t = structuredClone(s); f(t); return isGameState(t); };
     expect(spoil((t) => { t.players[0].warden = 'constructor' as WardenId; })).toBe(false);
     expect(spoil((t) => { t.players[0].warden = 'kiru'; })).toBe(false);
-    const shot = { id: 1, x: 0, z: 0, by: 1, player: 0, slot: 'q' as Slot, rank: 1, dx: 1, dz: 0, left: 5, wait: 0, hit: [] };
+    const shot = { id: 1, x: 0, z: 0, by: 1, player: 0, slot: 'q' as Slot, rank: 1, dx: 1, dz: 0, left: 5, wait: 0, hit: [], extra: 0 };
     expect(spoil((t) => { t.shots.push({ ...shot, id: t.nextId - 1 }); })).toBe(false);
     expect(DT).toBe(0.05);
   });

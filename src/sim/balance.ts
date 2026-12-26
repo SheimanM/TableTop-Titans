@@ -67,6 +67,15 @@ export const LOOKOUT = {
   aggro: 17, leash: 99, bounty: 10,
 };
 
+/** Who can wait at an experience camp. The map says for each camp who and how many, by their places in this list, so only add at the end. */
+export const XP_FOES = ['goblin', 'raider', 'wolfrider', 'axethrower', 'brute', 'mauler'] as const;
+export const XP_CAMP = {
+  /** Clearing one pays this many times what its enemies were worth, on top of them, to each warden of the team this close to it. */
+  bonus: 1, reach: 40,
+  /** The most of one kind at a camp. */
+  most: 6,
+};
+
 /** A cleared camp fills up again after this long, unless someone captures it first. */
 export const CAMP_RESPAWN = 75;
 /** Guards return this long after a captured camp is broken. Nobody can capture it again before that. */
@@ -212,8 +221,9 @@ export const BUILDINGS = {
 export const CLAIM = { range: 12.5, seconds: 8 };
 /** The same for a mercenary, raider or resource camp, once its guards are dead. */
 export const CAPTURE = { range: 9, seconds: 5 };
-/** Seconds before a mercenary camp has another band for hire, and before a raider camp has another party. */
-export const HIRE_WAIT = 25;
+/** Bands a mercenary camp has for hire, whichever they are. All of them are back this many seconds after the first one left. */
+export const HIRES = { charges: 3, seconds: 180 };
+/** Seconds before a raider camp has another party. */
 export const RAID_WAIT = 90;
 /** What a resource camp pays the team that captures it, all at once. */
 export const SUPPLIES: Stock = { food: 250, wood: 250, gold: 200 };

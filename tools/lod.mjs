@@ -8,6 +8,7 @@ import { MeshoptSimplifier as S } from 'meshoptimizer';
 await S.ready;
 const root = process.argv[2];
 const names = ['footman', 'dreadsworn', 'bram', 'brannoc', 'caelia', 'edric', 'ellewyn', 'fenra', 'grusk', 'hookmaw', 'ignara', 'isolde', 'kiru', 'lyris', 'marrow', 'morwen', 'pim', 'sythar', 'torrgar', 'vesper', 'vorgath', 'zephon'];
+const WINGED = ['caelia', 'sythar'];
 const png = (f) => PNG.sync.read(readFileSync(`${root}/src/assets/${f}.png`));
 const charts = { wardens: png('wardens'), soldiers: png('soldiers-blue') };
 const TYPES = { 5120: [Int8Array, 127], 5121: [Uint8Array, 255], 5122: [Int16Array, 32767], 5123: [Uint16Array, 65535], 5125: [Uint32Array, 1], 5126: [Float32Array, 1] };
@@ -67,7 +68,7 @@ function simpler({ pos, nor, uv, idx }, chart, share, colored, most) {
   const placed = new Map(), painted = new Map();
   for (let i = 0; i < n; i++) { const [a, c] = [spot(i), cell(i)]; (placed.get(a) ?? placed.set(a, []).get(a)).push(i); (painted.get(c) ?? painted.set(c, []).get(c)).push(i); }
   const full = new Uint32Array(out.length);
-  let mixed = 0;
+  let moved = 0, widest = 0; // corners that had to go far to find their color
   for (let t = 0; t < out.length; t += 3) {
     const at = [0, 1, 2].map((k) => kin[out[t + k]][0]);
     const f = tri(pos, ...at);
@@ -76,18 +77,24 @@ function simpler({ pos, nor, uv, idx }, chart, share, colored, most) {
     const own = at.map((_, k) => cell(facing(kin[out[t + k]])));
     const has = (k, c) => all[k].some((i) => cell(i) === c);
     const score = (c) => [0, 1, 2].reduce((sum, k) => sum + (has(k, c) ? 10 : 0) + (own[k] === c ? 1 : 0), 0);
-    const best = [...new Set(all.flat().map(cell))].sort((a, b) => score(b) - score(a))[0];
-    for (let k = 0; k < 3; k++) {
-      const same = all[k].filter((i) => cell(i) === best);
-      if (same.length) { full[t + k] = facing(same); continue; }
-      // No point of that color here: the nearest one that has it.
+    // Where a corner has no point of a color, the nearest one that has it. Take the color that moves the corners the least.
+    const nearest = (k, c) => {
+      const same = all[k].filter((i) => cell(i) === c);
+      if (same.length) return [facing(same), 0];
       let near = at[k], far = Infinity;
-      for (const i of painted.get(best)) { const d = Math.hypot(...[0, 1, 2].map((j) => pos[i * 3 + j] - pos[at[k] * 3 + j])); if (d < far) [near, far] = [i, d]; }
-      full[t + k] = far < 0.12 ? near : facing(kin[out[t + k]]);
-      if (far >= 0.12) mixed++;
+      for (const i of painted.get(c)) { const d = Math.hypot(...[0, 1, 2].map((j) => pos[i * 3 + j] - pos[at[k] * 3 + j])); if (d < far) [near, far] = [i, d]; }
+      return [near, far];
+    };
+    let best = null, far = Infinity;
+    for (const c of [...new Set(all.flat().map(cell))].sort((a, b) => score(b) - score(a))) {
+      const way = [0, 1, 2].map((k) => nearest(k, c)), worst = Math.max(...way.map(([, d]) => d));
+      if (worst < far) [best, far] = [way, worst];
+      if (far < 0.12) break;
     }
+    for (let k = 0; k < 3; k++) full[t + k] = best[k][0];
+    if (far >= 0.12) { moved++; widest = Math.max(widest, far); }
   }
-  if (mixed) console.log('  still mixed', mixed);
+  if (moved) console.log('  moved far', moved, widest.toFixed(2));
   return [full, error];
 }
 
@@ -100,7 +107,8 @@ for (const name of names) {
   const share = (n) => Math.min(1, n / total);
   const levels = [
     simpler(m, chart, warden ? (total > 10000 ? 0.36 : 0.7) : 0.42, true, 0.02),
-    simpler(m, chart, warden ? share(total > 10000 ? 4000 : 3000) : share(1100), true, 0.06),
+    // Wings are hundreds of thin feathers, which fall apart with too few triangles.
+    simpler(m, chart, warden ? share(WINGED.includes(name) ? 8000 : total > 10000 ? 4000 : 3000) : share(1100), true, 0.06),
     simpler(m, chart, warden ? share(2600) : share(700), false, 0.08),
   ];
   console.log(name, total, levels.map(([l, e]) => `${l.length / 3} (${(e * 100).toFixed(1)}%)`).join('  '));

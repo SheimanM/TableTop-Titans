@@ -109,7 +109,9 @@ export function bake(group: THREE.Group) {
 }
 
 /** `back` and `fill` are drawn by a Crowd, together with every other bar. */
-export interface Bar { group: THREE.Group; back: THREE.Mesh; fill: THREE.Mesh; tint: THREE.Color; set(share: number): void }
+export interface Bar { group: THREE.Group; back: THREE.Mesh; fill: THREE.Mesh; tint: THREE.Color; set(share: number): void; /** Only for wardens. */ pieces?: Pieces }
+/** A bar that is always as wide, cut into chunks of health. Behind the health come armor and shields. */
+export interface Pieces { shown: Array<{ mesh: THREE.Mesh; tint: THREE.Color }>; set(hp: number, most: number, armor: number, shield: number): void }
 const PLANE = new THREE.PlaneGeometry(1, 1);
 const barPaint = (color: number) => new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, toneMapped: false });
 const [BAR_BACK, BAR_FILL] = [barPaint(0x14110f), barPaint(0xffffff)];
@@ -132,6 +134,47 @@ function healthBar(width: number, color: number): Bar {
   };
 }
 
+/** Health in one chunk, and in the larger ones that every so many of them make up. */
+const [CHUNK, CHUNKS] = [100, 10];
+const [ARMOR, SHIELD, GAP] = [new THREE.Color(0x9ba1a9), new THREE.Color(0xf2f6ff), new THREE.Color(0x14110f)];
+function wardenBar(color: number): Bar {
+  const { width, high } = HERO_BAR;
+  const bar = healthBar(width, color);
+  bar.back.scale.set(width + 0.2, high + 0.2, 1);
+  const flat = (order: number) => { const m = new THREE.Mesh(PLANE, BAR_FILL); m.renderOrder = order; m.visible = false; bar.group.add(m); return m; };
+  const [armor, shield] = [flat(11), flat(11)];
+  const gaps: THREE.Mesh[] = [];
+  const pieces: Pieces = {
+    shown: [],
+    set(hp, most, plate, ward) {
+      const all = Math.max(most, hp + plate + ward);
+      pieces.shown.length = 0;
+      let from = 0;
+      const put = (m: THREE.Mesh, much: number, tint: THREE.Color) => {
+        const w = (width * much) / all;
+        if (w < 0.005) return;
+        m.scale.set(w, high, 1);
+        m.position.x = from + w / 2 - width / 2;
+        from += w;
+        pieces.shown.push({ mesh: m, tint });
+      };
+      put(bar.fill, Math.max(0, hp), bar.tint);
+      put(armor, plate, ARMOR);
+      put(shield, ward, SHIELD);
+      for (let i = 1; i * CHUNK < all - 1; i++) {
+        const m = (gaps[i - 1] ??= flat(12));
+        const big = i % CHUNKS === 0;
+        // The small ones hang from the top, so that the bar still reads as one.
+        m.scale.set(big ? 0.12 : 0.055, big ? high : high * 0.62, 1);
+        m.position.set((width * i * CHUNK) / all - width / 2, big ? 0 : high * 0.19, 0);
+        pieces.shown.push({ mesh: m, tint: GAP });
+      }
+    },
+  };
+  bar.pieces = pieces;
+  return bar;
+}
+
 export interface UnitModel {
   root: THREE.Group;
   figure: THREE.Group;
@@ -152,14 +195,14 @@ const templates = new Map<string, Template>();
 /** Units of one kind and team share their shapes, so large armies stay cheap to draw. */
 /** How high the health bar of a warden hangs. */
 export const HERO_TOP = 4.4 * HERO.scale;
-const HERO_BAR = { width: 4, height: HERO_TOP };
+const HERO_BAR = { width: 5.6, high: 0.56, height: HERO_TOP + 0.3 };
 
 export function unitModel(u: Unit): UnitModel {
   const look = u.team === 'neutral' ? null : u.kind === 'footman' ? (u.team === 'good' ? 'footman' : 'dreadsworn') : u.kind === 'hero' ? u.warden : null;
   if (look && u.team !== 'neutral') {
     const hero = u.kind === 'hero';
     const troop = new Troop3D(look, u.team, u.id);
-    const bar = healthBar(hero ? HERO_BAR.width : 1.5, u.team === 'good' ? 0x5fd06c : 0xe0524a);
+    const bar = (hero ? wardenBar : (c: number) => healthBar(1.5, c))(u.team === 'good' ? 0x5fd06c : 0xe0524a);
     bar.group.position.y = hero ? HERO_BAR.height + troop.high : 3.4;
     const root = new THREE.Group();
     root.add(troop.root, bar.group);

@@ -21,6 +21,9 @@ const [LICKS, LICKED] = [0.15, 1.35];
 /** Seconds into Feast at which he bites. The same as in wardens.ts. */
 const BITES = [0.36, 0.72, 1.08, 1.44];
 /** Seconds a bite needs to open up, and to let go again. */
+/** How long he chews, and how fast: four bites. */
+const CHEWS = 1.7;
+const CHEWING = (Math.PI * 8) / CHEWS;
 const [GAPES, LETS] = [0.2, 0.1];
 
 const POISON = hues(0xe6ffb0, 0xb8ff70, 0x8ae050, 0x5cc040, 0x3a9440);
@@ -43,6 +46,10 @@ export class Butcher {
   private belch = 0;
   /** How far the mouth gapes as he ends, if something else than usual. */
   gapes: number | null = null;
+  /** Seconds left of swallowing someone whole. */
+  gulps = 0;
+  /** Seconds left of chewing what he has swallowed. */
+  chews = 0;
   private spell: string | null = null;
   private since = 99;
   private age = Math.random() * 9;
@@ -92,6 +99,7 @@ export class Butcher {
     this.spell = null;
     this.spill = this.open = this.lick = this.belch = 0;
     this.gapes = null;
+    this.gulps = this.chews = 0;
     this.inside = 1;
     this.poison.clear();
     this.fumes.clear();
@@ -110,6 +118,10 @@ export class Butcher {
       }
       return 0.6;
     }
+    if (this.gulps > 0.12) return 1.1;
+    if (this.gulps > 0) return -1;
+    // Slow, with a hard bite each time, and his cheeks full.
+    if (this.chews > 0) return -0.95 + 1.35 * Math.max(0, Math.sin((CHEWS - this.chews) * CHEWING)) ** 1.4;
     if (this.licking()) return 0.3;
     if (this.spill > 0) return 0.9 + 0.12 * Math.sin(this.age * 6.6) + jitter(0.03);
     if (this.drools) return 0.42 + 0.1 * Math.sin(this.age * 3);
@@ -126,6 +138,10 @@ export class Butcher {
     this.down = down;
     this.age += dt;
     this.since += dt;
+    const full = this.gulps > 0;
+    this.gulps = Math.max(0, this.gulps - dt);
+    if (full && !this.gulps) this.chews = CHEWS;
+    this.chews = down ? 0 : Math.max(0, this.chews - dt);
     if (down) this.spill = 0;
     this.spill = Math.max(0, this.spill - dt);
     this.belch = Math.max(0, this.belch - dt);
@@ -133,7 +149,7 @@ export class Butcher {
     this.open += (this.gape() - this.open) * (bites ? Math.min(1, dt * 60) : 1 - Math.exp(-dt * 11));
     this.lick = clamp(this.lick + (this.licking() && this.since > 0.04 && !down ? dt : -dt) / 0.16, 0, 1);
     // The tongue only comes out when a spell or his death opens the mouth.
-    const tongue = !bites && (this.licking() || this.spill > 0 || this.drools || down);
+    const tongue = !bites && this.gulps <= 0 && this.chews <= 0 && (this.licking() || this.spill > 0 || this.drools || down);
     this.inside = clamp(this.inside + (tongue ? -dt : dt) / 0.12, 0, 1);
     for (const { bone, rest, way: k } of this.lips) bone.quaternion.setFromAxisAngle(this.up, k * this.open * (this.open > 0 ? OPENS : SHUTS)).multiply(rest);
     this.curl();
@@ -233,6 +249,11 @@ export class Butcher {
         else { const x = jitter(0.12); this.place(x, -0.43, MIDDLE - HALF * Math.sqrt(1 - (x / WIDE) ** 2) - 0.01, spot); }
         blood.drip(spot, jitter(0.04) * s, -0.05 * s, jitter(0.04) * s, (0.018 + 0.016 * Math.random()) * s, SPIT);
       }
+    }
+    // Crumbs and spit fly with each bite.
+    if (this.chews > 0 && Math.sin((CHEWS - this.chews) * CHEWING) < -0.2) for (let n = this.drip.take(70, dt); n > 0; n--) {
+      this.place(jitter(0.12), -0.44, MIDDLE - 0.1 + jitter(0.12), spot);
+      blood.drip(spot, jitter(0.35) * s, 0.25 * s * Math.random(), jitter(0.35) * s, (0.012 + 0.014 * Math.random()) * s, n % 3 ? SPIT : undefined);
     }
     if (this.spell !== 'r') return;
     while (this.bitten < BITES.length && this.since >= BITES[this.bitten]) {

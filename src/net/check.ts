@@ -1,8 +1,9 @@
 // Nothing another browser sends is trusted. Commands are rebuilt from checked parts, and a whole
 // match state is only accepted when every field holds something the rules could have put there.
 
-import { BOSSES, BUFFS, BUILDABLE, BUILDINGS, LEVEL_MAX, QUEUE_MAX, RESOURCES, SOLDIERS, UPGRADES, UPGRADE_MAX, WORKER, isBoss } from '../sim/balance';
-import { claimOf, type Command, type GameState } from '../sim/game';
+import { BOSSES, BUFFS, BUILDABLE, BUILDINGS, HIRES, LEVEL_MAX, QUEUE_MAX, RESOURCES, SOLDIERS, UPGRADES, UPGRADE_MAX, WORKER, isBoss } from '../sim/balance';
+import { TEAM_SIZES, claimOf, type Command, type GameState } from '../sim/game';
+import type { Loaded } from './room';
 import { CAMPS, HALF, LANES, NODES } from '../sim/map';
 import { FX, PETS, SLOTS, SPELL_RANKS, WARDENS, WARDEN_IDS, wardenOf, type WardenId } from '../sim/wardens';
 
@@ -17,6 +18,12 @@ const BUILDING_KINDS = Object.keys(BUILDINGS) as Array<keyof typeof BUILDINGS>;
 /** Plain text only: a number or an object here never becomes a name. */
 export const cleanName = (raw: unknown) =>
   (typeof raw === 'string' ? raw.slice(0, 200) : '').replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 16) || 'Player';
+
+/** How far everyone is with loading, or null when that isn't what it is. */
+export const cleanLoading = (raw: unknown, players: number): Loaded[] | null =>
+  Array.isArray(raw) && raw.length === players
+    ? raw.map((l) => (l === 'computer' || l === 'away' ? l : typeof l === 'number' ? Math.max(0, Math.min(1, l)) || 0 : 0))
+    : null;
 
 /** Rebuild a command, or return null. Cleaning a clean command changes nothing. */
 export function cleanCommand(raw: unknown, player: number): Command | null {
@@ -36,6 +43,7 @@ export function cleanCommand(raw: unknown, player: number): Command | null {
   const [x, z] = [spot('x'), spot('z')];
   switch (c.type) {
     case 'stop': case 'recall': case 'trainWorker': return { player, type: c.type };
+    case 'auto': return typeof c.on === 'boolean' ? { player, type: 'auto', on: c.on } : null;
     case 'move': return x === null || z === null ? null : { player, type: 'move', x, z };
     case 'attack': { const target = id('target'); return target === null ? null : { player, type: 'attack', target }; }
     case 'gather': { const node = id('node'); return node === null || !NODES[node] ? null : { player, type: 'gather', node }; }
@@ -90,7 +98,8 @@ const SECONDS = num(-1, 1000);
 const AMOUNT = num(0, 1e9);
 const STOCK = each(RESOURCES, AMOUNT);
 const POINT = obj<{ x: number; z: number }>({ x: AT, z: AT });
-const OWNER = int(0, 3);
+const PLAYERS_MAX = TEAM_SIZES[TEAM_SIZES.length - 1] * 2;
+const OWNER = int(0, PLAYERS_MAX - 1);
 
 const ORDERS: Record<UnitState['order']['kind'], Check> = {
   idle: obj({ kind: word(['idle']) }),
@@ -121,30 +130,31 @@ const UNIT = obj<UnitState>({
   carry: maybe(obj({ res: word(RESOURCES), amount: num(0, 1000) })), returning: bool, working: bool, job: maybe(word(RESOURCES)), post: maybe(POINT),
   camp: maybe(int(0, CAMPS.length - 1)), target: maybe(ID), buffs,
   dash: maybe(obj({ x: num(-1.01, 1.01), z: num(-1.01, 1.01), left: num(-1, 100), speed: num(0, 100), land: maybe(LAND) })), recall: SECONDS, revealed: SECONDS, fired: int(0, 1),
+  swing: maybe(obj({ target: ID, left: num(-1, 10), struck: bool })),
   fx, warden: maybe(word(WARDEN_IDS)),
 });
 const BUILDING = obj<Of<'buildings'>>({
   id: ID, kind: word(BUILDING_KINDS), team: word([...TEAMS, 'neutral']), owner: maybe(OWNER), x: AT, z: AT, hp: num(-1e6, 1e6), built: num(0, 1),
-  lane: word(LANE_NAMES), queue: list(obj({ unit: word(SOLDIER_KINDS), left: SECONDS }), 0, QUEUE_MAX), repeat: maybe(word(SOLDIER_KINDS)), cooldown: SECONDS,
+  lane: word(LANE_NAMES), queue: list(obj({ unit: word(SOLDIER_KINDS), left: SECONDS }), 0, QUEUE_MAX), repeat: maybe(word(SOLDIER_KINDS)), cooldown: SECONDS, charges: int(0, HIRES.charges),
   claim: maybe(num(-1, 1)), camp: maybe(int(0, CAMPS.length - 1)),
 });
 const PLAYER = obj<Of<'players'>>({
   id: OWNER, team: word(TEAMS), heroId: ID, training: list(SECONDS, 0, WORKER.max), upgrades: each(UPGRADE_KINDS, int(0, UPGRADE_MAX)),
-  gathered: STOCK, spent: STOCK, kills: int(0, 1e6), deaths: int(0, 1e6), mana: num(0, 1e4),
+  gathered: STOCK, spent: STOCK, kills: int(0, 1e6), deaths: int(0, 1e6), mana: num(0, 1e4), kept: num(0, 1e4),
   level: int(1, LEVEL_MAX), xp: num(0, 1e6), points: int(0, LEVEL_MAX), warden: word(WARDEN_IDS), spells: each(SLOTS, int(0, SPELL_RANKS)), cooldowns: each(SLOTS, SECONDS),
-  busy: maybe(obj({ slot: word(SLOTS), left: num(0, 10), prey: maybe(ID) })),
+  busy: maybe(obj({ slot: word(SLOTS), left: num(0, 10), prey: maybe(ID) })), next: maybe(obj({ slot: word(SLOTS), x: AT, z: AT })), auto: bool,
 });
 const STATE = obj<GameState>({
-  tick: int(0, 1e8), nextId: ID, winner: maybe(word(TEAMS)), players: list(PLAYER, 1, 4), stock: each(TEAMS, STOCK),
+  tick: int(0, 1e8), nextId: ID, winner: maybe(word(TEAMS)), players: list(PLAYER, 1, PLAYERS_MAX), stock: each(TEAMS, STOCK),
   gems: each(TEAMS, int(0, 1e6)), bosses: int(0, 1e6),
-  units: list(UNIT, 1, 500), buildings: list(BUILDING, 0, 500),
+  units: list(UNIT, 1, 900), buildings: list(BUILDING, 0, 500),
   meteors: list(obj<Of<'meteors'>>({ id: ID, x: AT, z: AT, team: word(TEAMS), by: ID, left: SECONDS }), 0, 50),
   shots: list(obj<Of<'shots'>>({
     id: ID, x: AT, z: AT, by: ID, player: OWNER, slot: word(SLOTS), rank: int(1, SPELL_RANKS),
-    dx: num(-1.01, 1.01), dz: num(-1.01, 1.01), left: num(-1, 500), wait: SECONDS, hit: list(ID, 0, 500),
+    dx: num(-1.01, 1.01), dz: num(-1.01, 1.01), left: num(-1, 500), wait: SECONDS, hit: list(ID, 0, 500), extra: num(0, 1e4),
   }), 0, 100),
   zones: list(obj<Of<'zones'>>({
-    id: ID, x: AT, z: AT, by: ID, player: OWNER, slot: word(SLOTS), rank: int(1, SPELL_RANKS), lands: bool, left: SECONDS, wait: SECONDS,
+    id: ID, x: AT, z: AT, by: ID, player: OWNER, slot: word(SLOTS), rank: int(1, SPELL_RANKS), lands: bool, left: SECONDS, wait: SECONDS, turn: num(-7, 7), tail: bool,
   }), 0, 100),
   nodes: list(obj({ amount: num(0, 1e5) }), NODES.length, NODES.length),
   camps: list(obj({ respawn: SECONDS, cleared: bool }), CAMPS.length, CAMPS.length),
@@ -164,7 +174,7 @@ export function isGameState(raw: unknown): raw is GameState {
     if (a?.shape?.kind === 'one') return !!a.shape.speed && m.wait <= (a.windup ?? 0);
     return a?.shape?.kind === 'shot' ? m.wait <= (a.windup ?? 0) : (a?.shape?.kind === 'arc' || a?.shape?.kind === 'line' || a?.shape?.kind === 'nova') && m.wait > 0 && m.wait <= (a.windup ?? 0);
   };
-  if (!s.shots.every(throwable) || !s.zones.every((z) => (z.lands ? made(z)?.shape?.kind === 'area' || !!made(z)?.zone?.after : !!made(z)?.zone))) return false;
+  if (!s.shots.every(throwable) || !s.zones.every((z) => (z.lands ? made(z)?.shape?.kind === 'area' || !!made(z)?.zone?.after : !!made(z)?.zone || !!made(z)?.trap || !!made(z)?.wall || !!made(z)?.drops))) return false;
   const ownerFits = (t: { owner: number | null; team: string }) => t.owner === null || s.players[t.owner]?.team === t.team;
   return s.players.every((p, i) => p.id === i && (!p.busy || p.busy.left <= wardenOf(p.warden).abilities[p.busy.slot].takes) && s.units.some((u) => u.id === p.heroId && u.kind === 'hero' && u.owner === i && u.warden === p.warden))
     && s.units.every((u) => {
@@ -174,7 +184,7 @@ export function isGameState(raw: unknown): raw is GameState {
       if (!hero && (u.respawn !== 0 || u.warden !== null || u.dash?.land || u.recall !== 0 || Object.keys(u.buffs).length)) return false;
       // Monsters belong to a camp and nobody else does. Everyone else has an owner.
       if (u.kind === 'lookout') return u.camp !== null && CAMPS[u.camp].outpost === 'guardhouse' && u.owner === null;
-      if (u.camp !== null) return (CAMPS[u.camp].kind === 'boss' ? isBoss(u.kind) : u.kind === CAMPS[u.camp].kind) && u.team === 'neutral' && u.owner === null;
+      if (u.camp !== null) return (CAMPS[u.camp].kind === 'boss' ? isBoss(u.kind) : CAMPS[u.camp].crew?.some((k) => k === u.kind) ?? u.kind === CAMPS[u.camp].kind) && u.team === 'neutral' && u.owner === null;
       if (u.kind === 'goblin' || isBoss(u.kind) || u.kind === 'brute') return false;
       return u.owner !== null && (!hero || s.players[u.owner].heroId === u.id);
     })

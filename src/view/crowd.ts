@@ -17,7 +17,6 @@ class Copies {
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     if (this.tinted) m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage);
     m.castShadow = this.like.castShadow;
-    m.receiveShadow = this.like.receiveShadow;
     m.renderOrder = this.like.renderOrder;
     m.frustumCulled = false; // the copies are spread all over the picture
     m.matrixAutoUpdate = false;
@@ -40,8 +39,9 @@ class Copies {
     this.n++;
   }
 
-  done() {
+  done(shaded: boolean) {
     const { mesh, n } = this;
+    mesh.receiveShadow = this.like.receiveShadow && shaded;
     mesh.count = n;
     mesh.visible = n > 0;
     for (const [list, size] of [[mesh.instanceMatrix, 16], [mesh.instanceColor, 3]] as const) {
@@ -68,5 +68,6 @@ export class Crowd {
     c.add(mesh.matrixWorld, tint);
   }
 
-  done() { for (const c of this.kinds.values()) c.done(); }
+  /** `shaded` is whether shadows fall on them. */
+  done(shaded: boolean) { for (const c of this.kinds.values()) c.done(shaded); }
 }

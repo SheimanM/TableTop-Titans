@@ -628,3 +628,11 @@ describe('ready for a server', () => {
     expect((performance.now() - t) / (60 * TICK_RATE)).toBeLessThan(10);
   });
 });
+
+it('sends both teams the same way round, seen from their own base', () => {
+  const turn = (p: { x: number; z: number }) => ({ x: -p.x, z: -p.z });
+  for (const n of [...NODES, ...CAMPS, ...PLOTS]) {
+    const mine = findPath(BASES.good, n, 3);
+    expect(findPath(BASES.evil, turn(n), 3).map(turn)).toEqual(mine);
+  }
+});

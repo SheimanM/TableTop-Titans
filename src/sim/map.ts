@@ -2,7 +2,7 @@
 // The shape of the ground comes from layout.ts, which holds Good's half. Turning
 // that half around the centre makes Evil's, so both teams get exactly the same map.
 
-import { FOUNTAIN, LARGE_NODE, NODE, RESOURCES, type BuffKind, type Resource } from './balance';
+import { FOUNTAIN, LARGE_NODE, NODE, RESOURCES, XP_CAMP, XP_FOES, type BuffKind, type Resource } from './balance';
 import * as layout from './layout';
 
 export type Team = 'good' | 'evil';
@@ -16,7 +16,7 @@ export interface Layout {
   BASE: readonly number[]; FOUNTAIN: readonly number[]; TOP_LANE: Spots;
   EVIL_BASE?: readonly number[]; EVIL_FOUNTAIN?: readonly number[]; BOTTOM_LANE?: Spots; OGRES?: Spots;
   TOWERS: Spots; GATES: Spots; PLOTS: Spots; WELLS: Spots; SMALL_CAMPS: Spots; LARGE_CAMPS: Spots; RICH_CAMPS: Spots;
-  MINES: Spots; BUSHES: Spots; TREES: Spots; LARGE_FOOD: Spots; LARGE_WOOD: Spots; LARGE_GOLD: Spots; RESOURCE_CAMPS: Spots;
+  MINES: Spots; BUSHES: Spots; TREES: Spots; LARGE_FOOD: Spots; LARGE_WOOD: Spots; LARGE_GOLD: Spots; RESOURCE_CAMPS: Spots; XP_CAMPS?: Spots;
 }
 const L: Layout = layout;
 const WHOLE = L.GROUND.length === L.GROUND[0].length;
@@ -29,7 +29,8 @@ export const HALF = (SIZE * SCALE) / 2;
 export interface NodeSpot extends Point { id: number; res: Resource; amount: number; radius: number; endless: boolean }
 /** What a team can capture at a camp: soldiers for hire, raids on enemy camps, a stream of gold, or a pile of one resource. */
 export type Outpost = 'mercs' | 'raiders' | 'guardhouse' | 'supplies';
-export interface CampSpot extends Point { id: number; kind: 'goblin' | 'raider' | 'brute' | 'boss'; size: number; buff: BuffKind | null; outpost: Outpost | null; holds: Resource | null }
+/** `crew` names everyone at an experience camp. Elsewhere all are of the camp's kind. */
+export interface CampSpot extends Point { id: number; kind: 'goblin' | 'raider' | 'brute' | 'boss' | 'xp'; crew?: Array<(typeof XP_FOES)[number]>; size: number; buff: BuffKind | null; outpost: Outpost | null; holds: Resource | null }
 
 export const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 const turn = (p: Point): Point => ({ x: -p.x, z: -p.z });
@@ -238,5 +239,10 @@ addCamps('boss', 1, (L.OGRES ?? [[0, 0]]).map(pt));
 both(L.RESOURCE_CAMPS).forEach((p, i) => CAMPS.push({
   ...p, id: CAMPS.length, kind: 'goblin', size: 3, buff: null, outpost: 'supplies', holds: RESOURCES[L.RESOURCE_CAMPS[WHOLE ? i : i >> 1][2]],
 }));
+both(L.XP_CAMPS ?? []).forEach((p, i) => {
+  const [, , ...who] = L.XP_CAMPS![WHOLE ? i : i >> 1];
+  const crew = [0, 2].flatMap((k) => Array<(typeof XP_FOES)[number]>(Math.min(XP_CAMP.most, who[k + 1] ?? 0)).fill(XP_FOES[who[k]] ?? 'goblin'));
+  CAMPS.push({ ...p, id: CAMPS.length, kind: 'xp', crew, size: crew.length, buff: null, outpost: null, holds: null });
+});
 /** The fort a camp belongs to. */
 export const fortOf = (camp: number) => FORTS.find((f) => dist(f, CAMPS[camp]) < 1)!;

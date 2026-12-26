@@ -312,7 +312,7 @@ export function star(wide: number) {
 // ---------------------------------------------------------------- E: the crown
 
 /** Seconds it takes to come down onto someone, and to fade. */
-const [SETTLES, FADES] = [0.55, 0.45];
+const SETTLES = 0.55;
 /** A golden crown that comes down out of the light and stays above someone's head. `high` is where its lower edge ends up. */
 export function crown(seconds: number, high: number, unit = 1) {
   const [R, H] = [1.08 * unit, 0.46 * unit];
@@ -339,22 +339,51 @@ export function crown(seconds: number, high: number, unit = 1) {
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.9, R * 1.25, 1, 24, 1, true).translate(0, 0.5, 0), beam);
   all.add(new THREE.Mesh(joined(...golden), gold), new THREE.Mesh(joined(...balls), pale), new THREE.Mesh(joined(...stones), gems), halo);
   root.add(all, shaft);
+  const whole = all.children.slice();
+  // What it breaks into: pieces of the band, the points and the stones, each where it was.
+  const bits = Array.from({ length: BITS }, (_, i) => {
+    const a = i * 2.39996;
+    const at = new THREE.Vector3(Math.sin(a) * R, (i % 3 ? 0.1 + 0.9 * Math.random() : 1.1 + 0.6 * Math.random()) * H * 1.2, Math.cos(a) * R);
+    return { at, go: new THREE.Vector3(Math.sin(a) * (0.5 + Math.random()), 0.3 + 0.9 * Math.random(), Math.cos(a) * (0.5 + Math.random())).multiplyScalar(unit), spin: off(9), turn: off(3), wait: 0.28 * Math.random(), size: (0.13 + 0.13 * Math.random()) * unit, axis: new THREE.Vector3().randomDirection() };
+  });
+  const rubble = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(1).scale(1, 1.3, 0.45), new THREE.MeshLambertMaterial({ color: RUST, emissive: 0x1c140a, transparent: true, flatShading: true }), BITS);
+  rubble.frustumCulled = false;
+  rubble.raycast = () => {};
+  rubble.visible = false;
+  all.add(rubble);
+  const [metal, dim] = [[gold, pale, gems].map((m) => m.color.clone()), [gold, pale, gems].map((m) => m.emissive.clone())];
+  const [NONE, dull] = [new THREE.Color(0), [RUST, new THREE.Color(0x7d7763), new THREE.Color(0x2c3a4c)]];
   return {
-    root, life: seconds + FADES,
-    /** `left` is how long the shield still holds. */
-    show(age: number) {
+    root, life: seconds + CRUMBLES,
+    /** It tarnishes for as long as the shield holds, or sooner by how much of that is used up, and then falls to pieces. */
+    show(age: number, worn = 0) {
       const down = smoothstep(age, 0, SETTLES);
-      const gone = smoothstep(age, seconds, seconds + FADES);
-      all.position.y = lerp(high + 5 * unit, high, down) + (0.1 * Math.sin(age * 2.2) + 1.1 * gone) * unit;
-      all.rotation.y = 0.7 * age + 3 * (1 - down);
+      const broken = age - seconds;
+      const old = Math.max(smoothstep(age, SETTLES, seconds * 0.96), worn);
+      all.position.y = lerp(high + 5 * unit, high, down) + 0.1 * Math.sin(Math.min(age, seconds) * 2.2) * unit;
+      all.rotation.y = 0.7 * Math.min(age, seconds) + 3 * (1 - down);
+      // It shivers just before it gives way.
+      all.position.x = broken < 0 && broken > -0.35 ? 0.06 * unit * Math.sin(age * 70) : 0;
       all.scale.setScalar(lerp(1.5, 1, down));
-      for (const m of [gold, pale, gems]) m.opacity = Math.min(1, age * 5) * (1 - gone);
-      soft.opacity = (0.26 + 0.1 * Math.sin(age * 5) + 0.4 * (1 - down)) * (1 - gone);
+      [gold, pale, gems].forEach((m, i) => { m.opacity = Math.min(1, age * 5); m.color.copy(metal[i]).lerp(dull[i], old); m.emissive.copy(dim[i]).lerp(NONE, old); });
+      for (const m of whole) m.visible = broken < 0;
+      rubble.visible = broken >= 0;
+      if (rubble.visible) bits.forEach((b, i) => {
+        const t = Math.max(0, broken - b.wait);
+        const fades = 1 - smoothstep(broken, CRUMBLES * 0.7, CRUMBLES);
+        shard.compose(at.copy(b.at).addScaledVector(b.go, t).setY(b.at.y + b.go.y * t - 9 * unit * t * t), chip.setFromAxisAngle(b.axis, b.turn + b.spin * t), scale.setScalar(b.size * fades));
+        rubble.setMatrixAt(i, shard);
+      });
+      rubble.instanceMatrix.needsUpdate = true;
+      soft.opacity = (0.26 + 0.1 * Math.sin(age * 5) + 0.4 * (1 - down)) * (1 - old) * (broken < 0 ? 1 : 0);
       beam.opacity = 0.42 * Math.min(1, age * 8) * (1 - smoothstep(age, SETTLES * 0.7, SETTLES + 0.35));
       shaft.scale.y = high + 5 * unit;
     },
   };
 }
+const [BITS, CRUMBLES, RUST] = [44, 0.95, new THREE.Color(0x6b5a34)];
+const shard = new THREE.Matrix4();
+const chip = new THREE.Quaternion();
 
 // ---------------------------------------------------------------- R: the wings
 

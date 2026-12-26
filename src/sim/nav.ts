@@ -108,11 +108,19 @@ class Heap {
 }
 const open = new Heap();
 
+const turn = (p: Point): Point => ({ x: -p.x, z: -p.z });
+/**
+ * Waypoints from `start` to within `reach` of `goal`. Ways of equal length are settled by the order of the search,
+ * so whoever starts on Evil's half searches the map turned round. Then both teams get the same ways.
+ */
+export const findPath = (start: Point, goal: Point, reach = 0): Point[] =>
+  (start.x > start.z ? route(turn(start), turn(goal), reach).map(turn) : route(start, goal, reach));
+
 /**
  * Waypoints from `start` to within `reach` of `goal`. With no reach, the goal itself
  * (or the nearest open ground to it). Goes as close as it can if the goal is cut off.
  */
-export function findPath(start: Point, goal: Point, reach = 0): Point[] {
+function route(start: Point, goal: Point, reach = 0): Point[] {
   const target = reach > 0 ? goal : nearestFree(goal);
   const begin = nearestFree(start);
   if (reach > 0 && dist(begin, goal) <= reach) return [];

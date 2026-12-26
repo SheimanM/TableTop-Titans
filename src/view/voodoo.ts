@@ -392,6 +392,8 @@ const [RINGS, AROUND, HEAD] = [78, 13, 150];
 /** How long it is, how high it hovers, and how long a scale takes to fall. */
 const [LONG, HOVERS, FALLS] = [23, 9.2, 0.42];
 const DROPS = 110;
+/** How high one hovers that is up in the sky, and how wide a place it circles over as if it were as low as before. */
+const [ALOFT, CIRCLES] = [19, 9];
 const BACK = hues(0x7a2ae0, 0x7426d8, 0x8232e8);
 const DIAMOND = hues(0xc484ff);
 const BELLY = hues(0xa468f0);
@@ -410,7 +412,21 @@ export class Serpent {
   /** Where the head is made of, in its own size, looking along +z. */
   private face: Array<{ at: THREE.Vector3; big: number }> = [];
 
-  constructor(private radius: number, private every: number, private under: () => Under[], mouth: THREE.Vector3 | null = null, private unit = 1) {
+  private high: number;
+  /** Half of how wide it circles. */
+  private round: number;
+  /** Light that falls from it over the whole place, for one high up. */
+  private cone: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | null = null;
+
+  constructor(private radius: number, aloft: boolean, private every: number, private under: () => Under[], mouth: THREE.Vector3 | null = null, private unit = 1) {
+    // Up there it is no bigger than ever, but what falls from it spreads out much wider.
+    this.high = aloft ? ALOFT : HOVERS;
+    this.round = (aloft ? CIRCLES : radius) * 0.58;
+    if (aloft) {
+      this.cone = new THREE.Mesh(new THREE.CylinderGeometry(this.round * 0.9, radius, ALOFT, 48, 1, true).translate(0, ALOFT / 2, 0), new THREE.MeshBasicMaterial({ color: 0xa050ff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+      this.cone.raycast = () => {};
+      this.root.add(this.cone);
+    }
     const paint = ghostly(0.5);
     const many = RINGS * AROUND + HEAD;
     this.specks = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1, 0).scale(0.72, 0.42, 1.25), paint, many);
@@ -424,7 +440,7 @@ export class Serpent {
     }
     this.specks.castShadow = true;
     this.shells.count = 0;
-    this.start.copy(mouth ?? new THREE.Vector3(0, HOVERS * unit, 0));
+    this.start.copy(mouth ?? new THREE.Vector3(0, this.high * unit, 0));
     const tint = new THREE.Color();
     for (let i = 0; i < RINGS; i++) for (let j = 0; j < AROUND; j++) {
       const a = (j / AROUND) * 2 - 1 + 1 / AROUND; // 0 along the back, 1 and -1 under the belly
@@ -456,9 +472,9 @@ export class Serpent {
   private start = new THREE.Vector3();
   /** Its way through the air, `u` along it: out of the staff, up, and then round and round. */
   private way(u: number, out: THREE.Vector3) {
-    const r = this.radius * 0.58 / this.unit;
+    const r = this.round / this.unit;
     const a = u / r + 0.6;
-    out.set(Math.cos(a) * r + 0.7 * Math.cos(u * 0.75), HOVERS + 0.95 * Math.sin(u * 0.42), Math.sin(a) * r + 0.7 * Math.sin(u * 0.62)).multiplyScalar(this.unit);
+    out.set(Math.cos(a) * r + 0.7 * Math.cos(u * 0.75), this.high + 0.95 * Math.sin(u * 0.42), Math.sin(a) * r + 0.7 * Math.sin(u * 0.62)).multiplyScalar(this.unit);
     const k = smoothstep(u, 0, 13);
     if (k < 1) { out.lerp(this.start, 1 - k); out.y += Math.sin(k * Math.PI) * 1.6 * this.unit; }
     return out;
@@ -473,6 +489,7 @@ export class Serpent {
     // Out of the staff in a rush, and then slowly round.
     const ahead = LONG * 1.25 * (1 - (1 - clamp(t / 0.85, 0, 1)) ** 2) + 5.2 * t;
     const goes = 1 - smoothstep(left, 0, 0.55);
+    if (this.cone) this.cone.material.opacity = 0.075 * smoothstep(t, 0.4, 1) * (1 - goes);
     // It shakes right before each time that its scales strike.
     const beat = ((t + FALLS + 0.12) % every) / every;
     const shake = t > 0.35 && !goes ? Math.exp(-(((beat - 0.12) / 0.2) ** 2)) + 0.12 : 0.05;

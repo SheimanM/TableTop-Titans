@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BLOOMS, FLOATER, GREENS, PETALS, SPROUTED, bloom } from './grove';
 import { Motes } from './seraph';
+import { hues, pick, Swarm } from './swarm';
 
 const { clamp, smoothstep } = THREE.MathUtils;
 /** Each of these can go on its own. */
@@ -195,11 +196,13 @@ const CLODS = SOIL.map((c, i) => {
   return geo;
 });
 
+const FLUFF = hues(0xffffff, 0xffe2f2, 0xffb0da, 0xff8cc8);
 export class Dryad {
   private places: Places;
   private full = { value: 1 };
   private paint: THREE.Material;
   private seeds: Motes;
+  private fluff = new Swarm(260);
   private hair: THREE.Mesh[];
   private patch = new THREE.Group();
   private earth = new Earth();
@@ -223,6 +226,7 @@ export class Dryad {
     this.flower = body.getObjectByName('bloom')!;
     // They hang under their little umbrella and sway.
     this.seeds = new Motes(FLOATER.clone(), PETALS.clone(), 130, true, [0.1, 0.35]);
+    this.seeds.lands = (p) => this.puff(p);
     const head = body.getObjectByName('head')!;
     this.hair = this.places.hair.map((p, i) => {
       const m = new THREE.Mesh(FLOWERS[i % FLOWERS.length], GREENS);
@@ -242,7 +246,7 @@ export class Dryad {
     }
     this.patch.visible = false;
     this.patch.add(this.earth.group);
-    body.add(this.seeds.mesh, this.patch);
+    body.add(this.seeds.mesh, this.fluff.mesh, this.patch);
     for (const m of [...this.hair, ...this.beds.map((b) => b.m)]) { m.userData.own = true; m.castShadow = true; m.raycast = () => {}; }
     this.move(0, false);
   }
@@ -290,6 +294,17 @@ export class Dryad {
 
     if (returns) this.sink();
     this.seeds.move(dt);
+    this.fluff.move(dt);
+  }
+
+  /** A seed that reaches the ground bursts into fluff. */
+  private puff(from: THREE.Vector3) {
+    const unit = this.body.getWorldScale(size).x;
+    const { x, y, z } = from;
+    for (let i = 0; i < 13; i++) {
+      const [a, out, up] = [i * 2.39996, (0.08 + 0.13 * Math.random()) * unit, (0.07 + 0.13 * Math.random()) * unit];
+      this.fluff.send((k, at) => { const o = 1 - (1 - k) ** 2.2; at.set(x + Math.cos(a) * out * o, y + 0.02 * unit + up * o - 0.05 * unit * k * k, z + Math.sin(a) * out * o); }, 0.45 + 0.35 * Math.random(), (0.011 + 0.009 * Math.random()) * unit, pick(FLUFF));
+    }
   }
 
   private loosen(from: THREE.Vector3, unit: number, speed: number, lift = 0) {
@@ -297,8 +312,9 @@ export class Dryad {
     this.flower.localToWorld(at.copy(from));
     this.flower.getWorldPosition(spot);
     spot.sub(at).negate().normalize().multiplyScalar(speed * unit * (0.6 + 0.6 * Math.random()));
-    spot.y = spot.y * 0.4 + (lift - 0.07) * unit;
-    this.seeds.toss(at, spot, 1.3 + 0.9 * Math.random(), (0.036 + 0.014 * Math.random()) * unit, WHITE, 0.09 * unit);
+    // Down to the ground, wherever that takes it, unless it flies up as she goes.
+    spot.y = lift ? spot.y * 0.4 + (lift - 0.07) * unit : -(0.3 + 0.2 * Math.random()) * unit;
+    this.seeds.toss(at, spot, lift ? 1.3 + 0.9 * Math.random() : 12, (0.036 + 0.014 * Math.random()) * unit, WHITE, 0.09 * unit);
   }
 
   private sink() {

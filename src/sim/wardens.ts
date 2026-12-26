@@ -12,10 +12,11 @@ export const ULTIMATE_LEVELS = [5, 8, 11, 14];
 export const FX = [
   'stun', 'root', 'silence', 'slow', 'weak', 'burn', 'doom', // harmful
   'speed', 'rage', 'frenzy', 'tough', 'shield', 'regen', 'leech', 'hidden', 'immune', // helpful
+  'blight', 'tie', 'thawed', 'marked', 'ember', 'rime', 'gale', 'plate', 'honed', // from ideas.ts
   'life', // summoned creatures: how long they stay
 ] as const;
 export type FxKind = (typeof FX)[number];
-type Ranks = readonly [number, number, number, number];
+export type Ranks = readonly [number, number, number, number];
 
 /** What happens to an enemy. */
 export interface Hit {
@@ -40,6 +41,20 @@ export interface Hit {
   push?: number;
   /** Share of the damage that heals the caster. */
   drain?: number;
+  /** They heal this share less. */
+  blight?: { by: number; seconds: number };
+  /** Times the damage right beside the caster, and at the end of the shape's reach. */
+  falloff?: { near: number; far: number; over: number };
+  /** The same, for how far a shot has flown. */
+  grows?: { near: number; far: number; over: number };
+  /** Chains them to the nearest other enemy, and each feels a share of what hurts the other. */
+  tie?: { share: number; seconds: number; reach: number };
+  /** Only those the caster has set on fire are stunned. */
+  kindled?: boolean;
+  /** Seconds a warden stays marked. */
+  marks?: number;
+  /** Meeting a warden with the caster's mark makes this ability ready again. */
+  collects?: Slot;
 }
 /** What happens to the caster or a friend. Everything but the heal lasts `seconds`. */
 export interface Boost {
@@ -55,6 +70,12 @@ export interface Boost {
   hidden?: boolean;
   /** Can't be stunned, held, slowed, silenced or moved. */
   immune?: boolean;
+  /** Whoever strikes the shield from close by is rooted for so many seconds. */
+  rime?: Ranks;
+  /** Armor without a time limit. It takes damage before health, and more of it can be put on, up to `most` times this. */
+  plate?: { each: Ranks; most: number };
+  /** Enemy shots this close are blown away. */
+  gale?: number;
 }
 export type Shape =
   | { kind: 'arc'; range: number; arc: number }
@@ -70,12 +91,13 @@ export type Shape =
   | { kind: 'one'; range: number; jumps?: number; speed?: number };
 export type PetKind = 'wolf' | 'carnation';
 /**
- * instant: strikes, throws, jumps or calls at once.
+ * regular: strikes, throws, jumps or calls. The caster stands still until it is done, or until its `frees`.
+ * instant: the caster can walk while using it, and only the upper body does the move.
  * channeled: goes on for as long as the caster keeps at it.
  * buff: helps the caster or friends, and then lasts by itself while they do other things.
  * debuff: mostly there for the harm that lasts, such as a stun, a slow or cursed ground.
  */
-export type AbilityKind = 'instant' | 'channeled' | 'buff' | 'debuff';
+export type AbilityKind = 'regular' | 'instant' | 'channeled' | 'buff' | 'debuff';
 export interface Ability {
   name: string;
   kind: AbilityKind;
@@ -119,6 +141,35 @@ export interface Ability {
   /** A dash that goes all the way instead of to the pointer, but stops at the first enemy warden or boss in front. */
   rams?: boolean;
   summon?: { kind: PetKind; count: Ranks; seconds: number };
+  /** Paid in health. */
+  health?: number;
+  /** Said after the other facts. */
+  extra?: string;
+  /** The area waits, unseen by enemies, for the first of them to step on it. */
+  trap?: { seconds: number; radius: number; most: number };
+  /** What the cloud around them leaves on the ground wherever they go. */
+  trail?: { every: number; seconds: number; radius: number };
+  /** They may walk and strike meanwhile. Everyone else stands still until it is done. */
+  roams?: boolean;
+  /** Seconds after which the feet are free again, because what was thrown has left. The rest of the move is only follow-through. */
+  frees?: number;
+  /** How many times as quick as its move was made. All its times are already divided by it, so this is only for drawing. */
+  haste?: number;
+  /** Share of the caster's own full health that it costs them when it goes off. */
+  recoil?: number;
+  /** Swallows the nearest soldier of the caster's own team. */
+  eats?: { reach: number; heal: Ranks };
+  /** What was thrown lies where it stopped. Walking over it makes the ability ready again, and the next throw does this share more damage. */
+  drops?: { seconds: number; radius: number; hones: number };
+  /** What circles over the place does so high up in the sky, and what falls from it spreads out. */
+  aloft?: boolean;
+  /** Rocks along the line, starting this far ahead, that nobody can walk through. */
+  wall?: { seconds: number; from: number };
+  /** Damage blocked by the shield is kept for the ability that `spends` it. With `stacks`, each use adds one of three, and all three are worth one heal of this ability. */
+  keeps?: 'blocked' | 'stacks';
+  spends?: boolean;
+  /** It goes off harder and wider in the lasting place of another ability. */
+  fueled?: { by: Slot; radius: number; times: number };
 }
 export interface Warden {
   name: string;
@@ -130,8 +181,18 @@ export interface Warden {
   attackEvery: number;
   /** Two shots close together and then a pause to reload, as many in all as with `attackEvery` between them. */
   loads?: boolean;
+  /** Draws the blood out of whoever they attack from afar, so nothing flies there. */
+  drains?: boolean;
+  /** Attacks with a weapon in hand, however far that reaches. */
+  stabs?: boolean;
   range: number;
   speed: number;
+  /** Times the damage of an attack from right beside them, and from the end of their reach. */
+  longshot?: { near: number; far: number };
+  /** Share of extra damage to those who face away. */
+  backstab?: number;
+  /** Every third hit erupts, for this much and this much more per level. */
+  embers?: { base: number; each: number; radius: number };
   abilities: Record<Slot, Ability>;
 }
 
@@ -413,7 +474,7 @@ export const WARDENS = {
   },
   vorgath: {
     name: 'Vorgath', title: 'the Crimson Count', role: 'Fighter', about: 'Every wound he gives closes one of his own',
-    hp: 580, damage: 38, attackEvery: 0.95, range: 7, speed: 12.4,
+    hp: 580, damage: 38, attackEvery: 0.95, drains: true, range: 7, speed: 12.4,
     abilities: {
       q: { name: 'Sanguine Kiss', kind: 'instant', takes: 0.95, look: 'blood', bites: [0.35, 0.6, 0.85], about: 'Hold out your cane and draw the blood of one enemy into its stone', color: 0xff3a5a, mana: 25, cooldown: [7, 6.5, 6, 5.5],
         shape: { kind: 'one', range: 9.5 }, hit: { damage: [45, 72, 99, 126], drain: 0.5 } },
@@ -435,6 +496,26 @@ export function draft(chosen: ReadonlyArray<WardenId | null>, random = Math.rand
 }
 export const wardenOf = (id: WardenId): Warden => WARDENS[id];
 
+/** How much of the time between two attacks goes into the swing, and into coming back from it. Who shoots or throws is free to walk once it has left them. */
+export const SWING = { before: 0.4, after: 0.25 };
+/** The same for a gun with two barrels, whose second shot comes at half the time. */
+export const SWING_TWICE = { before: 0.3, after: 0.12 };
+
+/** Whether their attack crosses a distance, and isn't a blow. */
+export const fromAfar = (id: WardenId) => WARDENS[id].range > 5 && !(WARDENS[id] as Warden).stabs;
+
+/** Rules that the ideas turn on. See ideas.ts. */
+export const RULES = {
+  /** Whoever is slowed can't use a movement ability. */
+  slowsHold: false,
+  /** Whoever uses an ability stands still until it is done, unless it is instant, `roams` or `frees` them sooner. */
+  standStill: false,
+  /** A warden's attack takes time, holds them where they are and always runs to its end. No ability can start during it, nor the other way round. See runSwing(). */
+  swings: false,
+  /** A warden with nothing to do only attacks whoever is near if their player has turned that on. */
+  asksToAttack: false,
+};
+
 /** Summoned creatures. Each rank after the first adds a third to their health and damage. */
 export const PETS = {
   wolf: { hp: 170, damage: 15, attackEvery: 0.9, range: 1.4, speed: 14, radius: 0.8, aggro: 14, bounty: 5 },
@@ -454,7 +535,7 @@ const hitText = (h: Hit, every?: number): string[] => {
   if (h.stun) out.push(`stuns ${list(h.stun, ' s')}`);
   if (h.root) out.push(`roots ${list(h.root, ' s')}`);
   if (h.silence) out.push(`silences ${list(h.silence, ' s')}`);
-  if (h.slow) out.push(`slows by ${percent(h.slow.by)}`);
+  if (h.slow) out.push(`slows by ${percent(h.slow.by)}${RULES.slowsHold ? ' and stops movement abilities' : ''}`);
   if (h.weak) out.push(`they take ${percent(h.weak.by)} more damage`);
   if (h.push) out.push(h.push > 0 ? 'knocks back' : 'pulls in');
   if (h.drain) out.push(`heals you for ${percent(h.drain)} of it`);
@@ -464,6 +545,7 @@ const boostText = (b: Boost): string[] => {
   const out: string[] = [];
   if (b.heal) out.push(`Heals ${list(b.heal)}`);
   if (b.shield) out.push(`shield of ${list(b.shield)}`);
+  if (b.plate) out.push(`armor of ${list(b.plate.each)} that lasts until it is used up, ${b.plate.most} times that at most`);
   if (b.regen) out.push(`heals ${list(b.regen)} each second`);
   if (b.tough) out.push(`${percent(b.tough)} less damage taken`);
   if (b.speed) out.push(`${percent(b.speed)} faster walking`);
@@ -471,7 +553,7 @@ const boostText = (b: Boost): string[] => {
   if (b.frenzy) out.push(`${percent(b.frenzy)} faster attacks`);
   if (b.leech) out.push(`attacks heal you for ${percent(b.leech)}`);
   if (b.immune) out.push('can\'t be stunned, held or slowed');
-  if (b.seconds > 1) out.push(`for ${b.seconds} s`);
+  if (b.seconds > 1 && !b.plate) out.push(`for ${b.seconds} s`);
   return out;
 };
 /** The numbers behind an ability, in words. */
@@ -483,8 +565,10 @@ export function abilityFacts(a: Ability): string {
     ...(a.dash ?? a.blink ? [`distance ${list((a.dash ?? a.blink)!)}`] : []),
     ...(a.pounce ? [`leaps up to ${a.pounce.reach} and stuns the one it lands on for ${a.pounce.holds} s`] : []),
     ...(a.summon ? [`${list(a.summon.count)} for ${a.summon.seconds} s, stronger with each rank`] : []),
+    ...(a.extra ? [a.extra] : []),
   ].join(', ');
-  const kind = `${a.kind[0].toUpperCase()}${a.kind.slice(1)}${a.kind === 'channeled' ? `, ${a.takes} s` : ''}`;
+  const how = a.kind === 'regular' ? 'Regular cast' : a.kind === 'instant' && RULES.standStill ? 'Instant, usable while walking' : '';
+  const kind = how || `${a.kind[0].toUpperCase()}${a.kind.slice(1)}${a.kind === 'channeled' ? `, ${a.takes} s` : ''}`;
   return `${kind}. ${facts[0].toUpperCase()}${facts.slice(1)}. ${a.mana} mana, ${list(a.cooldown, ' s')} wait`;
 }
 

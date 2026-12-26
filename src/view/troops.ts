@@ -34,11 +34,13 @@ import soldiersRed from '../assets/soldiers-red.png?inline';
 import wardenColors from '../assets/wardens.png?inline';
 import wardensGlow from '../assets/wardens-glow.png?inline';
 import type { Team } from '../sim/map';
-import { wardenOf, type FxKind, type Slot, type WardenId } from '../sim/wardens';
+import { shoots } from '../sim/game';
+import { RULES, WARDENS, wardenOf, type FxKind, type Slot, type WardenId } from '../sim/wardens';
 import { Brawler, type Blood } from './brawler';
 import { Seraph } from './seraph';
 import { Pyre } from './pyre';
 import { Bull } from './bull';
+import { Energy } from './edge';
 import { extrasOf, type Extras } from './extras';
 import { endingOf, Ruin } from './ruin';
 import { Fallen } from './fallen';
@@ -85,6 +87,8 @@ interface Move {
   yields?: boolean;
   /** Until when their orb stays white hot. */
   heats?: number;
+  /** How long the ability holds them if the move is played at its own speed. When it takes less, the move is quicker. */
+  hurries?: number;
   /** When the axes are knocked together. */
   meets?: number;
   /** A big glowing ball forms around the orb. */
@@ -255,7 +259,7 @@ export const LOOKS = {
     spells: {
       // The blade leaves, and the sword is put away, partway through Q and W. See wind.ts.
       q: { clip: 'Cleave', from: 0.02, speed: 1.2, lasts: 0.7 },
-      w: { clip: 'Sheathe', from: 0, speed: 1, lasts: 0.95 },
+      w: { clip: 'Sheathe', from: 0, speed: 1, lasts: 0.95, hurries: 0.8 },
       e: { clip: 'Lunge', from: 0, speed: 1, lasts: 0.7 },
       r: { clip: '2H_Melee_Attack_Spin', from: 0.4 },
     },
@@ -402,11 +406,17 @@ export type LookId = keyof typeof LOOKS;
 /** Each move is kept in two halves, so that the legs can do something else than the rest. */
 const HALVES = ['upper', 'legs'] as const;
 type Half = (typeof HALVES)[number];
+/** What appears in a hand and is gone again at once, in no time between: Bram's flask. */
+const ITEMS = /^flk\./;
 const LEGS = /^(root|hips|upperleg|lowerleg|foot|toes)/;
 const halve = (clip: THREE.AnimationClip, legs: boolean) =>
-  new THREE.AnimationClip(`${clip.name}${legs ? ' legs' : ''}`, clip.duration, clip.tracks.filter((t) => LEGS.test(t.name) === legs));
+  new THREE.AnimationClip(`${clip.name}${legs ? ' legs' : ''}`, clip.duration, clip.tracks.filter((t) => LEGS.test(t.name) === legs && !ITEMS.test(t.name)));
+const itemsOf = (clip: THREE.AnimationClip) => {
+  const tracks = clip.tracks.filter((t) => ITEMS.test(t.name));
+  return tracks.length ? new THREE.AnimationClip(`${clip.name} items`, clip.duration, tracks) : null;
+};
 
-interface Loaded { detail: Detail | null; scene: THREE.Group; clips: Map<string, Record<Half, THREE.AnimationClip>> }
+interface Loaded { detail: Detail | null; scene: THREE.Group; clips: Map<string, Record<Half, THREE.AnimationClip> & { items: THREE.AnimationClip | null }> }
 const models = {} as Record<LookId, Loaded>;
 /** Soldiers wear the colors of their team. There is only one of each warden, so a warden looks the same on either side. */
 const skins = {} as { soldiers: Record<Team, THREE.Material>; wardens: THREE.Material; fire: THREE.Material; stone: THREE.Material };
@@ -462,7 +472,7 @@ async function load(id: LookId, simpler: ReturnType<typeof readSimpler>) {
     const known = simpler.get(id);
     if (known && known.points === o.geometry.attributes.position.count) detail = new Detail(o.geometry, known.lists);
   });
-  models[id] = { detail, scene: gltf.scene, clips: new Map(gltf.animations.map((a) => [a.name, { upper: halve(a, false), legs: halve(a, true) }])) };
+  models[id] = { detail, scene: gltf.scene, clips: new Map(gltf.animations.map((a) => [a.name, { upper: halve(a, false), legs: halve(a, true), items: itemsOf(a) }])) };
 }
 
 /** Call once, before anything is drawn. */
@@ -557,6 +567,12 @@ export class Troop3D {
   private fills = false;
   private clash = 0;
   private whirls = false;
+  /** They were on their feet in the last picture. */
+  private walks = false;
+  /** How many times as fast as made the ability goes that they are in the middle of. */
+  private haste = 1;
+  /** What their weapon leaves in the air when they attack. */
+  readonly energy: Energy | null;
   private readonly hop: Hop | null;
 
   constructor(private id: LookId, team: Team, seed: number) {
@@ -593,6 +609,7 @@ export class Troop3D {
     if (this.look.storms && this.skin) this.storm = new Storm(this.body, this.skin, material);
     if (this.look.guns && this.skin) this.gunner = new Gunner(this.body, this.skin, material);
     if (this.skin) this.extras = extrasOf(id, this.body, this.skin, this);
+    this.energy = Energy.of(id, this.body, () => clone(models[id].scene), (name) => HALVES.map((half) => models[id].clips.get(name)![half]));
     const box = new THREE.Mesh(this.look.spells ? BIG_CLICK_BOX : CLICK_BOX, UNSEEN);
     box.name = 'clicks';
     this.root.add(this.body, box);
@@ -610,6 +627,7 @@ export class Troop3D {
     this.fallen?.move(0, false); // the flame goes to where the lantern hangs now
   }
 
+  private items: THREE.AnimationAction | null = null;
   private play(name: string, fade: number, speed = 1, once = false, from = 0, halves: readonly Half[] = HALVES) {
     for (const half of halves) {
       const next = this.mixer.clipAction(models[this.id].clips.get(name)![half]);
@@ -626,10 +644,18 @@ export class Troop3D {
       next.play();
       this.now[half] = next;
     }
+    const { items } = models[this.id].clips.get(name)!;
+    if (!items || !halves.includes('upper')) return;
+    // An item never fades: it is in the hand for exactly as long as the move that uses it goes on.
+    this.items?.stop();
+    this.items = this.mixer.clipAction(items).reset().setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, Infinity);
+    this.items.clampWhenFinished = once;
+    this.items.play();
   }
 
   /** A blow will land in `left` seconds. Call after each game step, so the swing starts in time to meet it. */
   prepare(left: number, moving: boolean) {
+    if (RULES.swings && this.id in WARDENS) return this.begin(left);
     const { throws } = this.look;
     const strikes = this.strikesWith;
     // An orb is white hot by the time it lets go, and black again before the next attack.
@@ -647,6 +673,25 @@ export class Troop3D {
     this.striking = left + FOLLOW;
   }
 
+  /** An attack that nothing will stop has begun: the whole of its way to the blow takes `left` seconds. */
+  private begin(left: number) {
+    if (this.swing || this.casting > 0) return;
+    const { throws } = this.look;
+    const strikes = this.strikesWith;
+    const next = this.bomber?.next() ?? this.gunner?.next() ?? strikes[(this.strikes + 1) % strikes.length];
+    const meets = MEETS[next] ?? throws?.leaves ?? 0.3;
+    this.strikes++;
+    this.swing = next;
+    // A long way up is cut short rather than rushed.
+    const speed = Math.min(2, meets / Math.max(0.05, left));
+    this.strolls = this.fills = this.upper = false;
+    this.striking = left + FOLLOW;
+    this.waits = 0;
+    if (throws) this.hot?.cast(left + 0.06, false, 0.5);
+    this.play(next, 0.1, speed, true, Math.max(0, meets - left * speed));
+    this.energy?.begin(next, meets);
+  }
+
   /** The blow has just landed. Without a swing already on its way, start close to where it meets. `ranged` tells an attack from afar from a spell's hit. */
   strike(ranged: boolean) {
     if (this.casting > 0) return; // a spell's own hits don't cut its move short
@@ -661,6 +706,11 @@ export class Troop3D {
     // The first barrel is empty by now, or both of them, and then he reloads, walking or not.
     const fired = this.gunner && (this.gunner.spent ? 'Shot_A' : 'Shot_B');
     if (fired === 'Shot_B') { this.striking = RELOADS; this.fills = this.strolls = true; }
+    // It has left them, so the legs may go.
+    if (RULES.swings && swing && this.id in WARDENS) {
+      this.strolls = shoots(this.id as WardenId);
+      return;
+    }
     if (swing && Math.abs(this.now.upper!.time - MEETS[swing]) < 0.2) return;
     if (!swing) this.strikes++;
     const next = this.bomber?.next() ?? fired ?? strikes[this.strikes % strikes.length];
@@ -674,7 +724,7 @@ export class Troop3D {
   throwing(): { hand: Holder; wait: number; ramp: Ramp } | null {
     const { throws } = this.look;
     if (!throws) return null;
-    return { ramp: throws.ramp ?? 'fire', hand: throws.hands[this.strikes % throws.hands.length], wait: this.casting > 0 || this.look.strikes[0] in MEETS ? 0 : (throws.leaves - THROW_FROM) / THROW_SPEED };
+    return { ramp: throws.ramp ?? 'fire', hand: throws.hands[this.strikes % throws.hands.length], wait: this.casting > 0 || this.look.strikes[0] in MEETS || (RULES.swings && this.id in WARDENS) ? 0 : (throws.leaves - THROW_FROM) / THROW_SPEED };
   }
 
   /** How far above the ground they stand. */
@@ -708,12 +758,17 @@ export class Troop3D {
     if (!m) return;
     this.swing = null;
     this.waits = this.idles = 0;
-    this.play((slot === 'e' && this.ranger?.step(to)) || m.clip, 0.08, m.speed ?? 1.3, !m.loop, m.from, m.upper ? ['upper'] : HALVES);
-    this.casting = wardenOf(this.id as WardenId).abilities[slot].takes;
-    this.striking = m.lasts ?? this.casting;
+    const a = wardenOf(this.id as WardenId).abilities[slot];
+    const hurry = (m.hurries ? m.hurries / a.takes : 1) * (a.haste ?? 1);
+    // Someone on the move goes on walking, and only the upper body does it.
+    const strides = this.walks && RULES.standStill && a.kind === 'instant';
+    this.play((slot === 'e' && this.ranger?.step(to)) || m.clip, 0.08, (m.speed ?? 1.3) * hurry, !m.loop, m.from, m.upper || strides ? ['upper'] : HALVES);
+    this.casting = a.takes;
+    this.haste = a.haste ?? 1;
+    this.striking = m.lasts ? m.lasts / hurry : this.casting;
     this.whirls = !!m.loop;
-    this.upper = !!m.upper;
-    this.strolls = !!m.strolls;
+    this.upper = !!m.upper || strides;
+    this.strolls = !!m.strolls || (RULES.standStill && (a.kind === 'instant' || !!a.frees));
     this.fills = !!m.yields;
     // A short move in between doesn't end a long one.
     if (m.yields && !(this.rest && this.rest.left > m.lasts!)) this.rest = { clip: m.clip, lasts: m.lasts!, left: m.lasts! };
@@ -757,9 +812,11 @@ export class Troop3D {
 
   /** Call each frame: what hardened softens again when the effect is gone, and what is wild calms down. */
   soften(fx: Partial<Record<FxKind, unknown>>) {
-    if (this.hard && !(this.look.hardens!.while in fx)) this.harden(false);
+    const stone = !!this.look.hardens && (this.look.hardens.while in fx || 'plate' in fx);
+    if (this.hard && !stone) this.harden(false);
     this.wild = !!this.look.wild?.while.every((k) => k in fx);
     if (this.wolfman) this.wolfman.wild = this.wild;
+    if (this.energy) this.energy.wild = this.wild;
   }
 
   fall() {
@@ -819,6 +876,7 @@ export class Troop3D {
     this.storm?.calm();
     this.voodoo?.calm();
     this.vampire?.calm();
+    this.energy?.calm();
     this.extras?.calm();
     this.fate = null;
     this.rest = null;
@@ -830,6 +888,10 @@ export class Troop3D {
 
   move(dt: number, moving: boolean, speed = 0) {
     if (this.stars) return this.stars.move(dt);
+    this.walks = moving;
+    if (this.casting <= 0 || this.down) this.haste = 1;
+    // What goes along with a move keeps up with it.
+    const quick = dt * this.haste;
     this.striking -= dt;
     this.casting -= dt;
     this.waits = moving ? 0 : this.waits - dt;
@@ -838,7 +900,7 @@ export class Troop3D {
       this.upper = false;
       this.play(this.swing, 0.1, SWING_SPEED, true, this.now.upper!.time, ['legs']);
     }
-    if (this.strolls && moving && (this.casting > 0 || this.fills)) this.upper = true;
+    if (this.strolls && moving && (this.casting > 0 || this.fills || this.striking > 0.25)) this.upper = true;
     if (this.bomber?.needs && !this.down && this.striking <= 0 && this.casting <= 0) {
       this.play(this.bomber.needs, 0.15, 1, true, 0, ['upper']);
       this.striking = this.bomber.needs === 'Stuff' ? 1.5 : 1;
@@ -883,28 +945,30 @@ export class Troop3D {
       const pace = speed / (strides.speed * this.look.scale * HERO.scale * this.size);
       for (const half of HALVES) if (this.now[half]?.getClip().name === `${strides.clip} ${half}`) this.now[half]!.timeScale = Math.min(1.8, Math.max(0.5, pace));
     }
+    if (this.items) { this.items.time = this.now.upper!.time; this.items.timeScale = this.now.upper!.timeScale; }
     this.mixer.update(dt);
     this.extras?.move(dt, { down: this.down, moving, idles: this.idles, clip: this.now.upper!.getClip().name.replace(/ upper$/, ''), time: this.now.upper!.time, pace: moving ? this.striding() : null });
     if (this.butcher) this.butcher.gapes = this.down && this.fate?.act ? this.ruin!.gapes : null;
-    this.hot?.move(dt);
-    this.brawler?.move(dt, this.down);
-    this.seraph?.move(dt, moving, this.down);
-    this.pyre?.move(dt, this.down);
-    this.hollow?.move(dt, this.down, moving);
-    this.dryad?.move(dt, this.down);
-    this.bull?.move(dt, this.down, moving);
-    this.fallen?.move(dt, this.down, this.striding());
-    this.ranger?.move(dt, this.down, moving);
+    this.hot?.move(quick);
+    this.energy?.move(dt, !this.down && this.casting <= 0 && this.striking > 0 ? last.time : null);
+    this.brawler?.move(quick, this.down);
+    this.seraph?.move(quick, moving, this.down);
+    this.pyre?.move(quick, this.down);
+    this.hollow?.move(quick, this.down, moving);
+    this.dryad?.move(quick, this.down);
+    this.bull?.move(quick, this.down, moving);
+    this.fallen?.move(quick, this.down, this.striding());
+    this.ranger?.move(quick, this.down, moving);
     if (this.down) this.ruin?.move(dt);
-    this.bomber?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
-    this.paladin?.move(dt, this.down, this.now.upper!.getClip().name);
-    this.butcher?.move(dt, this.down);
-    this.wolfman?.move(dt, this.down);
-    this.gunner?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
-    this.voodoo?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
-    this.vampire?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
-    this.storm?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
-    this.queen?.move(dt, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.bomber?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.paladin?.move(quick, this.down, this.now.upper!.getClip().name);
+    this.butcher?.move(quick, this.down);
+    this.wolfman?.move(quick, this.down);
+    this.gunner?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.voodoo?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.vampire?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.storm?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.queen?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
     if (this.captain) this.captain.down = this.down;
     if (this.shadow) { this.shadow.down = this.down; this.shadow.move(dt, moving ? this.striding() : null); }
     if (!this.down) this.age += dt;
@@ -939,7 +1003,7 @@ export class Troop3D {
     if (throws?.hands.includes('bloom')) this.pollen(dt, fire);
     if (walks && !bounds) this.tiptoe(walks, prints);
     if (!burns) return;
-    this.lights -= dt;
+    this.lights -= dt * this.haste;
     const ablaze = burns in fx && this.lights <= 0;
     if (ablaze && !this.blaze && this.skin) {
       this.blaze = blazeAround(this.skin);
@@ -986,7 +1050,7 @@ export class Troop3D {
   private pour(dt: number, fire: Fire) {
     const orb = this.orb();
     if (!orb) return;
-    this.since += dt;
+    this.since += dt * this.haste;
     const on = this.pours && this.casting > 0 && this.since > this.pours[0] && this.since < this.pours[1];
     for (let n = this.drip.take(on ? 170 : 7, dt); n > 0; n--) {
       const [a, up] = [Math.random() * Math.PI * 2, jitter(1)];
@@ -998,7 +1062,7 @@ export class Troop3D {
 
   /** Petals that drift off the dandelion, and fly off it all around while it is held up or swept along the ground. */
   private pollen(dt: number, fire: Fire) {
-    this.since += dt;
+    this.since += dt * this.haste;
     const on = this.pours && this.casting > 0 && this.since > this.pours[0] && this.since < this.pours[1];
     const at = this.hand('bloom', spot);
     for (let n = this.drip.take(on ? 130 : 5, dt); n > 0; n--) {
@@ -1098,6 +1162,7 @@ export class Troop3D {
     this.storm?.dispose();
     this.voodoo?.dispose();
     this.vampire?.dispose();
+    this.energy?.dispose();
     this.captain?.dispose();
     this.ruin?.dispose();
     this.extras?.dispose();

@@ -504,8 +504,16 @@ export class Motes {
     if (this.all.length < this.most) this.all.push({ at: new THREE.Vector3(), way: new THREE.Vector3(), age: 0, life, size, color: hues[Math.floor(Math.random() * hues.length)], sways: 0, phase: 0, round });
   }
 
+  /** What happens where one of them touches the ground, if anything. The ground is as high as whoever carries the mesh. */
+  lands: ((at: THREE.Vector3) => void) | null = null;
+
   move(dt: number) {
     this.all = this.all.filter((m) => (m.age += dt) < m.life);
+    if (this.lands && this.all.length) {
+      const floor = this.mesh.getWorldPosition(spot).y + 0.05;
+      const down = this.all.filter((m) => m.at.y <= floor);
+      if (down.length) { this.all = this.all.filter((m) => m.at.y > floor); for (const m of down) this.lands(m.at); }
+    }
     this.mesh.count = this.all.length;
     this.mesh.visible = this.all.length > 0;
     if (!this.all.length) return;
@@ -538,6 +546,7 @@ export class Motes {
 /** Seconds it takes a halo to rise and to fade. */
 const [RISES, FADES] = [0.65, 0.6];
 /** A halo that rises from someone's feet and stays above their head for `seconds`, then fades away. `unit` is the size of things: 1 in the game. */
+const DULL = new THREE.Color(0x6e675a);
 export function blessing(seconds: number, high: number, unit = 1) {
   const root = new THREE.Group();
   const [ring, soft] = [shine(0xffe27a, 1), shine(0xfff4c8, 0.35)];
@@ -553,8 +562,11 @@ export function blessing(seconds: number, high: number, unit = 1) {
       // Wide while it passes the body, and small above the head.
       const wide = lerp(1.8, 1, smoothstep(age, RISES * 0.55, RISES * 1.1));
       halo.scale.set(wide, 1, wide);
-      ring.opacity = 1 - gone;
-      soft.opacity = (0.3 + 0.12 * Math.sin(age * 5)) * (1 - gone);
+      // It loses its shine little by little, until only a dull ring is left to fade.
+      const dull = smoothstep(age, RISES * 0.6, seconds);
+      ring.color.setHex(0xffe27a).lerp(DULL, dull);
+      ring.opacity = (1 - 0.45 * dull) * (1 - gone);
+      soft.opacity = (0.3 + 0.12 * Math.sin(age * 5)) * (1 - dull) ** 1.5 * (1 - gone);
     },
   };
 }

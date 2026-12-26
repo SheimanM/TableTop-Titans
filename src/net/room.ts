@@ -7,21 +7,25 @@
 // let in: either side may be a stranger with a changed copy of the game.
 
 import { botCommands, type Skill } from '../sim/bot';
-import { createGame, step, type Command, type GameState } from '../sim/game';
+import { TEAM_SIZES, createGame, sidesOf, step, type Command, type GameState, type TeamSize } from '../sim/game';
 import type { Team } from '../sim/map';
 import { draft, type WardenId } from '../sim/wardens';
-import { cleanCommand, cleanName, cleanWarden, isGameState } from './check';
+import { cleanCommand, cleanLoading, cleanName, cleanWarden, isGameState } from './check';
 
 export interface Link {
   send(text: string): void;
   close(): void;
   onMessage: (text: string) => void;
   onClose: () => void;
+  /** For the stress test: what the browser knows about the connection, and how many bytes still wait to leave. */
+  stats?(): Promise<RTCStatsReport>;
+  backlog?(): number;
 }
 
-export const SEAT_TEAMS: Team[] = ['good', 'good', 'evil', 'evil'];
 export interface Lobby {
   code: string;
+  /** Wardens on each side. The first half of the seats is Good's. */
+  size: TeamSize;
   /** Who sits where, and the warden they chose. Null is a surprise, drawn when the match starts. */
   seats: Array<{ name: string; here: boolean; warden: WardenId | null } | null>;
   /** Computer players take the empty seats. */
@@ -29,6 +33,8 @@ export interface Lobby {
   skill: Skill;
   playing: boolean;
 }
+/** How far someone's computer is with getting ready, from 0 to 1. Nobody waits for computer players or for people who are gone. */
+export type Loaded = number | 'computer' | 'away';
 export interface Match { state: GameState; me: number; names: string[] }
 
 type ToHost =
@@ -36,18 +42,21 @@ type ToHost =
   | { t: 'seat'; seat: number }
   | { t: 'warden'; warden: WardenId | null }
   | { t: 'cmd'; list: unknown[] }
+  | { t: 'load'; share: number }
   | { t: 'resync' }
   | { t: 'ping' };
 type ToGuest =
   | { t: 'lobby'; lobby: Lobby; you: number }
-  | { t: 'start'; state: GameState; me: number; names: string[] }
+  | { t: 'start'; state: GameState; me: number; names: string[]; loading: Loaded[] | null }
+  /** How far everyone is, or null once the match begins. */
+  | { t: 'load'; loading: Loaded[] | null }
   | { t: 'state'; state: GameState }
   | { t: 'tick'; n: number; c: Command[] }
   | { t: 'sum'; n: number; h: number }
   | { t: 'no'; why: string };
 
 /** Raise this whenever the rules or messages change. Two versions can't play one match. */
-export const VERSION = 9;
+export const VERSION = 15;
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest
@@ -56,8 +65,13 @@ const MAX_STATE_TEXT = 4_000_000; // characters in one message from the host
 const RATE = 40;
 const BURST = 240;
 const RESYNC_EVERY = 40; // ticks between whole states sent to one guest
-const MAX_LINKS = 12; // connections to one room, seated or not
+const MAX_LINKS = 16; // connections to one room, seated or not
 const HELLO_SECONDS = 10; // to say who you are
+/** The match begins without someone whose computer got no further for this many seconds, or took this long in all. They join once it is ready. */
+const STUCK = 10;
+const LOAD_MOST = 60;
+/** Seconds between two messages about how far everyone is. */
+const LOAD_EVERY = 0.25;
 const TOKEN = /^[\w-]{16,64}$/;
 
 /** A short number that differs when two copies of a match have drifted apart. */
@@ -95,10 +109,16 @@ interface Guest {
 export class HostRoom {
   readonly lobby: Lobby;
   match: Match | null = null;
+  /** How far each player is with loading. Null once the match has begun. */
+  loading: Loaded[] | null = null;
+  /** Seconds since loading began, since each player last got further, and since everyone was told. */
+  private waited = 0;
+  private quiet: number[] = [];
+  private untold = 0;
   /** Called whenever the lobby changes. */
   onChange = () => {};
   private guests: Guest[] = [];
-  private tokens: Array<string | null> = [null, null, null, null];
+  private tokens: Array<string | null> = Array(4).fill(null);
   /** Every open connection, with when it opened. Those that never say hello are dropped. */
   private links = new Map<Link, number>();
   private banned = new Set<string>();
@@ -106,10 +126,11 @@ export class HostRoom {
   private seatOfPlayer: number[] = [];
 
   constructor(code: string, name: string) {
-    this.lobby = { code, seats: [{ name: cleanName(name), here: true, warden: null }, null, null, null], fill: true, skill: 'easy', playing: false };
+    this.lobby = { code, size: 2, seats: [{ name: cleanName(name), here: true, warden: null }, null, null, null], fill: true, skill: 'easy', playing: false };
   }
 
   get mySeat() { return this.hostSeat; }
+  private teamOf(seat: number): Team { return seat < this.lobby.size ? 'good' : 'evil'; }
 
   addLink(link: Link, now = Date.now()) {
     if (this.links.size >= MAX_LINKS) return link.close();
@@ -129,6 +150,7 @@ export class HostRoom {
       if (m.t === 'hello' && !guest) guest = this.welcome(link, m, time);
       else if (m.t === 'seat' && guest) this.move(guest, m.seat);
       else if (m.t === 'warden' && guest) this.choose(guest, m.warden);
+      else if (m.t === 'load' && guest) this.loads(this.seatOfPlayer.indexOf(guest.seat), m.share);
       else if (m.t === 'resync' && guest) guest.wantsState = true;
       else if (m.t === 'cmd' && guest && this.match && Array.isArray(m.list)) this.queue(guest, m.list);
     };
@@ -165,9 +187,9 @@ export class HostRoom {
     if (seat < 0) {
       if (this.lobby.playing) return refuse('That match has already started');
       // Sit on the side with fewer people, so the match can always start.
-      const people = (t: Team) => seats.filter((s, i) => s && SEAT_TEAMS[i] === t).length;
+      const people = (t: Team) => seats.filter((s, i) => s && this.teamOf(i) === t).length;
       const side: Team = people('evil') < people('good') ? 'evil' : 'good';
-      seat = seats.findIndex((s, i) => !s && SEAT_TEAMS[i] === side);
+      seat = seats.findIndex((s, i) => !s && this.teamOf(i) === side);
       if (seat < 0) seat = seats.indexOf(null);
       if (seat < 0) return refuse('That room is full');
     }
@@ -179,6 +201,7 @@ export class HostRoom {
     this.tokens[seat] = token;
     seats[seat] = { name: cleanName(m.name), here: true, warden: seats[seat]?.warden ?? null };
     this.changed();
+    if (this.loading) this.loading[this.seatOfPlayer.indexOf(seat)] = 0;
     if (this.match) this.tellStart(guest);
     return guest;
   }
@@ -187,7 +210,10 @@ export class HostRoom {
     if (!this.guests.includes(g)) return;
     this.guests = this.guests.filter((x) => x !== g);
     // During a match the seat is kept, so they can come back.
-    if (this.lobby.playing) this.lobby.seats[g.seat]!.here = false;
+    if (this.lobby.playing) {
+      this.lobby.seats[g.seat]!.here = false;
+      if (this.loading) this.loading[this.seatOfPlayer.indexOf(g.seat)] = 'away';
+    }
     else { this.lobby.seats[g.seat] = null; this.tokens[g.seat] = null; }
     this.changed();
   }
@@ -211,7 +237,7 @@ export class HostRoom {
 
   private move(g: Guest | null, seat: number) {
     const from = g ? g.seat : this.hostSeat;
-    if (this.lobby.playing || (g && !this.guests.includes(g)) || !Number.isInteger(seat) || seat < 0 || seat > 3 || this.lobby.seats[seat]) return;
+    if (this.lobby.playing || (g && !this.guests.includes(g)) || !Number.isInteger(seat) || seat < 0 || seat >= this.lobby.seats.length || this.lobby.seats[seat]) return;
     this.lobby.seats[seat] = this.lobby.seats[from];
     this.lobby.seats[from] = null;
     this.tokens[seat] = this.tokens[from];
@@ -236,28 +262,78 @@ export class HostRoom {
     this.changed();
   }
 
+  /** Make the teams bigger or smaller. People stay on their side while it has room. */
+  resize(size: TeamSize) {
+    const { lobby } = this;
+    if (lobby.playing || size === lobby.size || !TEAM_SIZES.includes(size) || lobby.seats.filter(Boolean).length > size * 2) return;
+    const was = lobby.size;
+    const [seats, tokens] = [lobby.seats, this.tokens];
+    const next = new Map<number, number>();
+    const free = (from: number, to: number) => { for (let i = from; i < to; i++) if (![...next.values()].includes(i)) return i; return -1; };
+    seats.forEach((s, i) => { if (s && (i < was ? i : i - was) < size) next.set(i, i < was ? i : i - was + size); });
+    // Whoever lost their place takes the first free one, on their own side if they can.
+    seats.forEach((s, i) => {
+      if (!s || next.has(i)) return;
+      const own = i < was ? free(0, size) : free(size, size * 2);
+      next.set(i, own < 0 ? free(0, size * 2) : own);
+    });
+    lobby.size = size;
+    lobby.seats = Array(size * 2).fill(null);
+    this.tokens = Array(size * 2).fill(null);
+    for (const [from, to] of next) { lobby.seats[to] = seats[from]; this.tokens[to] = tokens[from]; }
+    for (const g of this.guests) g.seat = next.get(g.seat)!;
+    this.hostSeat = next.get(this.hostSeat)!;
+    this.changed();
+  }
+
   /** Why the match can't start yet, or null. */
   startProblem(): string | null {
-    const people = (t: Team) => this.lobby.seats.some((s, i) => s && SEAT_TEAMS[i] === t);
+    const people = (t: Team) => this.lobby.seats.some((s, i) => s && this.teamOf(i) === t);
     return this.lobby.fill || (people('good') && people('evil')) ? null : 'Each side needs a player when computer players are off';
   }
 
   start() {
     if (this.lobby.playing || this.startProblem()) return;
     // Empty seats either get a computer player or stay out of the match entirely.
-    this.seatOfPlayer = [0, 1, 2, 3].filter((i) => this.lobby.seats[i] || this.lobby.fill);
+    this.seatOfPlayer = this.lobby.seats.map((_, i) => i).filter((i) => this.lobby.seats[i] || this.lobby.fill);
     const names = this.seatOfPlayer.map((i) => this.lobby.seats[i]?.name ?? 'Computer');
     this.lobby.playing = true;
     const wardens = draft(this.seatOfPlayer.map((i) => this.lobby.seats[i]?.warden ?? null));
-    this.match = { state: createGame(this.seatOfPlayer.map((i) => SEAT_TEAMS[i]), wardens), me: this.seatOfPlayer.indexOf(this.hostSeat), names };
+    this.match = { state: createGame(this.seatOfPlayer.map((i) => sidesOf(this.lobby.size)[i]), wardens), me: this.seatOfPlayer.indexOf(this.hostSeat), names };
+    this.loading = this.seatOfPlayer.map((i) => (!this.lobby.seats[i] ? 'computer' : this.lobby.seats[i]!.here ? 0 : 'away'));
+    this.quiet = this.loading.map(() => 0);
+    this.waited = this.untold = 0;
     this.changed();
     for (const g of this.guests) this.tellStart(g);
+  }
+
+  /** Someone got further with loading. */
+  private loads(player: number, raw: unknown) {
+    const was = this.loading?.[player];
+    if (typeof was !== 'number' || typeof raw !== 'number' || !(raw > was)) return;
+    this.loading![player] = Math.min(1, raw);
+    this.quiet[player] = 0;
+  }
+
+  /** Call often while the match loads, with the host's own progress and the seconds since the last call. */
+  wait(mine: number, dt: number) {
+    if (!this.loading) return;
+    this.loads(this.match!.me, mine);
+    this.waited += dt;
+    this.untold += dt;
+    // The host runs the match, so nothing begins without them.
+    const wanted = this.loading.some((l, i) => typeof l === 'number' && l < 1
+      && (i === this.match!.me || ((this.quiet[i] += dt) < STUCK && this.waited < LOAD_MOST)));
+    if (!wanted) this.loading = null;
+    else if (this.untold < LOAD_EVERY) return;
+    this.untold = 0;
+    for (const g of this.guests) this.tell(g, { t: 'load', loading: this.loading });
   }
 
   /** Run one tick with the host's own commands and everything the guests sent. */
   tick(mine: Command[]) {
     const m = this.match;
-    if (!m) return;
+    if (!m || this.loading) return;
     const c = [...mine];
     for (const g of this.guests) c.push(...g.sent.splice(0));
     if (this.lobby.fill) {
@@ -282,7 +358,7 @@ export class HostRoom {
 
   /** Everyone goes back to the room. */
   finish() {
-    this.match = null;
+    this.match = this.loading = null;
     this.lobby.playing = false;
     this.lobby.seats.forEach((s, i) => { if (s && !s.here) { this.lobby.seats[i] = null; this.tokens[i] = null; } });
     this.changed();
@@ -293,7 +369,7 @@ export class HostRoom {
   private tell(g: Guest, m: ToGuest) { g.link.send(JSON.stringify(m)); }
   private tellStart(g: Guest) {
     const m = this.match!;
-    this.tell(g, { t: 'start', state: quiet(m.state), me: this.seatOfPlayer.indexOf(g.seat), names: m.names });
+    this.tell(g, { t: 'start', state: quiet(m.state), me: this.seatOfPlayer.indexOf(g.seat), names: m.names, loading: this.loading });
   }
   private changed() {
     for (const g of this.guests) this.tell(g, { t: 'lobby', lobby: this.lobby, you: g.seat });
@@ -311,6 +387,9 @@ export class GuestRoom {
   lobby: Lobby | null = null;
   mySeat = -1;
   match: Match | null = null;
+  /** How far each player is with loading. Null once the match has begun. */
+  loading: Loaded[] | null = null;
+  private told = { share: 0, at: 0 };
   onChange = () => {};
   /** A match started, or was handed over whole after a reconnect. */
   onStart = () => {};
@@ -332,27 +411,32 @@ export class GuestRoom {
     if (!m) return;
     if (m.t === 'lobby') {
       const { lobby } = m;
-      if (!Array.isArray(lobby?.seats)) return;
+      if (!Array.isArray(lobby?.seats) || !TEAM_SIZES.includes(lobby.size)) return;
+      const seats = sidesOf(lobby.size).map((_, i) => i);
       this.lobby = {
-        code: cleanName(lobby.code), fill: !!lobby.fill, skill: lobby.skill === 'normal' ? 'normal' : 'easy', playing: !!lobby.playing,
-        seats: [0, 1, 2, 3].map((i) => { const s = lobby.seats[i]; return s ? { name: cleanName(s.name), here: !!s.here, warden: cleanWarden(s.warden) } : null; }),
+        size: lobby.size, code: cleanName(lobby.code), fill: !!lobby.fill, skill: lobby.skill === 'normal' ? 'normal' : 'easy', playing: !!lobby.playing,
+        seats: seats.map((i) => { const s = lobby.seats[i]; return s ? { name: cleanName(s.name), here: !!s.here, warden: cleanWarden(s.warden) } : null; }),
       };
-      this.mySeat = [0, 1, 2, 3].indexOf(m.you);
-      if (!lobby.playing) { this.match = null; this.queue = []; }
+      this.mySeat = seats.indexOf(m.you);
+      if (!lobby.playing) { this.match = this.loading = null; this.queue = []; }
       this.onChange();
     } else if (m.t === 'start') {
       if (!isGameState(m.state) || !m.state.players[m.me] || !Array.isArray(m.names)) return;
       this.queue = [];
       this.asked = false;
       this.match = { state: m.state, me: m.state.players[m.me].id, names: m.state.players.map((p) => cleanName(m.names[p.id])) };
+      this.loading = cleanLoading(m.loading, m.state.players.length);
+      this.told = { share: 0, at: 0 };
       this.onStart();
-    } else if (m.t === 'no') this.onRefused(cleanName(m.why) === 'Player' ? 'The room said no' : String(m.why).slice(0, 80));
+    } else if (m.t === 'load') this.loading = this.match && cleanLoading(m.loading, this.match.state.players.length);
+    else if (m.t === 'no') this.onRefused(cleanName(m.why) === 'Player' ? 'The room said no' : String(m.why).slice(0, 80));
     else if (this.queue.length >= MAX_QUEUE) return;
     else if (m.t === 'sum') this.queue.push(m);
     // The same number of players, or this page's own player could vanish.
     else if (m.t === 'state' && isGameState(m.state) && m.state.players.length === this.match?.state.players.length) this.queue.push(m);
     else if (m.t === 'tick' && Number.isSafeInteger(m.n) && Array.isArray(m.c)) {
       const c = m.c.slice(0, MAX_TICK_COMMANDS).flatMap((raw) => (Number.isInteger(raw?.player) ? cleanCommand(raw, raw.player) ?? [] : []));
+      this.loading = null;
       this.queue.push({ t: 'tick', n: m.n, c });
     }
   }
@@ -389,6 +473,12 @@ export class GuestRoom {
   }
 
   send(list: Command[]) { if (list.length) this.tell({ t: 'cmd', list }); }
+  /** Tells the host how far this computer is with loading. Call it as often as you like. */
+  load(share: number, now = Date.now()) {
+    if (share <= this.told.share || (share < 1 && now - this.told.at < LOAD_EVERY * 1000)) return;
+    this.told = { share, at: now };
+    this.tell({ t: 'load', share });
+  }
   takeSeat(seat: number) { this.tell({ t: 'seat', seat }); }
   chooseWarden(warden: WardenId | null) { this.tell({ t: 'warden', warden }); }
   ping() { this.tell({ t: 'ping' }); }

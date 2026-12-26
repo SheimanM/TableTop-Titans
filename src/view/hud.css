@@ -92,6 +92,9 @@ i.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; fl
 #site { padding: 10px 14px; min-width: 430px; }
 #site .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 #site .acts button { text-align: left; }
+#site .hires { display: flex; gap: 6px; margin-top: 8px; }
+#site .hires i { width: 34px; height: 8px; border-radius: 4px; background: #0006; }
+#site .hires i.left { background: #f0c850; }
 #site .kind { display: flex; flex-direction: column; gap: 4px; min-width: 112px; }
 #site .kind [data-repeat] { padding: 1px 9px; font-size: 13px; color: var(--soft); }
 #site .kind [data-repeat].on { color: var(--ink); }
@@ -132,8 +135,13 @@ i.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; fl
 #cover [data-remove] { padding: 0 8px; font-size: 12px; }
 #cover .seat span { color: var(--gold); }
 #cover > div { max-height: calc(100vh - 24px); overflow-y: auto; }
+#cover .sizes { display: flex; gap: 6px; margin-bottom: 12px; }
+#cover .sizes button { flex: 1; padding: 7px 0; font-weight: 700; }
+#cover .sizes button.on { border-color: var(--gold); color: var(--gold); opacity: 1; }
 #cover .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 #cover .choices button { padding: 12px; text-align: left; }
+#cover .choices button.on { border-color: var(--gold); }
+#cover .choices button.on strong { color: var(--gold); }
 #cover .choices strong { display: block; font-size: 17px; }
 #cover table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-variant-numeric: tabular-nums; }
 #cover th { text-align: right; font-weight: 400; color: var(--soft); }
@@ -183,3 +191,11 @@ i.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; fl
 #cover .seat img, #cover .seat b { width: 36px; height: 36px; font-size: 20px; }
 #cover #warden { display: block; margin-bottom: 14px; border-color: var(--gold); }
 @media (max-width: 860px) { .roster { grid-template-columns: 1fr; } }
+#cover.loading { background: #17110d; }
+#cover .seat em { min-width: 44px; text-align: right; font-style: normal; font-variant-numeric: tabular-nums; color: var(--soft); }
+#cover .seat .xp i { background: var(--gold); transform: scaleX(0); transition: transform 0.2s linear; }
+#cover .seat.ready em { color: #8dff9a; }
+#cover .seat.ready .xp i { background: #6fcf7c; }
+#auto, #reach { width: 100%; margin-top: 6px; }
+#auto[hidden] { display: none; }
+#auto[aria-pressed=true], #reach[aria-pressed=true] { background: #3f7a48; color: #fff; }

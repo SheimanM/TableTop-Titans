@@ -92,6 +92,8 @@ class Rank {
     if (this.n) this.poses.value.needsUpdate = true;
     this.n = 0;
   }
+
+  shade(on: boolean) { this.mesh.receiveShadow = on; }
 }
 
 export class Army {
@@ -107,5 +109,6 @@ export class Army {
     r.add(skin);
   }
 
-  done() { for (const r of this.ranks.values()) r.done(); }
+  /** `shaded` is whether shadows fall on them. */
+  done(shaded: boolean) { for (const r of this.ranks.values()) { r.shade(shaded); r.done(); } }
 }

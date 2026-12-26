@@ -20,6 +20,8 @@ function linkOf(conn: DataConnection): Link {
     close: () => conn.close(),
     onMessage: () => {},
     onClose: () => {},
+    stats: () => conn.peerConnection.getStats(),
+    backlog: () => conn.dataChannel?.bufferedAmount ?? 0,
   };
   conn.on('data', (d) => { if (typeof d === 'string') link.onMessage(d); });
   conn.on('close', () => link.onClose());

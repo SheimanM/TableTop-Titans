@@ -494,7 +494,7 @@ class BramExtras extends Extras {
     // Red hot at the muzzle, and less and less towards his hands.
     this.hot ??= this.keep(glaze(this.skin, (t) => t.bone === 'barr' && (t.mid.x + 1.1) * 0.73 + (t.mid.z - 0.35) * 0.68 > -0.15, `
       float far = dot(home.xz - vec2(-1.1, 0.35), vec2(-0.68, 0.73));
-      float heat = lit * smoothstep(1.35 - 1.15 * lit, 1.45, far) * (0.85 + 0.3 * noiseG(home * 24.0));
+      float heat = lit * smoothstep(0.75 - 0.62 * lit, 0.814, far) * (0.85 + 0.3 * noiseG(home * 24.0));
       tint = mix(vec3(0.75, 0.05, 0.0), vec3(1.0, 0.62, 0.16), smoothstep(0.35, 1.0, heat));
       shown = smoothstep(0.0, 0.55, heat) * 0.92;`, 0.003));
     layer(this.hot, this.gunner.warm);
@@ -624,8 +624,9 @@ class VorgathExtras extends Extras {
   private air = this.swarm(120);
   calm() { super.calm(); this.full = this.pets = 0; if (this.pet) this.pet.bat.visible = false; }
 
-  /** The bat's way: in from above, once round him, and off. It also leaves as soon as he does something else. */
+  /** The bat's way: in from above, once round him, and off. It is gone as soon as he does something else. */
   private visit(dt: number, off: boolean) {
+    if (off) { this.pets = 2; if (this.pet) this.pet.bat.visible = false; return; }
     if (!this.pet) {
       this.pet = batModel();
       this.pet.bat.traverse((o) => { o.raycast = () => {}; o.userData.own = true; if (o instanceof THREE.Mesh) { this.keep(o.geometry); this.keep(o.material as THREE.Material); } });
@@ -648,7 +649,7 @@ class VorgathExtras extends Extras {
     if (!this.leaves) {
       way(this.flown, at);
       way(this.flown + 0.02, go).sub(at).divideScalar(0.02);
-      if (off || this.flown > COMES * 0.6 + ROUND) this.leaves = { at: at.clone(), go: go.clone().setY(0).normalize(), age: 0 };
+      if (this.flown > COMES * 0.6 + ROUND) this.leaves = { at: at.clone(), go: go.clone().setY(0).normalize(), age: 0 };
     } else {
       const { leaves } = this;
       leaves.age += dt;
@@ -686,6 +687,8 @@ class VorgathExtras extends Extras {
     this.stone.mesh.visible = this.skin.visible;
     this.shine!.show(!down && this.skin.visible ? 0.75 * this.full ** 1.5 * (1 + 0.12 * Math.sin(this.age * 6)) : 0);
     // Company while he waits: a bat comes down, flies round him once and goes its way.
+    // Whatever he does next, it is gone. One that has been and left comes back the next time he waits.
+    if (this.pets === 1 && (down || idles < this.idled)) this.visit(dt, true);
     if (idles < this.idled) this.pets = 0;
     this.idled = idles;
     if (idles > 0.5 && !down && this.pets === 0) { this.pets = 1; this.flown = 0; this.leaves = null; }

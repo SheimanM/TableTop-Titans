@@ -14,6 +14,8 @@ const STAGE: Point = { x: -144, z: 144 };
 /** Steps of play until everyone falls, and until it is over. */
 const [CASTS, ENDS] = [200, 260];
 
+const isReady = (p: THREE.WebGLProgram) => (p as unknown as { isReady(): boolean }).isReady();
+
 export class Rehearsal {
   private sight = new TeamSight(false);
   private view: SceneView;
@@ -61,13 +63,21 @@ export class Rehearsal {
     });
   }
 
+  /** How much is done, from 0 to 1. Preparing takes the card longer than drawing. */
+  get share() {
+    const played = Math.min(1, this.s.tick / ENDS);
+    if (this.drawing) return 0.6 + 0.4 * played;
+    const programs = this.renderer.info.programs!;
+    return 0.3 * played + (played < 1 ? 0 : 0.3 * programs.filter(isReady).length / programs.length);
+  }
+
   /** Does a little more. Call it before the real picture is drawn, because that covers it up. False once all is done. */
   next(): boolean {
     const { s, view, renderer } = this;
     if (s.tick >= ENDS) {
       if (this.drawing) { this.stop(); return false; }
       // Wait for the card, or drawing would have to.
-      if (!renderer.info.programs!.every((p) => (p as unknown as { isReady(): boolean }).isReady())) return true;
+      if (!renderer.info.programs!.every(isReady)) return true;
       this.drawing = true;
       this.begin();
       return true;

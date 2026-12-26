@@ -27,7 +27,7 @@ const GLASS = hues(0xffffff, 0xd8f4e8, 0x9ad8c4);
 /** The barrels as their bone sees them: which way they point, which way is up, and how far along the shells go in and the shots come out. */
 const AHEAD = new THREE.Vector3(-0.669, 0, 0.743);
 const ABOVE = new THREE.Vector3(0.743, 0, 0.669);
-const [BREECH, MUZZLE, HIGH, APART] = [0.04, 1.33, 0.072, 0.074];
+const [BREECH, MUZZLE, HIGH, APART] = [0.04, 0.694, 0.072, 0.074];
 
 const UP = new THREE.Vector3(0, 1, 0);
 const spot = new THREE.Vector3();

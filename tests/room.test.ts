@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cleanCommand, cleanName, isGameState } from '../src/net/check';
+import { START_STOCK } from '../src/sim/balance';
 import { GuestRoom, HostRoom, VERSION, checksum, type Link } from '../src/net/room';
 import { heroOf, isAlive } from '../src/sim/game';
 
@@ -18,6 +19,8 @@ function join(host: HostRoom, name: string, token = `${name}-0123456789abcdef`) 
   host.addLink(h);
   return { guest: new GuestRoom(g, name, token), link: g };
 }
+/** Starts a match without waiting for anyone's loading screen. */
+const begin = (host: HostRoom) => { host.start(); host.wait(1, 1000); };
 const play = (host: HostRoom, guests: GuestRoom[], ticks: number) => {
   for (let i = 0; i < ticks; i++) {
     host.tick([]);
@@ -47,7 +50,7 @@ describe('room', () => {
     guest.takeSeat(3);
     expect(guest.lobby!.seats.map((s) => s?.warden)).toEqual(['kiru', undefined, undefined, null]);
     guest.chooseWarden('morwen');
-    host.start();
+    begin(host);
     const picks = host.match!.state.players.map((p) => p.warden);
     expect([picks[0], picks[3]]).toEqual(['kiru', 'morwen']);
     expect(new Set(picks).size).toBe(4);
@@ -56,13 +59,13 @@ describe('room', () => {
   it('fills empty seats with computer players only when asked to', () => {
     const full = new HostRoom('ABCDE', 'Ann');
     join(full, 'Bo');
-    full.start();
+    begin(full);
     expect(full.match!.names).toEqual(['Ann', 'Computer', 'Bo', 'Computer']);
 
     const empty = new HostRoom('ABCDE', 'Ann');
     const { guest } = join(empty, 'Bo');
     empty.set({ fill: false });
-    empty.start();
+    begin(empty);
     expect(empty.match!.names).toEqual(['Ann', 'Bo']);
     expect(guest.match!.me).toBe(1);
     expect(guest.match!.state.players.map((p) => p.team)).toEqual(['good', 'evil']);
@@ -89,12 +92,107 @@ describe('room', () => {
   });
 });
 
+describe('loading', () => {
+  const room = () => {
+    const host = new HostRoom('ABCDE', 'Ann');
+    const [bo, cy] = ['Bo', 'Cy'].map((n) => join(host, n));
+    host.start();
+    return { host, bo, cy };
+  };
+  it('shows everyone how far the others are, and begins once all are ready', () => {
+    const { host, bo, cy } = room();
+    expect(host.lobby.seats.map((s) => s?.name)).toEqual(['Ann', 'Cy', 'Bo', undefined]);
+    bo.guest.load(0.5);
+    host.wait(0.25, 1);
+    expect(cy.guest.loading).toEqual([0.25, 0, 0.5, 'computer']);
+    host.tick([]);
+    expect(host.match!.state.tick).toBe(0);
+    bo.guest.load(1);
+    host.wait(1, 1);
+    expect(cy.guest.loading).toEqual([1, 0, 1, 'computer']);
+    cy.guest.load(1);
+    host.wait(1, 0.01); // told at once, not at the next round of news
+    expect([host.loading, bo.guest.loading, cy.guest.loading]).toEqual([null, null, null]);
+    host.tick([]);
+    expect(host.match!.state.tick).toBe(1);
+  });
+  it('does not wait for someone who leaves or gets stuck, who can still join in later', () => {
+    const { host, bo, cy } = room();
+    bo.guest.load(0.3);
+    cy.link.close();
+    host.wait(1, 9);
+    expect(bo.guest.loading).toEqual([1, 'away', 0.3, 'computer']);
+    host.wait(1, 2);
+    expect(host.loading).toBeNull();
+    play(host, [], 200);
+    for (let i = 0; i < 10; i++) bo.guest.advance(() => {});
+    expect(host.match!.state.tick - bo.guest.match!.state.tick).toBeLessThan(5);
+    const back = join(host, 'Cy').guest;
+    expect([back.match!.state.tick, back.loading]).toEqual([200, null]);
+  });
+  it('waits for someone who comes back, but never longer than a minute for a slow one', () => {
+    const { host, bo, cy } = room();
+    cy.link.close();
+    const back = join(host, 'Cy').guest;
+    expect(back.loading).toEqual([0, 0, 0, 'computer']);
+    bo.guest.load(1);
+    let seconds = 0;
+    for (; host.loading && seconds < 200; seconds++) { back.load(seconds / 200, seconds * 1000); host.wait(1, 1); }
+    expect(seconds).toBe(60);
+  });
+  it('never begins without the host, and ignores junk', () => {
+    const { host, bo, cy } = room();
+    for (const share of [null, 'x', -1, {}, 7]) bo.link.send(JSON.stringify({ t: 'load', share }));
+    cy.guest.load(1);
+    host.wait(0.5, 100);
+    expect(host.loading).toEqual([0.5, 1, 1, 'computer']);
+    host.finish();
+    expect([host.loading, bo.guest.loading]).toEqual([null, null]);
+  });
+});
+
+describe('bigger teams', () => {
+  it('lets the host change the size, and nobody loses their place', () => {
+    const host = new HostRoom('ABCDE', 'Ann');
+    const { guest: bo } = join(host, 'Bo');
+    const { guest: cy } = join(host, 'Cy');
+    host.chooseWarden('kiru');
+    host.resize(4);
+    expect(host.lobby.seats.map((s) => s?.name)).toEqual(['Ann', 'Cy', undefined, undefined, 'Bo', undefined, undefined, undefined]);
+    expect([bo.mySeat, cy.mySeat, bo.lobby!.size]).toEqual([4, 1, 4]);
+    bo.takeSeat(3);
+    const more = ['Di', 'Ed'].map((n) => join(host, n).guest);
+    host.resize(2); // five people don't fit into four places
+    expect(host.lobby.size).toBe(4);
+    host.resize(3);
+    expect(host.lobby.seats.map((s) => s?.name)).toEqual(['Ann', 'Cy', 'Bo', 'Di', 'Ed', undefined]);
+    expect([bo, cy, ...more].map((g) => g.mySeat)).toEqual([2, 1, 3, 4]);
+    expect(host.lobby.seats[0]!.warden).toBe('kiru');
+  });
+  it('plays 4v4 with eight different wardens, the same everywhere', () => {
+    const host = new HostRoom('ABCDE', 'Ann');
+    const { guest } = join(host, 'Bo');
+    host.resize(4);
+    begin(host);
+    const s = host.match!.state;
+    expect(s.players.map((p) => p.team).join()).toBe('good,good,good,good,evil,evil,evil,evil');
+    expect(new Set(s.players.map((p) => p.warden)).size).toBe(8);
+    expect(s.stock.good.food).toBe(START_STOCK.food * 2);
+    const at = s.players.slice(0, 4).map((p) => heroOf(s, p.id));
+    for (const a of at) for (const b of at) if (a !== b) expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeGreaterThan(4);
+    play(host, [guest], 400);
+    play(host, [guest], 1);
+    expect(guest.match!.state.players).toHaveLength(8);
+    expect(isGameState(JSON.parse(JSON.stringify({ ...s, events: [] })))).toBe(true);
+  }, 30_000);
+});
+
 describe('online match', () => {
   it('keeps every copy the same while people and computer players act', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     const { guest } = join(host, 'Bo');
     host.set({ skill: 'normal' });
-    host.start();
+    begin(host);
     guest.send([{ player: 0, type: 'move', x: 0, z: 40 }, { player: 0, type: 'learn', spell: 'e' }]);
     play(host, [guest], 3000);
     const [a, b] = [host.match!.state, guest.match!.state];
@@ -108,7 +206,7 @@ describe('online match', () => {
   it('repairs a copy that has drifted', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     const { guest } = join(host, 'Bo');
-    host.start();
+    begin(host);
     play(host, [guest], 100);
     guest.match!.state.units[0].x += 3;
     play(host, [guest], 120);
@@ -119,7 +217,7 @@ describe('online match', () => {
   it('keeps the seat of someone who drops out, and gives it back', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     const { guest, link } = join(host, 'Bo');
-    host.start();
+    begin(host);
     play(host, [guest], 200);
     link.close();
     expect(host.lobby.seats[2]).toEqual({ name: 'Bo', here: false, warden: null });
@@ -136,11 +234,11 @@ describe('online match', () => {
   it('returns everyone to the room for another match', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     const { guest } = join(host, 'Bo');
-    host.start();
+    begin(host);
     host.finish();
     expect(guest.match).toBeNull();
     expect(guest.lobby!.playing).toBe(false);
-    host.start();
+    begin(host);
     expect(guest.match).not.toBeNull();
   });
 });
@@ -169,7 +267,7 @@ describe('messages from other browsers', () => {
   it('accept every state a real match passes through', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     host.set({ skill: 'normal' });
-    host.start();
+    begin(host);
     // Leave the host's own hero to a computer player too, so everything gets used.
     host.lobby.seats[0]!.here = false;
     for (let i = 0; i < 12_000 && !host.match!.state.winner; i++) {
@@ -179,7 +277,7 @@ describe('messages from other browsers', () => {
   }, 60_000);
   it('refuse a state with anything out of place', () => {
     const host = new HostRoom('ABCDE', 'Ann');
-    host.start();
+    begin(host);
     play(host, [], 300);
     const base = JSON.stringify({ ...host.match!.state, events: [] });
     const spoil = (f: (s: any) => void) => { const s = JSON.parse(base); f(s); return isGameState(s); };
@@ -199,7 +297,7 @@ describe('messages from other browsers', () => {
   it('survive junk without stopping the match', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     const { link } = join(host, 'Bo');
-    host.start();
+    begin(host);
     for (const junk of ['', '{', 'null', '[]', '{"t":"cmd"}', '{"t":"cmd","list":[null,{"type":"train"},5]}', '{"t":"seat","seat":"x"}']) link.send(junk);
     host.tick([]);
     expect(host.match!.state.tick).toBe(1);
@@ -212,14 +310,14 @@ describe('messages from other browsers', () => {
       g.send(JSON.stringify({ t: 'hello', v: VERSION, ...hello }));
     }
     expect(host.lobby.seats.filter(Boolean).length).toBe(2); // Ann, and one nameless Player
-    host.start();
+    begin(host);
     host.sweep(Date.now() + 60_000);
     expect(host.lobby.seats[2]).toEqual({ name: 'Player', here: false, warden: null });
   });
   it('cannot flood the host', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     const { link } = join(host, 'Bo');
-    host.start();
+    begin(host);
     let sent = 0;
     const receive = link.onMessage;
     link.onMessage = (t) => { sent += t.length; receive(t); };
@@ -240,7 +338,7 @@ describe('messages from other browsers', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     let closed = 0;
     for (let i = 0; i < 50; i++) { const [h] = wire(); h.close = () => { closed++; }; host.addLink(h); }
-    expect(closed).toBe(38);
+    expect(closed).toBe(34);
     host.sweep(Date.now() + 11_000);
     expect(closed).toBe(50);
     expect(join(host, 'Bo').guest.mySeat).toBe(2);
@@ -250,7 +348,7 @@ describe('messages from other browsers', () => {
     const [h, g] = wire();
     host.addLink(h);
     const guest = new GuestRoom(g, 'Bo', 'Bo-0123456789abcdef');
-    host.start();
+    begin(host);
     const bad = [null, 5, [null, 5, { player: '__proto__', type: 'stop' }, { player: 99, type: 'stop' }, { player: 0, type: 'upgrade', kind: 'constructor' }]];
     bad.forEach((c) => h.send(JSON.stringify({ t: 'tick', n: guest.match!.state.tick + 1, c })));
     h.send(JSON.stringify({ t: 'state', state: { units: [] } }));
@@ -279,7 +377,7 @@ describe('the host', () => {
   it('lets someone back in right after an order was refused', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     const { link } = join(host, 'Bo');
-    host.start();
+    begin(host);
     link.close();
     host.tick([{ player: 0, type: 'build', kind: 'tower', x: 0, z: 0 }]);
     expect(host.match!.state.events.some((e) => e.type === 'refused')).toBe(true);

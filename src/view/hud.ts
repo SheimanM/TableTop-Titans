@@ -1,6 +1,6 @@
 import './hud.css';
 import {
-  ARMY_MAX, BOSS_CAMP, BUFFS, BUILDABLE, BUILDINGS, CAPTURE, FORT_GOLD, HERO, LEVEL_MAX, MERCS, RESOURCES, SOLDIERS, SUPPLIES, TICK_RATE, UPGRADES,
+  ARMY_MAX, BOSS_CAMP, BUFFS, BUILDABLE, BUILDINGS, CAPTURE, FORT_GOLD, HERO, HIRES, LEVEL_MAX, MERCS, RESOURCES, SOLDIERS, SUPPLIES, TICK_RATE, UPGRADES,
   UPGRADE_MAX, WORKER, isBoss, upgradeCost, xpToNext,
   type BuffKind, type BuildingKind, type Resource, type SoldierKind, type Stock, type UpgradeKind,
 } from '../sim/balance';
@@ -9,16 +9,16 @@ import {
 } from '../sim/game';
 import { BASES, CAMPS, FORTS, FOUNTAINS, HALF, NODES, type Point, type Team } from '../sim/map';
 import { isHidden } from '../sim/sight';
-import { SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, abilityFacts, wardenOf, type FxKind, type WardenId } from '../sim/wardens';
+import { RULES, SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, abilityFacts, wardenOf, type FxKind, type WardenId } from '../sim/wardens';
+import { attackRange } from './aim';
+import { saved } from '../sim/spells';
 import { GEM_COLOR, RES_COLOR, TEAM_COLOR } from './models';
 import type { TeamSight } from './sight';
 
 const css = (hex: number) => '#' + hex.toString(16).padStart(6, '0');
 const title = (s: string) => s[0].toUpperCase() + s.slice(1);
-const clock = (s: GameState) => {
-  const t = Math.floor(s.tick / TICK_RATE);
-  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-};
+const minutes = (t: number) => `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+const clock = (s: GameState) => minutes(Math.floor(s.tick / TICK_RATE));
 export const BUILD_KEYS = ['Z', 'X', 'C', 'V'];
 export const TRAIN_KEYS = ['F', 'G', 'T', 'Y'];
 const PLURAL: Partial<Record<SoldierKind, string>> = { footman: 'footmen', spearman: 'spearmen', archer: 'archers', wolfrider: 'wolf riders', axethrower: 'axe throwers', raider: 'raiders' };
@@ -32,6 +32,7 @@ export const UPGRADE_KEYS = ['4', '5', '6', '7'];
 const FX_CHIPS: Partial<Record<FxKind, [string, number]>> = {
   stun: ['Stunned', 0xffe24a], root: ['Rooted', 0x6ad05a], silence: ['Silenced', 0xd08aff], slow: ['Slowed', 0x7ad0ff], weak: ['Exposed', 0x8a2ac0], burn: ['Burning', 0xff7a1a], doom: ['Storm above', 0xa8d8ff],
   hidden: ['Invisible', 0xa8b8ff], shield: ['Shield', 0x8ac8ff], immune: ['Unstoppable', 0xffe07a], tough: ['Tough', 0xd8c8a8], regen: ['Healing', 0x6aff8a],
+  blight: ['Healing halved', 0x9adf3a], tie: ['Chained', 0xc07aff], plate: ['Armor', 0xc3c8cf], honed: ['Sharpened axe', 0xe0c090], ember: ['Smoldering', 0xff7a1a], gale: ['Shots blown away', 0xdccbff], rime: ['Freezing shield', 0xa0e4ff],
   rage: ['Stronger', 0xff4a2a], frenzy: ['Faster attacks', 0xff8a4a], speed: ['Swift', 0xffffff], leech: ['Life drain', 0xff3a5a],
 };
 const UPGRADE_KINDS = Object.keys(UPGRADES) as UpgradeKind[];
@@ -90,6 +91,8 @@ export class Hud {
             <div class="life"><i></i><span></span></div>
             <div class="life mana"><i></i><span></span></div>
             <div class="row"><span id="crew" class="soft"></span><button id="train">Worker <kbd>B</kbd></button></div>
+            <button id="auto" aria-pressed="false" title="When it is on, your warden attacks enemies who come close while standing still. Attacks you order yourself always go on"><span>Auto attack: off</span> <kbd>A</kbd></button>
+            <button id="reach" aria-pressed="false" title="Keep a circle around your warden that shows how far you can attack"><span></span> <kbd>Alt</kbd></button>
             <div class="row"><span id="army" class="soft"></span></div>
             <div id="buffs"></div>
           </section>
@@ -110,13 +113,16 @@ export class Hud {
           <dt><kbd>Left-click</kbd></dt><dd>Select a building or one of your workers</dd>
           <dt>Drag a box</dt><dd>Select several workers. Your next right-click sends them to a resource or a place, then you control your warden again. Sent to a bare spot, they walk there and go on with their job at the nearest resource of that kind. Workers with nothing to do take the nearest resource of any kind</dd>
           <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Move a worker to food, wood or gold</dd>
-          <dt><kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> <kbd>R</kbd></dt><dd>Use an ability at the pointer. Hold <kbd>Shift</kbd> to raise it when you have a point. Rest the pointer on one to read what it does</dd>
+          <dt><kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> <kbd>R</kbd></dt><dd>Use an ability. With quick targeting, hold the key to see its range and let go to use it at the pointer. With regular targeting, press the key and then left-click. A right-click or <kbd>Esc</kbd> calls it off. Hold <kbd>Shift</kbd> to raise it when you have a point. Rest the pointer on one to read what it does</dd>
+          <dt><kbd>Alt</kbd></dt><dd>Tap to show or hide how far you can attack</dd>
+          ${RULES.asksToAttack ? '<dt><kbd>A</kbd></dt><dd>Turn auto attack on or off. When it is on, your warden attacks enemies who come close while standing still</dd>' : ''}
           <dt><kbd>B</kbd></dt><dd>Tap to train a worker. Hold to return to your fountain, which restores health and mana</dd>
           <dt><kbd>Z</kbd> to <kbd>V</kbd></dt><dd>Place a building in a small stone circle on your half. Towers fit the large circles along the lanes too</dd>
           <dt>Halfway towers</dt><dd>Stand inside the circle of an unclaimed wizard tower for 8 seconds to claim it for your team. Break an enemy one and it can be claimed again</dd>
-          <dt>Mercenary camps</dt><dd>Beat the guards, then stand in the ring for ${CAPTURE.seconds} seconds to capture one. Select it to hire strong soldiers for gold. The guards attack everyone who comes close</dd>
+          <dt>Mercenary camps</dt><dd>Beat the guards, then stand in the ring for ${CAPTURE.seconds} seconds to capture one. Select it to hire strong soldiers for gold. It has ${HIRES.charges} hires for your whole team, and all of them come back ${HIRES.seconds / 60} minutes after the first is used. The guards attack everyone who comes close</dd>
           <dt>Raider camps</dt><dd>Raiders only fight back. Capture theirs the same way, then select it to send a raiding party that turns an enemy camp neutral</dd>
           <dt>Resource camps</dt><dd>Beat the guards and capture one the same way, and your team gets ${SUPPLIES.food} food, ${SUPPLIES.wood} wood or ${SUPPLIES.gold} gold at once. It pays again only after someone breaks it and beats the new guards</dd>
+          ${CAMPS.some((c) => c.kind === 'xp') ? '<dt>Experience camps</dt><dd>Purple on the minimap. Clear one, and every warden of your team close by gets extra experience. It fills up again later</dd>' : ''}
           <dt>Boss camp</dt><dd>A boss waits in the lake at the center of the map. Kill it and your team gets ${BOSS_CAMP.gems} gem${BOSS_CAMP.gems === 1 ? '' : 's'} and a buff. Every ${BOSS_CAMP.every / 60} minutes the next one arrives, unless a boss is still alive</dd>
           <dt>Resources</dt><dd>Small ones are quick to gather but run out for good. Large ones never run out, at half the speed</dd>
           <dt>Gold forts</dt><dd>Go in through a gate and break the guardhouse to take the fort. It pays ${FORT_GOLD.amount} gold every ${FORT_GOLD.seconds} seconds, and its archers fight for you</dd>
@@ -139,9 +145,11 @@ export class Hud {
     for (const [i, k] of SLOTS.entries()) {
       // Raising is the only thing to do with a click, because a cast needs a direction.
       this.get(`[data-spell=${k}] .learn`).addEventListener('click', () => act.send({ player: this.player, type: 'learn', spell: k }));
-      this.get(`[data-spell=${k}] .icon`).addEventListener('click', () => this.note(`Point at the ground and press ${SPELL_KEYS[i]} to use ${wardenOf(this.warden).abilities[k].name}`));
+      this.get(`[data-spell=${k}] .icon`).addEventListener('click', () => this.note(`Point where it should go and press ${SPELL_KEYS[i]} to use ${wardenOf(this.warden).abilities[k].name}`));
     }
     this.get('#train').addEventListener('click', () => act.send({ player: this.player, type: 'trainWorker' }));
+    this.get('#auto').addEventListener('click', () => act.send({ player: this.player, type: 'auto', on: this.get('#auto').getAttribute('aria-pressed') !== 'true' }));
+    this.get('#reach').addEventListener('click', () => { attackRange.on = !attackRange.on; });
     this.get('#toggle').addEventListener('click', () => this.toggleHelp());
     // Buttons must not keep the keyboard, or Space would press them again.
     this.el.addEventListener('click', () => { if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur(); });
@@ -204,12 +212,12 @@ export class Hud {
     this.set('#picked strong', `${crew.size} worker${crew.size === 1 ? '' : 's'} selected${parts.length ? `: ${parts.join(', ')}` : ''}`);
   }
 
-  float(text: string, res: Resource | 'gem', at: { x: number; y: number }) {
+  float(text: string, res: Resource | 'gem' | 'xp', at: { x: number; y: number }) {
     if (at.x < 0 || at.y < 0 || at.x > innerWidth || at.y > innerHeight) return;
     const f = document.createElement('div');
     f.className = 'float';
     f.textContent = text;
-    f.style.cssText = `left:${at.x}px;top:${at.y}px;color:${css(res === 'gem' ? GEM_COLOR : RES_COLOR[res])}`;
+    f.style.cssText = `left:${at.x}px;top:${at.y}px;color:${css(res === 'xp' ? 0xc7a6ff : res === 'gem' ? GEM_COLOR : RES_COLOR[res])}`;
     f.addEventListener('animationend', () => f.remove());
     this.el.prepend(f);
   }
@@ -217,7 +225,10 @@ export class Hud {
   private name(s: GameState, id: number) {
     if (id === this.player) return 'You';
     if (this.names) return this.names[id];
-    return s.players[id].team === s.players[this.player].team ? 'Teammate' : `Opponent ${s.players.filter((p) => p.team === s.players[id].team && p.id <= id).length}`;
+    const { team } = s.players[id];
+    const nth = s.players.filter((p) => p.team === team && p.id <= id && p.id !== this.player).length;
+    if (team !== s.players[this.player].team) return `Opponent ${nth}`;
+    return s.players.filter((p) => p.team === team).length > 2 ? `Teammate ${nth}` : 'Teammate';
   }
 
   private set(q: string, text: string) {
@@ -249,6 +260,7 @@ export class Hud {
     this.get('#hero .life i').style.transform = `scaleX(${hp / hero.maxHp})`;
     this.set('#hero .life span', `${hp} / ${hero.maxHp}`);
 
+    this.life = hero.hp;
     this.get('#hero .mana i').style.transform = `scaleX(${p.mana / HERO.mana})`;
     this.set('#hero .mana span', `${Math.floor(p.mana)} / ${HERO.mana}`);
     this.drawSpells(p);
@@ -264,6 +276,11 @@ export class Hud {
     else if (hero.order.kind === 'move') doing = 'Walking';
     if (isAlive(hero) && isHidden(s, hero)) doing = doing === 'Ready' ? 'Hidden' : `${doing}, hidden`;
     this.set('#doing', doing);
+    this.get('#reach').setAttribute('aria-pressed', String(attackRange.on));
+    this.set('#reach span', `Attack range: ${attackRange.on ? 'on' : 'off'}`);
+    this.get('#auto').hidden = !RULES.asksToAttack;
+    this.get('#auto').setAttribute('aria-pressed', String(p.auto));
+    this.set('#auto span', `Auto attack: ${p.auto ? 'on' : 'off'}`);
     const wait = p.training.length ? ` (${Math.ceil(p.training[0])}s)` : '';
     this.set('#crew', `Workers ${crew.length} / ${WORKER.max}${wait}`);
     this.set('#army', `Army ${armySize(s, this.player)} / ${ARMY_MAX}`);
@@ -273,7 +290,7 @@ export class Hud {
     train.classList.toggle('poor', stock.food < WORKER.cost.food);
     this.html(this.get('#buffs'), (Object.keys(hero.buffs) as BuffKind[]).map((k) =>
       `<span title="${BUFFS[k].about}"><i class="dot" style="background:${css(BUFFS[k].color)}"></i>${BUFFS[k].name} ${Math.ceil(hero.buffs[k]!)}s</span>`).join('')
-      + (Object.keys(hero.fx) as FxKind[]).flatMap((k) => (FX_CHIPS[k] ? [`<span><i class="dot" style="background:${css(FX_CHIPS[k][1])}"></i>${FX_CHIPS[k][0]}${k === 'shield' ? ` ${Math.ceil(hero.fx.shield!.power)}` : ''}</span>`] : [])).join(''));
+      + (Object.keys(hero.fx) as FxKind[]).flatMap((k) => (FX_CHIPS[k] ? [`<span><i class="dot" style="background:${css(FX_CHIPS[k][1])}"></i>${FX_CHIPS[k][0]}${k === 'shield' || k === 'plate' ? ` ${Math.ceil(hero.fx[k]!.power)}` : ''}</span>`] : [])).join(''));
 
     for (const k of BUILDABLE) {
       const b = this.get(`[data-build=${k}]`);
@@ -297,6 +314,9 @@ export class Hud {
     this.drawMap(s, focus, zoom);
   }
 
+  /** Health left, for abilities that are paid with it. */
+  private life: number | null = null;
+
   private drawSpells(p: GameState['players'][number]) {
     const full = p.level >= LEVEL_MAX;
     this.set('#level strong', `Level ${p.level}`);
@@ -309,12 +329,12 @@ export class Hud {
       const rank = p.spells[k];
       e.classList.toggle('unknown', !rank);
       e.classList.toggle('waiting', wait > 0);
-      e.classList.toggle('dry', rank > 0 && p.mana < a.mana);
+      e.classList.toggle('dry', rank > 0 && (p.mana < a.mana || (a.health ?? 0) >= (this.life ?? Infinity)));
       e.classList.toggle('busy', !!p.busy && p.busy.slot !== k);
       e.classList.toggle('going', p.busy?.slot === k);
       this.set(`[data-spell=${k}] .wait`, wait > 0 ? String(Math.ceil(wait)) : '');
       const locked = k === 'r' && !rank && p.level < ULTIMATE_LEVELS[0];
-      this.set(`[data-spell=${k}] .icon span`, locked ? `Level ${ULTIMATE_LEVELS[0]}` : a.name);
+      this.set(`[data-spell=${k}] .icon span`, locked ? `Level ${ULTIMATE_LEVELS[0]}` : a.spends && saved(p) >= 1 ? `${a.name} +${Math.round(saved(p))}` : a.name);
       e.querySelectorAll('.pips i').forEach((pip, i) => pip.classList.toggle('on', i < rank));
       e.querySelector<HTMLElement>('.learn')!.hidden = !!learnProblem(p, k);
     }
@@ -359,7 +379,8 @@ export class Hud {
             <button data-repeat="${u}" class="${b.repeat === u ? 'on' : ''}" title="Keep training these whenever you can afford it">Repeat</button></div>`).join('')}
           <button data-lane title="Where new units from here will march">Lane: ${b.lane}<br><kbd>L</kbd> to switch</button>
         </div>` : ''}
-        ${hires ? `<div class="acts">
+        ${hires ? `<div class="hires" title="Your whole team shares these. Every hire uses one">${'<i></i>'.repeat(HIRES.charges)}</div>
+        <div class="acts">
           ${MERCS.map((u, i) => `<button data-hire="${u}" title="${SOLDIERS[u].about}"><div class="row"><span>${SOLDIERS[u].squad} ${PLURAL[u] ?? SOLDIERS[u].name.toLowerCase()}</span><kbd>${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button>`).join('')}
           <button data-lane title="Where hired soldiers will march">Lane: ${b.lane}<br><kbd>L</kbd> to switch</button>
         </div>` : ''}
@@ -388,8 +409,9 @@ export class Hud {
     for (const e of site.querySelectorAll<HTMLElement>('[data-hire]')) {
       const { cost } = SOLDIERS[e.dataset.hire as SoldierKind];
       this.html(e.querySelector('.price')!, this.price(cost, stock));
-      e.classList.toggle('poor', b.cooldown > 0 || stock.gold < cost.gold);
+      e.classList.toggle('poor', b.charges < 1 || stock.gold < cost.gold);
     }
+    site.querySelectorAll('.hires i').forEach((e, i) => e.classList.toggle('left', i < b.charges));
     for (const e of site.querySelectorAll<HTMLElement>('[data-raid]')) e.classList.toggle('poor', b.cooldown > 0);
     const hp = Math.ceil(b.hp);
     this.get('#site .life i').style.transform = `scaleX(${hp / st.hp})`;
@@ -398,7 +420,8 @@ export class Hud {
     const queue = b.queue.length
       ? `Training ${plural(b.queue[0].unit).toLowerCase()}, ${Math.ceil(b.queue[0].left)}s${b.queue.length > 1 ? `, then ${b.queue.length - 1} more` : ''}`
       : b.team === 'neutral' ? this.howToTake(s, b)
-      : hires && b.cooldown > 0 ? `The next band is ready in ${Math.ceil(b.cooldown)}s`
+      : hires && b.cooldown > 0 ? `${b.charges ? `${b.charges} of ${HIRES.charges} hires left` : 'Nobody left to hire'}. All ${HIRES.charges} are back in ${minutes(Math.ceil(b.cooldown))}`
+      : hires ? `${HIRES.charges} hires ready, shared by your team`
       : b.kind === 'raiders' && b.team === team ? (b.cooldown > 0 ? `The next raiding party is ready in ${Math.ceil(b.cooldown)}s` : this.targets.length ? 'A raiding party is ready. Choose a camp to break' : 'A raiding party is ready, but the enemy holds no camp')
       : st.about;
     this.set('#site .what', queue);
@@ -444,6 +467,7 @@ export class Hud {
     c.drawImage(this.ground, 0, 0, size, size);
     NODES.forEach((n, i) => { if (this.sight.nodes[i] > 0) dot(n, n.endless ? 7 : n.res === 'wood' ? 2.5 : 4, css(RES_COLOR[n.res])); });
     for (const f of FORTS) dot(f, 6, css(RES_COLOR.gold));
+    for (const c of CAMPS) if (c.kind === 'xp') dot(c, 6, '#b48aff');
     for (const t of ['good', 'evil'] as const) dot(FOUNTAINS[t], 9, t === 'good' ? '#7fe6ff' : '#ff8aa4');
     c.drawImage(this.sight.shade, 0, 0, size, size);
     for (const b of this.sight.known.values()) {

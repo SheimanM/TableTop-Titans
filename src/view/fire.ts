@@ -6,7 +6,7 @@ import { fogged } from './sight';
 /** Shared by everything that flickers. */
 const clock = { value: 0 };
 
-const NOISE = /* glsl */ `
+export const NOISE = /* glsl */ `
   float hash3(vec3 p) { p = fract(p * 0.3183 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
   float noise3(vec3 x) {
     vec3 i = floor(x), f = fract(x);
@@ -29,6 +29,7 @@ const COLORS = {
   murk: [0xa6ffc0, 0x2f8a55, 0x174a30, 0x0b2418, 0x050d09],
   frost: [0xffffff, 0xd4f4ff, 0x8ad8ff, 0x4a9ae8, 0x2a5aa8],
   smoke: [0xa89a8c, 0x7a6e66, 0x5a514c, 0x433c3a, 0x302b2a],
+  volt: [0xffffff, 0xe4f6ff, 0x9ad8ff, 0x4aa6ff, 0x1c3f9a],
   sun: [0xffffe0, 0xfff0a0, 0xffd84a, 0xffb020, 0xc87a10],
 };
 const RAMPS = Object.fromEntries(Object.entries(COLORS).map(([k, list]) => [k, list.map((c) => new THREE.Color(c))])) as Record<keyof typeof COLORS, THREE.Color[]>;

@@ -1,5 +1,6 @@
 // The heat of a dark orb that warms up to white while a spell is cast, and the big glowing ball it can be wrapped in.
 import * as THREE from 'three';
+import { Drip, NOISE } from './fire';
 
 /** Seconds to warm up and to cool down, and for the big ball to swell and to fade. */
 const [WARMS, COOLS, SWELLS, FADES] = [0.28, 0.75, 0.22, 0.4];
@@ -82,4 +83,28 @@ export class HotOrb {
   dispose() {
     for (const m of [this.ball, this.halo, this.shell]) m.material.dispose();
   }
+}
+
+/** A ball of living shadow around someone: dark at its rim, with purple wisps that drift over it. */
+export function veil() {
+  const paint = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, uniforms: { age: { value: 0 }, shown: { value: 0 } },
+    vertexShader: `varying vec3 way, eye, spot; void main() { spot = position; way = normalize(normalMatrix * normal); vec4 p = modelViewMatrix * vec4(position, 1.0); eye = normalize(-p.xyz); gl_Position = projectionMatrix * p; }`,
+    fragmentShader: `uniform float age, shown; varying vec3 way, eye, spot; ${NOISE}
+      void main() {
+        float rim = 1.0 - abs(dot(normalize(way), normalize(eye)));
+        vec3 p = normalize(spot);
+        float a = age * 0.9 + p.y * 1.6;
+        p.xz = mat2(cos(a), -sin(a), sin(a), cos(a)) * p.xz;
+        float smoke = noise3(p * 2.6 + vec3(0.0, -age * 0.8, 0.0)) * 0.65 + noise3(p * 6.0 + vec3(0.0, -age * 1.5, 3.0)) * 0.35;
+        float wisp = smoothstep(0.06, 0.0, abs(smoke - 0.5));
+        vec3 tint = mix(vec3(0.03, 0.008, 0.07), vec3(0.24, 0.07, 0.42), smoothstep(0.35, 0.75, smoke));
+        tint = mix(tint, vec3(0.78, 0.45, 1.0), wisp * (0.35 + 0.65 * rim) + 0.55 * smoothstep(0.86, 1.0, rim));
+        gl_FragColor = vec4(tint, shown * clamp(0.3 + 0.36 * smoothstep(0.35, 0.65, smoke) + 0.6 * rim * rim + 0.3 * wisp, 0.0, 0.94));
+        #include <colorspace_fragment>
+      }`,
+  });
+  const root = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), paint);
+  root.raycast = () => {};
+  return { root, drip: new Drip(), show(age: number, shown: number, wide: number) { paint.uniforms.age.value = age; paint.uniforms.shown.value = shown; root.scale.set(3.3 * wide, 4.1 * wide, 3.3 * wide); } };
 }

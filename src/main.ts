@@ -1,19 +1,22 @@
+import './sim/today';
 import { Group } from 'three';
 import { BUFFS, BUILDABLE, BUILDINGS, DT, MERCS, RESOURCES, UPGRADES, type BuildingKind, type SoldierKind, type UpgradeKind } from './sim/balance';
 import { botCommands, type Skill } from './sim/bot';
-import { buildingById, createGame, gatherProblem, heroOf, isAlive, isUnclaimed, placementProblem, step, unitById, type Command, type GameState } from './sim/game';
+import { buildingById, createGame, sidesOf, gatherProblem, heroOf, isAlive, isUnclaimed, placementProblem, step, unitById, type Command, type GameState, type TeamSize } from './sim/game';
 import { CAMPS, HALF, NODES, dist, type Point } from './sim/map';
 import { joinRoom, openRoom, cleanCode, type Hosting } from './net/peer';
-import { GuestRoom, HostRoom } from './net/room';
+import { GuestRoom, HostRoom, type Loaded } from './net/room';
 import { loadTroops } from './view/troops';
 import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, UPGRADE_KEYS, raidTargets } from './view/hud';
-import { SLOTS, draft, type WardenId } from './sim/wardens';
+import { RULES, SLOTS, draft, wardenOf, type Slot, type WardenId } from './sim/wardens';
+import { Loading } from './view/loading';
 import { Menu } from './view/menu';
 import { RES_COLOR } from './view/models';
 import { Rehearsal } from './view/rehearse';
 import { SceneView, type Pick } from './view/scene';
 import { TeamSight } from './view/sight';
 import { Terrain } from './view/terrain';
+import { Aim, altTap, attackRange, type Pointer } from './view/aim';
 
 /** Who runs the match: this page alone, this page for others, or someone else's page. */
 type Session =
@@ -21,7 +24,7 @@ type Session =
   | { kind: 'host'; room: HostRoom; door: Hosting }
   | { kind: 'guest'; room: GuestRoom; code: string; name: string };
 
-const freshGame = (warden: WardenId | null = null) => createGame(['good', 'good', 'evil', 'evil'], draft([warden, null, null, null]));
+const freshGame = (warden: WardenId | null = null, size: TeamSize = 2) => createGame(sidesOf(size), draft([warden, ...Array(size * 2 - 1).fill(null)]));
 let state: GameState = freshGame();
 let session: Session | null = null;
 let ME = 0;
@@ -38,12 +41,20 @@ const view = new SceneView(canvas, terrain, sight);
 view.play(ME, TEAM);
 let following = true;
 let started = false;
+/** A match that isn't on the screen yet, because this computer or someone else's is still getting ready. */
+let loading: Loading | null = null;
+/** Draws everything once while the menu is open. Whatever is left of it is done behind the loading screen. */
+let rehearsal: Rehearsal | null = null;
+/** Automated checks step the game by hand instead of running it in real time. */
+const byHand = location.hash === '#test';
 let owed = 0; // seconds of play not yet run
 let finished = false;
 let selected: number | null = null;
 let placing: BuildingKind | null = null;
 /** Your workers waiting for an order. The next right click is theirs, and after it your warden listens again. */
 const crew = new Set<number>();
+
+const aim = new Aim(view.board, (spell, at) => send({ player: ME, type: 'cast', spell, x: at.x, z: at.z }));
 
 const lookAt = (p: Point) => {
   following = false;
@@ -72,13 +83,13 @@ const walkTo = (p: Point) => {
 };
 const place = (kind: BuildingKind | null) => {
   placing = placing === kind ? null : kind;
-  if (placing) { crew.clear(); endBox(); }
+  if (placing) { crew.clear(); endBox(); aim.cancel(); }
   canvas.classList.toggle('placing', !!placing);
   if (!placing) view.showGhost(null);
 };
 const hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: (p) => (crew.size ? orderCrew({ kind: 'ground', ...p }) : walkTo(p)), place });
 
-/** Show a match and take control of one of its players. */
+/** Get a match ready behind the loading screen, and take control of one of its players. */
 function begin(next: GameState, me: number, names: string[] | null) {
   state = next;
   ME = me;
@@ -87,16 +98,48 @@ function begin(next: GameState, me: number, names: string[] | null) {
   selected = null;
   crew.clear();
   endBox();
+  aim.cancel();
   place(null);
   following = true;
-  started = true;
+  started = false;
   finished = false;
   owed = 0;
   sight.play(state, TEAM);
   view.play(ME, TEAM);
   hud.play(ME, state.players[ME].warden, names);
-  view.sync(state);
+  if (byHand) {
+    view.sync(state);
+    return enter();
+  }
+  view.patient = true;
+  loading = new Loading(view, rehearsal, () => view.sync(state), () => draw(1, DT));
+  menu.loading(state, ME, names);
+}
+
+/** Everything is ready, so show the match and let it run. */
+function enter() {
+  rehearsal?.stop();
+  rehearsal = null;
+  loading = null;
+  started = true;
+  owed = 0;
   menu.hide();
+}
+
+/** How far everyone is. Alone, only this computer has anything to load. */
+const progress = (mine: number): Loaded[] => {
+  const others = session && session.kind !== 'solo' ? session.room.loading : null;
+  return state.players.map((p) => (p.id === ME ? mine : others?.[p.id] ?? 'computer'));
+};
+
+/** Loads a little more, and begins once nobody has to be waited for. */
+function load(dt: number) {
+  loading!.work();
+  const { share } = loading!;
+  if (session?.kind === 'host') session.room.wait(share, dt);
+  if (session?.kind === 'guest') session.room.load(share);
+  if (share === 1 && !(session && session.kind !== 'solo' && session.room.loading)) enter();
+  else menu.loaded(progress(share), ME);
 }
 
 // ---------------------------------------------------------------- playing with friends
@@ -112,6 +155,7 @@ function leave(problem = '') {
   if (session?.kind === 'host') { session.room.close(); session.door.close(); }
   if (session?.kind === 'guest') session.room.close();
   session = null;
+  loading = null;
   started = false;
   menu.home('', problem);
 }
@@ -137,6 +181,9 @@ async function host(name: string) {
 
 async function join(code: string, name: string, tries = 0) {
   const mine = ++attempt;
+  loading = null;
+  /** Goes down when the match they are coming back to is over. */
+  let back = tries > 0;
   menu.message(tries ? 'Connection lost' : `Joining ${code}`, tries ? 'Trying to get you back into the match.' : 'This takes a few seconds.', tries ? 'Leave' : 'Cancel');
   try {
     const link = await joinRoom(code);
@@ -144,14 +191,14 @@ async function join(code: string, name: string, tries = 0) {
     const room = new GuestRoom(link, name, token);
     session = { kind: 'guest', room, code, name };
     room.onChange = () => {
-      if (!room.lobby!.playing) { started = false; menu.room(room.lobby!, room.mySeat, false, null); }
+      if (!room.lobby!.playing) { started = back = false; loading = null; menu.room(room.lobby!, room.mySeat, false, null); }
     };
     room.onStart = () => begin(room.match!.state, room.match!.me, room.match!.names);
     room.onRefused = (why) => leave(why);
     room.onClose = () => {
       if (mine !== attempt) return;
       // The host may only have had a hiccup, so knock again before giving up.
-      if (started && !finished) void join(code, name, 1);
+      if ((started || loading || back) && !finished) void join(code, name, 1);
       else leave('The room was closed');
     };
   } catch (e) {
@@ -162,7 +209,7 @@ async function join(code: string, name: string, tries = 0) {
 }
 
 const menu = new Menu({
-  solo(skill, warden) { session = { kind: 'solo', skill }; begin(freshGame(warden), 0, null); },
+  solo(skill, warden, size) { session = { kind: 'solo', skill }; begin(freshGame(warden, size), 0, null); },
   host: (name) => void host(name),
   join: (code, name) => void join(code, name),
   leave: () => leave(),
@@ -170,6 +217,7 @@ const menu = new Menu({
   warden(id) { if (session && session.kind !== 'solo') session.room.chooseWarden(id); },
   remove(seat) { if (session?.kind === 'host') session.room.remove(seat); },
   set(options) { if (session?.kind === 'host') session.room.set(options); },
+  resize(size) { if (session?.kind === 'host') session.room.resize(size); },
   start() {
     if (session?.kind !== 'host') return;
     session.room.start();
@@ -184,15 +232,33 @@ addEventListener('pagehide', () => {
 });
 
 setInterval(() => {
-  if (session?.kind === 'host') session.room.sweep();
+  // A computer that is loading can be too busy to answer for a while.
+  if (session?.kind === 'host') session.room.sweep(Date.now(), session.room.loading ? 30_000 : undefined);
   if (session?.kind !== 'guest') return;
   session.room.ping();
-  if (started && !finished && Date.now() - session.room.heard > 6000) session.room.close(), void join(session.code, session.name, 1);
+  if ((started || loading) && !finished && Date.now() - session.room.heard > (loading ? 20_000 : 6000)) {
+    session.room.close();
+    session.room.heard = Date.now(); // gives this attempt as long before the next one
+    void join(session.code, session.name, 1);
+  }
 }, 1000);
 
 // ---------------------------------------------------------------- input
 
 const mouse = { x: 0, y: 0, over: false };
+/** What an ability would be aimed at right now. */
+const pointer = (): Pointer | null => {
+  const at = view.groundAt(mouse.x, mouse.y);
+  // Yourself too, for what is meant for a friend.
+  return at && { at, unit: view.unitAt(mouse.x, mouse.y, () => true)?.id ?? null };
+};
+const press = (spell: Slot) => {
+  const p = state.players[ME];
+  const a = wardenOf(p.warden).abilities[spell];
+  if (placing) place(null);
+  endBox();
+  aim.press(spell, a, p.spells[spell] > 0 && p.cooldowns[spell] <= 0 && p.mana >= a.mana && isAlive(heroOf(state, ME)), state, ME, pointer());
+};
 /** Where the left button went down, while it is held. */
 let drag: { x: number; y: number; pointer: number } | null = null;
 /** Moving less than this many pixels is a click. */
@@ -226,7 +292,10 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointermove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.over = true; });
 canvas.addEventListener('pointerleave', () => { mouse.over = false; });
 canvas.addEventListener('pointerdown', (e) => {
+  mouse.x = e.clientX;
+  mouse.y = e.clientY;
   if (e.button === 0) {
+    if (aim.click(state, ME, pointer())) return;
     if (placing) {
       const at = view.groundAt(e.clientX, e.clientY);
       if (!at) return;
@@ -241,7 +310,7 @@ canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     return;
   }
-  if (e.button !== 2) return;
+  if (e.button !== 2 || aim.cancel()) return;
   if (placing) return place(null);
   const p = view.pick(e.clientX, e.clientY);
   if (!p) return;
@@ -270,7 +339,11 @@ let holdB = 0;
 
 const held = new Set<string>();
 addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey || e.altKey || !started) return;
+  if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey || !started) return;
+  // By itself Alt would open the browser's menu.
+  if (!e.repeat) altTap.down(e.key);
+  if (e.key === 'Alt') { e.preventDefault(); return; }
+  if (e.altKey) { if (!SPELL_KEYS.includes(e.code.replace('Key', ''))) return; e.preventDefault(); }
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
   held.add(e.code);
   if (e.repeat) return;
@@ -285,17 +358,15 @@ addEventListener('keydown', (e) => {
   else if (upgrade) send({ player: ME, type: 'upgrade', kind: upgrade });
   else if (spell) {
     if (e.shiftKey) send({ player: ME, type: 'learn', spell });
-    else {
-      const at = view.groundAt(mouse.x, mouse.y);
-      if (at) send({ player: ME, type: 'cast', spell, x: at.x, z: at.z });
-    }
+    else press(spell);
   } else if (key === 'B') {
     holdB = window.setTimeout(() => { holdB = 0; send({ player: ME, type: 'recall' }); }, HOLD_MS);
   }
+  else if (key === 'A' && RULES.asksToAttack) send({ player: ME, type: 'auto', on: !state.players[ME].auto });
   else if (key === 'S') send({ player: ME, type: 'stop' });
   else if (key === 'H') hud.toggleHelp();
   else if (key === 'Space') following = true;
-  else if (key === 'Escape') { place(null); endBox(); selected = null; crew.clear(); }
+  else if (key === 'Escape') { aim.cancel(); place(null); endBox(); selected = null; crew.clear(); }
   else if (site && key === 'L' && (site.owner === ME || (site.kind === 'mercs' && site.team === TEAM))) hud.switchLane(site);
   else if (site?.team === TEAM && site.kind === 'mercs' && MERCS[TRAIN_KEYS.indexOf(key)]) send({ player: ME, type: 'hire', building: site.id, unit: MERCS[TRAIN_KEYS.indexOf(key)] });
   else if (site?.team === TEAM && site.kind === 'raiders' && TRAIN_KEYS.includes(key)) {
@@ -309,12 +380,16 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('keyup', (e) => {
   held.delete(e.code);
+  if (e.key === 'Alt') e.preventDefault();
+  if (altTap.up(e.key) && started) attackRange.on = !attackRange.on;
+  const spell = SLOTS[SPELL_KEYS.indexOf(e.code.replace('Key', ''))];
+  if (spell && started) aim.release(spell, state, ME, pointer());
   if (e.code !== 'KeyB' || !holdB) return;
   clearTimeout(holdB);
   holdB = 0;
   send({ player: ME, type: 'trainWorker' });
 });
-addEventListener('blur', () => { held.clear(); endBox(); clearTimeout(holdB); holdB = 0; });
+addEventListener('blur', () => { held.clear(); aim.cancel(); altTap.clean = false; endBox(); clearTimeout(holdB); holdB = 0; });
 addEventListener('resize', () => view.resize());
 
 // ---------------------------------------------------------------- loop
@@ -338,6 +413,7 @@ function tick() {
 function afterStep() {
   view.sync(state);
   for (const e of state.events) {
+    if (e.type === 'xp' && e.player === ME) hud.float(`+${e.amount} experience`, 'xp', view.toScreen(e, 9));
     if (e.type === 'gem' && e.team === TEAM) hud.float(`+${e.amount} gem${e.amount === 1 ? '' : 's'}`, 'gem', view.toScreen(e, 5));
     if (e.type === 'deliver' && e.team === TEAM && e.amount >= 1) hud.float(`+${Math.floor(e.amount)} ${e.res}`, e.res, view.toScreen(e, 3));
     if (e.type === 'refused' && e.player === ME) hud.note(e.reason);
@@ -350,7 +426,7 @@ function afterStep() {
       hud.note(e.team === TEAM ? `Your team took a ${what}` : e.team !== 'neutral' ? `The enemy took a ${what}` : e.from === TEAM ? `Your ${what} was broken and is neutral again` : `An enemy ${what} is neutral again`);
     } else if (e.type === 'claimed') hud.note(e.team === TEAM ? 'Your team claimed a halfway wizard tower' : e.team !== 'neutral' ? 'The enemy claimed a halfway wizard tower' : e.from === TEAM ? 'Your halfway wizard tower has fallen. It can be claimed again' : 'The enemy lost a halfway wizard tower. Go and claim it');
     if (e.type === 'death') {
-      if (e.kind === 'hero') hud.note(e.owner === ME ? 'You have fallen' : e.team === TEAM ? 'Your teammate has fallen' : 'An enemy warden has fallen');
+      if (e.kind === 'hero') hud.note(e.owner === ME ? 'You have fallen' : e.team === TEAM ? state.players.filter((p) => p.team === TEAM).length > 2 ? 'A teammate has fallen' : 'Your teammate has fallen' : 'An enemy warden has fallen');
       else if (e.kind in BUILDINGS) hud.note(`${e.team === TEAM ? 'Your team lost a' : 'Enemy'} ${BUILDINGS[e.kind as BuildingKind].name.toLowerCase()}${e.team === TEAM ? '' : ' destroyed'}`);
     }
   }
@@ -361,6 +437,7 @@ function afterStep() {
     finished = true;
     crew.clear();
     endBox();
+    aim.cancel();
     place(null);
     const html = hud.result(state);
     if (session?.kind === 'host') {
@@ -386,6 +463,8 @@ function draw(blend: number, dt: number) {
     const at = mouse.over ? view.groundAt(mouse.x, mouse.y) : null;
     view.showGhost(placing, at ?? undefined, !!at && !placementProblem(state, TEAM, placing, at));
   }
+  aim.plays = started && !finished;
+  aim.draw(state, ME, started && !finished ? pointer() : null, (id) => view.position(id));
   view.showSpots(state, placing);
   view.showHover(mouse.over && !placing ? view.pick(mouse.x, mouse.y) : null, state);
   view.showCrew(crew);
@@ -394,8 +473,7 @@ function draw(blend: number, dt: number) {
 }
 
 view.sync(state);
-if (location.hash === '#test') {
-  // Automated checks step the game by hand instead of running it in real time.
+if (byHand) {
   Object.assign(window, { titans: { get state() { return state; }, view, tick, draw, send } });
   draw(1, 1);
 } else {
@@ -406,6 +484,7 @@ if (location.hash === '#test') {
     const online = session !== null && session.kind !== 'solo';
     const dt = Math.min(online ? 2 : 0.1, Math.max(0, (now - last) / 1000));
     last = now;
+    if (loading) load(dt);
     if (started && !finished) owed += dt;
     while (owed >= DT && started && !finished) {
       owed -= DT;
@@ -413,15 +492,14 @@ if (location.hash === '#test') {
     }
   };
   let drawn = performance.now();
-  let rehearsal: Rehearsal | null = null;
   // It borrows the colors of the ground, but the board itself stays where it is.
-  if (!started) rehearsal = new Rehearsal(view.renderer, canvas, { group: new Group(), colorAt: (p) => terrain.colorAt(p) });
+  rehearsal = new Rehearsal(view.renderer, canvas, { group: new Group(), colorAt: (p) => terrain.colorAt(p) });
   const frame = () => {
     pump();
-    if (rehearsal && started) rehearsal.stop();
-    if (rehearsal && (started || !rehearsal.next())) rehearsal = null;
-    view.patient = !!rehearsal;
     const now = performance.now();
+    if (loading) { drawn = now; return void requestAnimationFrame(frame); }
+    if (rehearsal && !rehearsal.next()) rehearsal = null;
+    view.patient = !!rehearsal;
     draw(started ? Math.min(1, owed / DT) : 1, Math.min(0.1, (now - drawn) / 1000));
     drawn = now;
     requestAnimationFrame(frame);
@@ -429,5 +507,5 @@ if (location.hash === '#test') {
   requestAnimationFrame(frame);
   // Browsers stop drawing hidden tabs. A worker's timer keeps an online match going for everyone else.
   const metronome = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 50)'], { type: 'text/javascript' })));
-  metronome.onmessage = () => { if (document.hidden && session && session.kind !== 'solo') pump(); };
+  metronome.onmessage = () => { if (document.hidden && (loading || (session && session.kind !== 'solo'))) pump(); };
 }

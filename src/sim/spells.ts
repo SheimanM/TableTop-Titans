@@ -3,13 +3,13 @@
 
 import { DT, HERO, REVEAL_SECONDS, counter, isBoss } from './balance';
 import {
-  addUnit, approach, blow, face, fight, heroOf, isAlive, isBuilding, nearestEnemy, radiusOf, setOrder, statsOf, strike, targetById, unitById,
-  type GameState, type Player, type Unit,
+  addUnit, approach, blow, face, fight, heroOf, isAlive, isBuilding, isSoldier, nearestEnemy, radiusOf, setOrder, statsOf, strike, targetById, unitById,
+  type Building, type GameState, type Player, type Unit,
 } from './game';
 import { HALF, dist, type Point } from './map';
 import { isBlocked, nearestFree } from './nav';
 import { canSee } from './sight';
-import { PET_GROWTH, wardenOf, type Ability, type Boost, type FxKind, type Hit, type Shape, type Slot } from './wardens';
+import { PET_GROWTH, RULES, wardenOf, type Ability, type Boost, type FxKind, type Hit, SLOTS, type Shape, type Slot } from './wardens';
 
 const PUSH_SPEED = 45;
 /** How far lightning and spirits leap to the next enemy. */
@@ -37,7 +37,7 @@ export function give(u: Unit, kind: FxKind, seconds: number, strength = 1, by = 
 
 /** One tick of everything at work on a unit. */
 export function runFx(u: Unit) {
-  if (u.fx.regen) heal(u, u.fx.regen.power * DT);
+  if (u.fx.regen) mend(u, u.fx.regen.power * DT);
   for (const k of Object.keys(u.fx) as FxKind[]) {
     u.fx[k]!.left -= DT;
     if (u.fx[k]!.left > 1e-9) continue;
@@ -47,45 +47,171 @@ export function runFx(u: Unit) {
 }
 
 /** A shield takes damage first. Returns what gets through. A killing blow ignores it. */
-export function soak(u: Unit, damage: number): number {
+export function soak(u: Unit, damage: number, s?: GameState, from?: Unit | Building): number {
   const shield = u.fx.shield;
-  if (!shield || damage === Infinity) return damage;
+  if (damage === Infinity) return damage;
+  if (!shield) return chip(u, damage);
   const taken = Math.min(shield.power, damage);
+  if (s && shield.by) { // someone keeps what it blocks
+    const p = s.players.find((o) => o.heroId === shield.by);
+    if (p) p.kept = Math.min(KEPT_MOST, p.kept + taken);
+  }
+  if (u.fx.rime && from && !isBuilding(from) && !has(from, 'thawed') && dist(u, from) - radiusOf(u) - radiusOf(from) < 4) {
+    give(from, 'root', u.fx.rime.power);
+    give(from, 'thawed', 2.5);
+  }
   shield.power -= taken;
-  if (shield.power <= 1e-9) delete u.fx.shield;
+  if (shield.power <= 1e-9) { delete u.fx.shield; delete u.fx.rime; }
+  return chip(u, damage - taken);
+}
+/** Armor is worn off after any shield. */
+function chip(u: Unit, damage: number): number {
+  const { plate } = u.fx;
+  if (!plate) return damage;
+  const taken = Math.min(plate.power, damage);
+  plate.power -= taken;
+  if (plate.power <= 1e-9) delete u.fx.plate;
   return damage - taken;
 }
 
-const heal = (u: Unit, amount: number) => { u.hp = Math.min(u.maxHp, u.hp + amount); };
+/** All healing goes through here except the fountain's. */
+export const mend = (u: Unit, amount: number) => { u.hp = Math.min(u.maxHp, u.hp + amount * (1 - power(u, 'blight'))); };
+/** The most that can be saved up. */
+const KEPT_MOST = 250;
+const STACKS = 3;
+/** What the ability that spends it does on top, with what a player has saved up. */
+export function saved(p: Player): number {
+  const from = SLOTS.find((k) => abilityOf(p, k).keeps === 'stacks');
+  return from ? (p.kept / STACKS) * (abilityOf(p, from).boost!.heal![Math.max(1, p.spells[from]) - 1]) : p.kept;
+}
+/** Armor has no time limit, so it gets one longer than any fight. */
+const AGES = 900;
 
-function boost(u: Unit, b: Boost, rank: number) {
+function boost(u: Unit, b: Boost, rank: number, by = 0) {
   if (b.immune) give(u, 'immune', b.seconds);
-  if (b.heal) heal(u, b.heal[rank - 1]);
-  if (b.shield) give(u, 'shield', b.seconds, b.shield[rank - 1]);
+  if (b.heal) mend(u, b.heal[rank - 1]);
+  if (b.shield) give(u, 'shield', b.seconds, b.shield[rank - 1], by);
+  if (b.plate) u.fx.plate = { left: AGES, power: Math.min(b.plate.each[rank - 1] * b.plate.most, power(u, 'plate') + b.plate.each[rank - 1]), by };
+  if (b.rime) give(u, 'rime', b.seconds, b.rime[rank - 1]);
+  if (b.gale) give(u, 'gale', b.seconds, b.gale);
   if (b.regen) give(u, 'regen', b.seconds, b.regen[rank - 1]);
   for (const k of ['speed', 'rage', 'frenzy', 'tough', 'leech'] as const) if (b[k]) give(u, k, b.seconds, b[k]);
   if (b.hidden) { give(u, 'hidden', b.seconds); u.revealed = 0; }
 }
 
 /** `from` is the middle of the blast, or the caster: pushes go away from it and pulls towards it. */
-function applyHit(s: GameState, by: Unit, t: Unit, hit: Hit, rank: number, from: Point) {
+function applyHit(s: GameState, by: Unit, t: Unit, hit: Hit, rank: number, from: Point, scale = 1, extra = 0) {
   const i = rank - 1;
-  const damage = (hit.damage?.[i] ?? 0) * counter('hero', t.kind) + (hit.share ?? 0) * t.maxHp + (hit.missing?.[i] ?? 0) * (t.maxHp - t.hp);
+  const near = hit.falloff && Math.min(1, Math.max(0, dist(by, t) - radiusOf(by) - radiusOf(t)) / hit.falloff.over);
+  if (hit.falloff) scale *= hit.falloff.near + (hit.falloff.far - hit.falloff.near) * near!;
+  const damage = ((hit.damage?.[i] ?? 0) * counter('hero', t.kind) + (hit.share ?? 0) * t.maxHp + (hit.missing?.[i] ?? 0) * (t.maxHp - t.hp)) * scale + extra;
   // The killing blow ignores armor.
   if (hit.below && t.hp < t.maxHp * hit.below) blow(by, t, Infinity);
   else if (hit.dooms) give(t, 'doom', hit.dooms, damage, by.id);
   else if (damage) strike(s, by, t, damage, false, hit.drain);
-  if (hit.stun) give(t, 'stun', hit.stun[i], 1, by.id);
+  if (hit.stun && (!hit.kindled || t.fx.burn?.by === by.id)) give(t, 'stun', hit.stun[i], 1, by.id);
+  if (hit.blight) give(t, 'blight', hit.blight.seconds, hit.blight.by);
+  if (hit.tie) tie(s, by, t, hit.tie);
+  if (hit.collects && t.fx.marked?.by === by.id) {
+    delete t.fx.marked;
+    s.players[by.owner!].cooldowns[hit.collects] = 0;
+  }
+  if (hit.marks && t.kind === 'hero') give(t, 'marked', hit.marks, 1, by.id);
+  if (damage && by.warden && wardenOf(by.warden).embers) ember(s, by, t);
   if (hit.root) give(t, 'root', hit.root[i]);
   if (hit.silence) give(t, 'silence', hit.silence[i]);
   if (hit.slow) give(t, 'slow', hit.slow.seconds, hit.slow.by);
-  if (hit.weak) give(t, 'weak', hit.weak.seconds, hit.weak.by);
+  if (hit.weak) give(t, 'weak', hit.weak.seconds, hit.weak.by, by.id);
   if (hit.burn) give(t, 'burn', hit.burn.seconds, hit.burn.each[i], by.id);
   if (!hit.push || isBoss(t.kind) || !statsOf(t).speed || has(t, 'immune')) return;
   const d = dist(from, t);
   const away = hit.push > 0 ? 1 : -1;
   const left = away > 0 ? hit.push : Math.min(-hit.push, d - (from === by ? radiusOf(by) + radiusOf(t) + 0.5 : 0));
   if (left > 0.1 && d > 0.01) t.dash = { x: ((t.x - from.x) / d) * away, z: ((t.z - from.z) / d) * away, left, speed: PUSH_SPEED, land: null };
+}
+
+function tie(s: GameState, by: Unit, t: Unit, { share, seconds, reach }: NonNullable<Hit['tie']>) {
+  const other = foesOf(s, by).filter((o) => o !== t && dist(o, t) < reach && canSee(s, by.team, o))
+    .sort((a, b) => Number(b.kind === 'hero') - Number(a.kind === 'hero') || dist(a, t) - dist(b, t))[0];
+  if (!other) return;
+  t.fx.tie = { left: seconds, power: share, by: other.id };
+  other.fx.tie = { left: seconds, power: share, by: t.id };
+}
+
+/** One more hit by someone whose third one erupts. */
+export function ember(s: GameState, by: Unit, t: Unit) {
+  const e = wardenOf(by.warden!).embers!;
+  const n = power(t, 'ember') + 1;
+  if (n < 3) { t.fx.ember = { left: 4, power: n, by: by.id }; return; }
+  delete t.fx.ember;
+  const damage = e.base + e.each * s.players[by.owner!].level;
+  for (const o of inside(foesOf(s, by), t, e.radius)) strike(s, by, o, damage * counter('hero', o.kind), false);
+  s.events.push({ type: 'erupt', x: t.x, z: t.z, radius: e.radius });
+}
+
+/** Times the damage for whoever strikes someone in the back. */
+export function fromBehind(by: Unit | Building, t: Unit): number {
+  const extra = !isBuilding(by) && by.warden ? wardenOf(by.warden).backstab : undefined;
+  if (!extra) return 1;
+  const d = dist(by, t);
+  return d > 0.01 && ((by.x - t.x) * Math.sin(t.facing) + (by.z - t.z) * Math.cos(t.facing)) / d < -0.5 ? 1 + extra : 1;
+}
+
+/** Whether the wind of an enemy of `team` blows here. */
+export const galeAt = (s: GameState, team: Unit['team'], at: Point) =>
+  s.units.some((u) => u.fx.gale && u.team !== team && isAlive(u) && dist(u, at) < u.fx.gale.power);
+
+// Walls are zones that lie along `turn`.
+const THICK = 1.2;
+interface Wall { a: Point; b: Point; dx: number; dz: number; /** Who raised it, and walks through. */ by: number }
+function wallsOf(s: GameState): Wall[] {
+  const out: Wall[] = [];
+  for (const z of s.zones) {
+    const { wall, shape } = abilityOf(s.players[z.player], z.slot);
+    if (!wall || shape?.kind !== 'line') continue;
+    const [dx, dz, half] = [Math.sin(z.turn), Math.cos(z.turn), (shape.range - wall.from) / 2];
+    out.push({ a: { x: z.x - dx * half, z: z.z - dz * half }, b: { x: z.x + dx * half, z: z.z + dz * half }, dx, dz, by: z.by });
+  }
+  return out;
+}
+const flies = (u: Unit, s: GameState) => !!u.dash && !!leapOf(s, u);
+const across = (p: Point, q: Point, w: Wall) => {
+  const side = (o: Point) => (o.x - w.a.x) * w.dz - (o.z - w.a.z) * w.dx;
+  const [n, m] = [side(p), side(q)];
+  if (n * m >= 0) return false;
+  const t = n / (n - m);
+  const along = (p.x + (q.x - p.x) * t - w.a.x) * w.dx + (p.z + (q.z - p.z) * t - w.a.z) * w.dz;
+  return along > -0.3 && along < dist(w.a, w.b) + 0.3;
+};
+/** Where to walk first when a wall stands between someone and where they are going, or null. */
+export function aroundWalls(s: GameState, u: Unit, to: Point): Point | null {
+  if (!s.zones.length) return null;
+  for (const w of wallsOf(s)) {
+    if (w.by === u.id || !across(u, to, w)) continue;
+    const out = THICK + radiusOf(u) * 0.8 + 0.4;
+    const ends = [{ x: w.a.x - w.dx * out, z: w.a.z - w.dz * out }, { x: w.b.x + w.dx * out, z: w.b.z + w.dz * out }].filter((e) => !isBlocked(e));
+    return ends.sort((e, f) => dist(u, e) + dist(e, to) - dist(u, f) - dist(f, to))[0] ?? null;
+  }
+  return null;
+}
+const pushedOff = (w: Wall, u: Unit, at: Point): Point | null => {
+  const need = THICK + radiusOf(u) * 0.8;
+  const along = Math.max(0, Math.min(dist(w.a, w.b), (at.x - w.a.x) * w.dx + (at.z - w.a.z) * w.dz));
+  const near = { x: w.a.x + w.dx * along, z: w.a.z + w.dz * along };
+  const d = dist(near, at);
+  if (d >= need) return null;
+  const [x, z] = d > 0.01 ? [(at.x - near.x) / d, (at.z - near.z) / d] : u.id % 2 ? [w.dz, -w.dx] : [-w.dz, w.dx];
+  return { x: near.x + x * need, z: near.z + z * need };
+};
+/** Whether a dash runs into a wall here. One that starts inside may leave. */
+export const atWall = (s: GameState, u: Unit, at: Point) => s.zones.length > 0 && wallsOf(s).some((w) => w.by !== u.id && across(u, at, w));
+export function keepOffWalls(s: GameState) {
+  if (!s.zones.length) return;
+  for (const w of wallsOf(s)) for (const u of s.units) {
+    if (w.by === u.id || !isAlive(u) || !statsOf(u).speed || flies(u, s)) continue;
+    const at = pushedOff(w, u, u);
+    if (at && !isBlocked(at)) { u.x = at.x; u.z = at.z; }
+  }
 }
 
 /** Burning goes on wherever the one who lit it is, and so does the wait for lightning. */
@@ -164,7 +290,12 @@ export function shapeHits(s: GameState, hero: Unit, shape: Shape, aim: Point): U
 
 /** Gathering an ability that is about to leave their hands. They stand still for it. */
 export const isWindingUp = (s: GameState, u: Unit) =>
-  s.shots.some((m) => m.by === u.id && m.wait > 0) || (u.kind === 'hero' && s.players[u.owner!].busy?.prey != null);
+  !walksOn(s, u) && (s.shots.some((m) => m.by === u.id && m.wait > 0) || (u.kind === 'hero' && s.players[u.owner!].busy?.prey != null));
+/** Whether they are in the middle of an ability that lets them walk. */
+const walksOn = (s: GameState, u: Unit) => {
+  const p = RULES.standStill && u.kind === 'hero' ? s.players[u.owner!] : null;
+  return !!p?.busy && abilityOf(p, p.busy.slot).kind === 'instant';
+};
 
 /** Three swings and a bash, each where they face by then. A stunned arm hits nobody. */
 function runCombo(s: GameState, p: Player, a: Ability, rank: number) {
@@ -251,15 +382,26 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   if (hero.dash) return;
   if (has(hero, 'stun')) return refuse('Stunned');
   if (has(hero, 'silence')) return refuse('Silenced');
-  if (has(hero, 'root') && (a.dash || a.blink || a.leap || a.behind || a.pounce)) return refuse('Something holds your feet');
+  if (slowed(hero) && moving(a)) return refuse('You can\'t do that while slowed');
+  if (has(hero, 'root') && moving(a)) return refuse('Something holds your feet');
   if (p.cooldowns[slot] > 0) return refuse(`${a.name} is not ready`);
   if (p.mana < a.mana) return refuse('Not enough mana');
+  if (a.health && hero.hp <= a.health) return refuse('Not enough health');
   const pounced = a.pounce && pouncedOn(s, hero, a.pounce.reach);
   const chosen = a.pounce ? (pounced ? [pounced] : []) : shape && (shape.kind === 'one' || a.hit?.dooms) ? shapeHits(s, hero, shape, aim) : null;
   if (chosen && !chosen.length) return refuse(shape!.kind === 'one' ? 'No enemy there in reach' : 'No enemy close enough');
   const friend = typeof a.gives === 'object' && 'friend' in a.gives ? aimedFriend(s, hero, aim, a.gives.friend) : null;
 
+  // An attack always runs to its end as well.
+  if (hero.swing) { p.next = { slot, x: aim.x, z: aim.z }; return; }
+
+  const { facing } = hero;
+  const walking = RULES.standStill && a.kind === 'instant' && hero.order.kind === 'move';
   p.mana -= a.mana;
+  if (a.health) hero.hp -= a.health;
+  let extra = a.spends ? saved(p) : 0;
+  if (a.spends) p.kept = 0;
+  if (a.drops && hero.fx.honed) { extra += a.hit!.damage![rank - 1] * hero.fx.honed.power; delete hero.fx.honed; }
   p.cooldowns[slot] = a.cooldown[rank - 1];
   p.busy = { slot, left: a.takes, prey: a.bites ? chosen![0].id : null };
   if (friend !== hero && a.gives !== 'self') face(hero, ((shape?.kind === 'one' || a.pounce) && chosen?.[0]) || friend || aim);
@@ -271,6 +413,7 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   s.events.push({ type: 'cast', player: p.id, spell: slot, rank, x: hero.x, z: hero.z, facing: hero.facing, to: { x: to.x, z: to.z } });
 
   const made = { by: hero.id, player: p.id, slot, rank };
+  if (a.eats) swallow(s, hero, a.eats, rank);
   const moves = !!(a.dash || a.blink);
   // Those that strike where they land stop at the pointer. The others always go all the way.
   const lands = shape?.kind === 'nova' && !shape.start;
@@ -285,14 +428,14 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
       for (let i = 0; i < count; i++) {
         const turn = count > 1 ? (i / (count - 1) - 0.5) * arc : 0;
         const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
-        s.shots.push({ id: s.nextId++, ...made, x: hero.x, z: hero.z, dx: dx * cos + dz * sin, dz: dz * cos - dx * sin, left: shape.kind === 'nova' ? far : shape.range, wait: a.windup ?? 0, hit: [] });
+        s.shots.push({ id: s.nextId++, ...made, x: hero.x, z: hero.z, dx: dx * cos + dz * sin, dz: dz * cos - dx * sin, left: shape.kind === 'nova' ? far : shape.range, wait: a.windup ?? 0, hit: [], extra });
       }
     } else if (shape.kind === 'one' && shape.speed) {
       const [dx, dz] = aheadOf(hero, chosen![0]);
-      s.shots.push({ id: s.nextId++, ...made, x: hero.x, z: hero.z, dx, dz, left: CHASE, wait: a.windup ?? 0, hit: [chosen![0].id] });
+      s.shots.push({ id: s.nextId++, ...made, x: hero.x, z: hero.z, dx, dz, left: CHASE, wait: a.windup ?? 0, hit: [chosen![0].id], extra });
     } else if (shape.kind === 'area') {
       const at = a.leap ? nearestFree(reachTo(hero, aim, shape.range)) : reachTo(hero, aim, shape.range);
-      s.zones.push({ id: s.nextId++, ...made, x: at.x, z: at.z, lands: true, left: shape.delay, wait: 0 });
+      s.zones.push({ id: s.nextId++, ...made, x: at.x, z: at.z, lands: true, left: shape.delay, wait: 0, turn: 0, tail: false });
       if (a.leap) {
         const d = dist(hero, at);
         hero.dash = { x: d > 0.01 ? (at.x - hero.x) / d : 0, z: d > 0.01 ? (at.z - hero.z) / d : 0, speed: d / (shape.delay - a.leap), left: d, land: null };
@@ -308,13 +451,16 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   }
   if (a.boost) {
     if (a.gives === 'self') boost(hero, a.boost, rank);
-    else if (friend) boost(friend, a.boost, rank);
+    else if (friend) {
+      boost(friend, a.boost, rank, a.keeps === 'blocked' ? hero.id : 0);
+      if (a.keeps === 'stacks') p.kept = Math.min(STACKS, p.kept + 1);
+    }
     else if (typeof a.gives === 'object' && 'friends' in a.gives) for (const o of friendsNear(s, hero, hero, a.gives.friends)) boost(o, a.boost, rank);
   }
   // What comes down first lies there from then on. See runZones().
   if (a.zone && shape?.kind !== 'area') {
     const at = a.zone.range ? reachTo(hero, aim, a.zone.range) : start;
-    s.zones.push({ id: s.nextId++, ...made, x: at.x, z: at.z, lands: !!a.zone.after, left: a.zone.after ?? a.zone.seconds, wait: 0 });
+    s.zones.push({ id: s.nextId++, ...made, x: at.x, z: at.z, lands: !!a.zone.after, left: a.zone.after ?? a.zone.seconds, wait: 0, turn: 0, tail: false });
   }
   // With a windup they set off when that is over. See runShots().
   const [ax, az] = a.sidestep && dist(hero, aim) > 0.01 ? aheadOf(hero, aim) : [Math.sin(hero.facing), Math.cos(hero.facing)];
@@ -335,6 +481,34 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
     setOrder(hero, { kind: 'attack', target: prey.id });
   }
   if (a.summon) callPets(s, hero, a.summon, rank);
+  // In mid-stride only the upper body takes part.
+  if (walking) hero.facing = facing;
+}
+
+/** Slowed in a way that keeps their feet on the ground. */
+const slowed = (u: Unit) => RULES.slowsHold && has(u, 'slow');
+/** Whether they stand still because of the ability they are in the middle of. */
+export const isCasting = (s: GameState, u: Unit) => {
+  const p = RULES.standStill && u.kind === 'hero' ? s.players[u.owner!] : null;
+  if (!p?.busy) return false;
+  const a = abilityOf(p, p.busy.slot);
+  return a.kind !== 'instant' && !a.roams && a.takes - p.busy.left < (a.frees ?? Infinity) - 1e-9;
+};
+const moving = (a: Ability) => !!(a.dash || a.blink || a.leap || a.behind || a.pounce);
+/** Whether they have what it costs, with some health to spare for computer players. */
+export const canPay = (p: Player, hero: Unit, a: Ability, spare = 0) => p.mana >= a.mana && (!a.health || hero.hp > a.health + spare) && !(slowed(hero) && moving(a)) && (!a.recoil || hero.hp > hero.maxHp * (a.recoil + 0.1));
+
+/** Whom Hookmaw would eat: a soldier of his own team, so that enemies can keep him hungry. */
+export const mealOf = (s: GameState, hero: Unit, reach: number): Unit | undefined =>
+  s.units.filter((o) => o.team === hero.team && isAlive(o) && isSoldier(o) && dist(o, hero) - radiusOf(o) - HERO.radius < reach).sort((a, b) => dist(a, hero) - dist(b, hero))[0];
+
+/** That soldier is gone, and whoever ate it is healthier. */
+function swallow(s: GameState, hero: Unit, { reach, heal }: NonNullable<Ability['eats']>, rank: number) {
+  const prey = mealOf(s, hero, reach);
+  if (!prey) return;
+  face(hero, prey);
+  blow(hero, prey, Infinity);
+  mend(hero, heal[rank - 1]);
 }
 
 /** They appear around the caster. */
@@ -406,13 +580,13 @@ function hunt(s: GameState, hero: Unit, m: GameState['shots'][number], speed: nu
 export function runShots(s: GameState) {
   runBurns(s);
   s.shots = s.shots.filter((m) => {
-    const { shape, hit, dash } = abilityOf(s.players[m.player], m.slot);
+    const { shape, hit, dash, drops, wall, kind } = abilityOf(s.players[m.player], m.slot);
     const hero = unitById(s, m.by);
     if (!hit || !hero) return false;
     if (m.wait > 0) {
       if (!isAlive(hero)) return false;
-      m.x = hero.x;
-      m.z = hero.z;
+      // Whoever walks on leaves it behind: it comes from where it was called, which is also where its warning lies.
+      if (!RULES.standStill || kind !== 'instant') [m.x, m.z] = [hero.x, hero.z];
       m.wait -= DT;
       if (m.wait > 1e-9) return true;
       m.wait = 0;
@@ -422,7 +596,12 @@ export function runShots(s: GameState) {
       }
       s.events.push({ type: 'boom', player: m.player, spell: m.slot, x: m.x, z: m.z });
       if (shape?.kind === 'arc' || shape?.kind === 'line' || shape?.kind === 'nova') for (const o of shapeHits(s, hero, shape, { x: m.x + m.dx, z: m.z + m.dz })) applyHit(s, hero, o, hit, m.rank, hero);
+      if (wall && shape?.kind === 'line') {
+        const middle = (wall.from + shape.range) / 2;
+        s.zones.push({ id: s.nextId++, by: m.by, player: m.player, slot: m.slot, rank: m.rank, x: m.x + m.dx * middle, z: m.z + m.dz * middle, lands: false, left: wall.seconds, wait: 0, tail: false, turn: Math.atan2(m.dx, m.dz) });
+      }
     }
+    if ((shape?.kind === 'shot' || (shape?.kind === 'one' && shape.speed)) && galeAt(s, hero.team, m)) return false;
     if (shape?.kind === 'one' && shape.speed) return hunt(s, hero, m, shape.speed, shape.jumps ?? 0, hit);
     if (shape?.kind !== 'shot') return false;
     const go = Math.min(m.left, shape.speed * DT);
@@ -430,27 +609,59 @@ export function runShots(s: GameState) {
       .filter(({ o, ahead, off, r }) => ahead > -r && ahead - r < go && off - r < shape.width / 2 && !m.hit.includes(o.id))
       .sort((a, b) => a.ahead - b.ahead);
     for (const { o } of shape.pierce ? met : met.slice(0, 1)) {
-      applyHit(s, hero, o, hit, m.rank, hero);
+      const flown = hit.grows && Math.min(1, (shape.range - m.left) / hit.grows.over);
+      applyHit(s, hero, o, hit, m.rank, hero, hit.grows ? hit.grows.near + (hit.grows.far - hit.grows.near) * flown! : 1, m.extra);
       m.hit.push(o.id);
     }
     if (met.length && !shape.pierce) return false;
     m.x += m.dx * go;
     m.z += m.dz * go;
     m.left -= go;
-    return m.left > 1e-6 && Math.abs(m.x) < HALF && Math.abs(m.z) < HALF;
+    const flies = m.left > 1e-6 && Math.abs(m.x) < HALF && Math.abs(m.z) < HALF;
+    if (!flies && drops) {
+      const at = nearestFree(m);
+      s.zones.push({ id: s.nextId++, by: m.by, player: m.player, slot: m.slot, rank: m.rank, x: at.x, z: at.z, lands: false, left: drops.seconds, wait: 0, turn: 0, tail: false });
+    }
+    return flies;
   });
 }
 
 export function runZones(s: GameState) {
+  const left: GameState['zones'] = [];
+  /** Whom each cloud and its trail have hurt just now, so that nobody takes it twice. */
+  const met = new Set<string>();
   s.zones = s.zones.filter((z) => {
     const a = abilityOf(s.players[z.player], z.slot);
     const hero = unitById(s, z.by);
     if (!hero) return false;
     z.left -= DT;
+    if (z.lands && a.trap) {
+      if (z.left > 1e-9) return true;
+      z.lands = false;
+      z.left = a.trap.seconds;
+      const mine = s.zones.filter((o) => o.player === z.player && o.slot === z.slot && !o.lands);
+      if (mine.length > a.trap.most) mine.sort((o, q) => o.id - q.id)[0].left = 0;
+      return true;
+    }
+    if (a.trap) {
+      const first = inside(foesOf(s, hero), z, a.trap.radius).sort((o, q) => dist(o, z) - dist(q, z))[0];
+      if (!first) return z.left > 1e-9;
+      s.events.push({ type: 'boom', player: z.player, spell: z.slot, x: z.x, z: z.z });
+      applyHit(s, hero, first, a.hit!, z.rank, z);
+      return false;
+    }
+    if (a.wall) return z.left > 1e-9;
+    if (a.drops) {
+      if (isAlive(hero) && dist(hero, z) < a.drops.radius) { s.players[z.player].cooldowns[z.slot] = 0; give(hero, 'honed', 8, a.drops.hones); return false; }
+      return z.left > 1e-9;
+    }
     if (z.lands) {
       if (z.left > 1e-9) return true;
+      const fire = a.fueled && s.zones.some((o) => o.player === z.player && o.slot === a.fueled!.by && !o.lands && dist(o, z) < abilityOf(s.players[z.player], o.slot).zone!.radius) ? a.fueled : null;
+      if (fire) s.events.push({ type: 'erupt', x: z.x, z: z.z, radius: fire.radius });
       s.events.push({ type: 'boom', player: z.player, spell: z.slot, x: z.x, z: z.z });
-      if (a.shape?.kind === 'area' && a.hit) for (const o of inside(foesOf(s, hero), z, a.shape.radius)) applyHit(s, hero, o, a.hit, z.rank, z);
+      if (a.shape?.kind === 'area' && a.hit) for (const o of inside(foesOf(s, hero), z, fire ? fire.radius : a.shape.radius)) applyHit(s, hero, o, a.hit, z.rank, z, fire ? fire.times : 1);
+      if (a.recoil && isAlive(hero)) blow(hero, hero, hero.maxHp * a.recoil);
       if (!a.zone) return false;
       // What it leaves behind begins now.
       z.id = s.nextId++;
@@ -460,19 +671,28 @@ export function runZones(s: GameState) {
       return true;
     }
     if (!a.zone) return false;
-    if (!a.zone.range) {
+    if (!a.zone.range && !z.tail) {
       if (!isAlive(hero)) return false;
       z.x = hero.x;
       z.z = hero.z;
     }
     z.wait -= DT;
+    // Its beat is the cloud's, so that both hurt in the same moment.
+    if (a.trail && !z.tail && !s.zones.concat(left).some((o) => o.tail && o.player === z.player && o.slot === z.slot && dist(o, z) < a.trail!.every))
+      left.push({ ...z, id: s.nextId++, tail: true, left: a.trail.seconds, wait: z.wait <= 1e-9 ? z.wait + a.zone.every : z.wait });
     if (z.wait <= 1e-9) {
       z.wait += a.zone.every;
-      if (a.zone.hit) for (const o of inside(foesOf(s, hero), z, a.zone.radius)) applyHit(s, hero, o, a.zone.hit, z.rank, z);
+      if (a.zone.hit) for (const o of inside(foesOf(s, hero), z, z.tail ? a.trail!.radius : a.zone.radius)) {
+        const once = `${z.player} ${z.slot} ${o.id}`;
+        if (a.trail && met.has(once)) continue;
+        met.add(once);
+        applyHit(s, hero, o, a.zone.hit, z.rank, z);
+      }
       if (a.zone.boost) for (const o of friendsNear(s, hero, z, a.zone.radius)) boost(o, a.zone.boost, z.rank);
     }
     return z.left > 1e-9;
   });
+  s.zones.push(...left);
 }
 
 // ---------------------------------------------------------------- summoned creatures

@@ -9,8 +9,9 @@ import { grassAt } from '../sim/sight';
 import { abilityOf, isWindingUp, power } from '../sim/spells';
 import { buzz, type Spear, type Storm } from './storm';
 import type { Voodoo } from './voodoo';
-import type { FxKind } from '../sim/wardens';
+import { RULES, type FxKind } from '../sim/wardens';
 import type { Queen } from './frost';
+import { EASIER } from './aim';
 import { HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type Bar, type BuildingModel, type UnitModel } from './models';
 import { Blood } from './brawler';
 import { Army } from './army';
@@ -65,8 +66,14 @@ export const QUALITY = [
   { sharpness: 0.7, detail: 0.3, shadows: 1024, lazy: true, samples: 0 },
 ];
 
+/** Right and up on the shadow map, as the sun sees it. */
+const ACROSS = (() => {
+  const right = new THREE.Vector3(0, 1, 0).cross(SUN).normalize();
+  return [right, SUN.clone().cross(right).normalize()];
+})();
+
 const TILT = 0.98; // radians above the horizon
-interface Drawn extends UnitModel { owner: number | null; from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip }
+interface Drawn extends UnitModel { owner: number | null; from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Whether shadows fall on them, see shade(). */ shaded: boolean; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; /** Their body, for clicks. */ radius: number; high: number; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip }
 interface Shot {
   mesh: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; age: number; life: number;
   /** An arrow follows whoever it is meant for. */
@@ -105,10 +112,14 @@ const GHOST = new THREE.MeshBasicMaterial({ color: 0xa8b8ff, transparent: true, 
 const DRENCHED: FxKind[] = ['immune', 'tough', 'speed'];
 const RAGING: FxKind[] = ['rage', 'immune', 'tough', 'frenzy'];
 const BLEEDING: FxKind[] = ['frenzy'];
+/** Bram's burning barrels say enough. */
+const PRIMED: FxKind[] = ['rage', 'frenzy'];
 const WILD: FxKind[] = ['frenzy', 'regen'];
 
 function nextBlow(state: GameState, u: Unit): number | null {
   if (!isAlive(u) || u.dash || 'stun' in u.fx || isWindingUp(state, u)) return null;
+  // It is under way, or there is none.
+  if (RULES.swings && u.warden) return u.swing && !u.swing.struck ? u.swing.left / (1 + (u.fx.frenzy?.power ?? 0)) : null;
   const id = u.kind === 'hero' ? (u.order.kind === 'attack' ? u.order.target : null) : u.target;
   const target = id === null ? undefined : targetById(state, id);
   if (!target || !isAlive(target)) return null;
@@ -118,6 +129,9 @@ function nextBlow(state: GameState, u: Unit): number | null {
   return walk > 0.3 ? null : Math.max(walk, u.cooldown / (1 + power(u, 'frenzy')));
 }
 
+/** How long it takes to swallow someone, in seconds. */
+const GULP = 0.55;
+
 export class SceneView {
   readonly renderer: THREE.WebGLRenderer;
   readonly camera = new THREE.PerspectiveCamera(38, 1, 1, 500);
@@ -125,6 +139,8 @@ export class SceneView {
   readonly focus: Point = { x: 0, z: 0 };
   zoom = 62;
   private scene = new THREE.Scene();
+  /** Where drawings on the ground belong. */
+  get board(): THREE.Object3D { return this.scene; }
   private sun = new THREE.DirectionalLight(0xfff0d6, 2.6);
   private units = new Map<number, Drawn>();
   private nodes = NODES.map((n) => nodeModel(n));
@@ -136,7 +152,7 @@ export class SceneView {
   private claims = new Map<number, Claim>();
   private ghost: { kind: BuildingKind; root: THREE.Group; paint: THREE.MeshBasicMaterial } | null = null;
   /** Soldiers who just died, falling over. */
-  private fallen: Array<{ d: Drawn; age: number }> = [];
+  private fallen: Array<{ d: Drawn; age: number; /** Hookmaw, if they were swallowed. */ into?: number }> = [];
   /** Fenra's wolves after he has fallen: they run off with him, the way he went. */
   private strays: Array<{ d: Drawn; age: number; way: number; to: Point }> = [];
   private shots: Shot[] = [];
@@ -299,7 +315,7 @@ export class SceneView {
       seen.add(u.id);
       let d = this.units.get(u.id);
       if (!d) {
-        d = { ...unitModel(u), owner: u.owner, from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, ring: null, aura: null, beam: null, chosen: null, seen: false, marks: new Marks(), ghost: false, down: null, age: 0, petals: new Drip() };
+        d = { ...unitModel(u), owner: u.owner, from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, ring: null, aura: null, beam: null, shaded: true, chosen: null, seen: false, radius: radiusOf(u), high: u.kind === 'hero' ? HERO_TOP * 0.92 : Math.max(2.6, radiusOf(u) * 2.6), marks: new Marks(), ghost: false, down: null, age: 0, petals: new Drip() };
         d.root.add(d.marks.root);
         if (u.kind === 'hero') this.addAura(u, d);
         if (u.team !== this.team) d.root.userData.pick = { kind: 'unit', id: u.id } satisfies Pick;
@@ -322,6 +338,8 @@ export class SceneView {
       if (d.troop?.extras) d.troop.extras.around = this.surroundings(state, u);
       const left = d.troop && visible ? nextBlow(state, u) : null;
       // A blow of this very step is shown further down, before the next swing begins.
+      const struck = u.swing && d.troop?.energy ? targetById(state, u.swing.target) : undefined;
+      if (struck) d.troop!.energy!.reach = Math.hypot(struck.x - u.x, struck.z - u.z) - radiusOf(struck) * 0.1;
       if (left !== null) d.troop!.prepare(left, Math.hypot(d.to.x - d.from.x, d.to.z - d.from.z) > 0.02);
     }
     for (const p of state.players) {
@@ -332,6 +350,14 @@ export class SceneView {
     for (const [id, d] of this.units) {
       if (seen.has(id)) continue;
       this.units.delete(id);
+      const into = this.eater(state, id);
+      if (into !== undefined && d.seen) {
+        d.bar.group.visible = d.marks.root.visible = false;
+        this.fallen.push({ d, age: 0, into });
+        const by = this.units.get(into)?.troop?.butcher;
+        if (by) by.gulps = GULP;
+        continue;
+      }
       if (d.troop && d.seen) {
         d.troop.fall();
         d.bar.group.visible = d.marks.root.visible = false;
@@ -417,6 +443,14 @@ export class SceneView {
     this.scene.remove(f.rock);
     this.drop(f.ring);
     this.drop(f.fill);
+  }
+
+  /** Who has just swallowed this one, if anyone. */
+  private eater(state: GameState, id: number): number | undefined {
+    const end = state.events.find((e) => e.type === 'death' && e.id === id);
+    if (end?.type !== 'death' || end.by === null) return;
+    const p = state.players[end.by];
+    return state.events.some((e) => e.type === 'cast' && e.player === end.by && abilityOf(p, e.spell).eats) ? p.heroId : undefined;
   }
 
   private discard(d: Drawn) {
@@ -651,7 +685,21 @@ export class SceneView {
     for (const p of this.pools) p.move(performance.now() / 1000);
     this.fallen = this.fallen.filter((f) => {
       f.age += dt;
-      f.d.troop!.move(dt, false);
+      f.d.troop?.move(dt, false);
+      if (f.into !== undefined) {
+        const { root } = f.d;
+        const to = this.units.get(f.into);
+        const t = Math.min(1, f.age / (GULP - 0.1));
+        if (!to || t >= 1) { this.discard(f.d); return false; }
+        const way = to.figure.rotation.y;
+        const k = Math.min(1, dt / Math.max(dt, GULP - 0.1 - f.age));
+        root.position.x += (to.root.position.x + Math.sin(way) * 1.6 - root.position.x) * k;
+        root.position.z += (to.root.position.z + Math.cos(way) * 1.6 - root.position.z) * k;
+        root.position.y = 2.6 * t + 2.4 * Math.sin(t * Math.PI);
+        root.rotation.x += dt * 9;
+        root.scale.setScalar(1 - 0.75 * t * t);
+        return true;
+      }
       f.d.root.position.y = -Math.max(0, f.age - f.d.troop!.lies + 0.6) * 1.6;
       if (f.age < f.d.troop!.lies) return true;
       this.discard(f.d);
@@ -850,7 +898,8 @@ export class SceneView {
       for (const o of news) o.frustumCulled = true;
     }
     for (const d of this.units.values()) d.troop?.restore();
-    for (const f of this.fallen) f.d.troop!.restore();
+    // Swallowed archers and the like have no troop.
+    for (const f of this.fallen) f.d.troop?.restore();
     this.keep();
   }
 
@@ -883,13 +932,15 @@ export class SceneView {
     const bar = (b: Bar) => {
       if (!b.group.visible) return;
       this.crowd.add(b.back);
-      this.crowd.add(b.fill, b.tint);
+      if (b.pieces) for (const p of b.pieces.shown) this.crowd.add(p.mesh, p.tint);
+      else this.crowd.add(b.fill, b.tint);
     };
     this.view.setFromProjectionMatrix(m4.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
     // How many of the screen's pixels something one unit high covers in the middle of the picture.
     const pixels = (innerHeight * devicePixelRatio) / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.zoom);
-    const { detail } = this.quality;
+    const { detail, lazy } = this.quality;
     const simplify = (d: Drawn) => {
+      if (d.shaded === lazy) this.shade(d, !lazy);
       const high = (d.ring ? HERO_TOP : 2.6) * pixels * detail;
       const [near, middle] = d.ring ? [450, 115] : [150, 45];
       // While everything is prepared before a match, every version gets its turn.
@@ -907,12 +958,25 @@ export class SceneView {
     }
     for (const m of this.buildings.values()) bar(m.bar);
     this.magic.crowd(this.crowd);
-    this.crowd.done();
-    this.army.done();
+    this.crowd.done(!lazy);
+    this.army.done(!lazy);
+  }
+
+  /**
+   * Shadows that only follow every other frame are a step behind whoever moves. On the ground nobody sees that, but on their
+   * own bodies the shade jumped back and forth with every frame. So as long as shadows are lazy, none fall on them.
+   */
+  private shade(d: Drawn, on: boolean) {
+    d.shaded = on;
+    d.root.traverse((o) => {
+      if (on) { if (o.userData.lit) o.receiveShadow = true; }
+      else if (o.receiveShadow) { o.userData.lit = true; o.receiveShadow = false; }
+    });
   }
 
   /** Give up some of the picture if this computer can't keep about 55 frames a second. */
   private keepUp(dt: number) {
+    if (dt >= 0.1) return; // a hiccup, such as another tab loading
     this.frameTime += (dt - this.frameTime) * (1 - Math.exp(-dt / 0.7));
     this.slowFor = this.frameTime > 1 / 55 ? this.slowFor + dt : 0;
     if (this.slowFor < 1.5) return;
@@ -939,6 +1003,15 @@ export class SceneView {
     this.resize();
   }
 
+  /** How much of the scenery the card still has to be given. */
+  get waiting() { return this.unseen.length; }
+
+  /** Waits until the graphics card has done all it was asked to. */
+  settle() {
+    const gl = this.renderer.getContext();
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  }
+
   /** Point the camera at the focus. Follow the hero by moving the focus before render(). */
   aimCamera() {
     const { x, z } = this.focus;
@@ -954,9 +1027,11 @@ export class SceneView {
       c.far = 220;
       c.updateProjectionMatrix();
     }
-    // Snap to whole units so shadow edges don't shimmer while scrolling.
-    this.sun.target.position.set(Math.round(x), 0, Math.round(z) - 4);
-    this.sun.position.copy(this.sun.target.position).add(SUN);
+    // Go in steps of exactly one dot of the shadow map, or shadow edges would shimmer while scrolling.
+    const dot = (2 * reach) / this.sun.shadow.mapSize.x;
+    const at = this.sun.target.position.set(x, 0, z - 4);
+    for (const way of ACROSS) { const far = at.dot(way); at.addScaledVector(way, Math.round(far / dot) * dot - far); }
+    this.sun.position.copy(at).add(SUN);
   }
 
   /** Flower people sprout out of the ground, sway like jelly, and spin with a shower of petals to strike. */
@@ -1040,7 +1115,7 @@ export class SceneView {
     d.flash = Math.max(0, d.flash - dt * 6);
     const size = u.kind === 'hero' ? HERO.scale : isBoss(u.kind) ? BOSSES[u.kind].scale : u.kind === 'lookout' ? 1.35 : 1;
     d.figure.scale.setScalar(size * (1 + d.flash * 0.12) * (d.troop?.size ?? 1));
-    d.marks.show(u, time / TICK_RATE, size * 0.95, d.troop?.wolfman?.wild ? WILD : d.troop?.vampire ? DRENCHED : d.troop?.brawler?.raging ? RAGING : d.troop?.brawler ? BLEEDING : d.troop?.burns ? [d.troop.burns] : undefined, this.magic.covers(u.id));
+    d.marks.show(u, time / TICK_RATE, size * 0.95, d.troop?.wolfman?.wild ? WILD : d.troop?.vampire ? DRENCHED : d.troop?.brawler?.raging ? RAGING : d.troop?.brawler ? BLEEDING : d.troop?.gunner ? PRIMED : d.troop?.burns ? [d.troop.burns] : undefined, this.magic.covers(u.id));
     const ghost = 'hidden' in u.fx;
     if (ghost !== d.ghost) {
       d.ghost = ghost;
@@ -1069,7 +1144,8 @@ export class SceneView {
     d.bar.group.visible = d.down === null && (u.kind === 'hero' || share < 1);
     if (d.troop?.seraph || d.troop?.bomber || d.troop?.vampire) d.bar.group.position.y = HERO_TOP + d.troop.high + d.troop.lift;
     d.bar.group.quaternion.copy(this.camera.quaternion);
-    d.bar.set(share);
+    if (d.bar.pieces) d.bar.pieces.set(u.hp, u.maxHp, u.fx.plate?.power ?? 0, u.fx.shield?.power ?? 0);
+    else d.bar.set(share);
   }
 
   groundAt(clientX: number, clientY: number): Point | null {
@@ -1079,24 +1155,44 @@ export class SceneView {
     return at && { x: at.x, z: at.z };
   }
 
+  /**
+   * Who is under the pointer. Everyone has a post around them for this that is EASIER times as wide as their body, so that clicks beside someone small still count.
+   * Those whose body itself is under the pointer go first.
+   */
+  unitAt(clientX: number, clientY: number, wanted: (id: number, theirs: boolean) => boolean = (_, theirs) => theirs): { id: number; far: number } | null {
+    this.ray.setFromCamera(new THREE.Vector2((clientX / innerWidth) * 2 - 1, 1 - (clientY / innerHeight) * 2), this.camera);
+    const { origin: o, direction: v } = this.ray.ray;
+    const flat = v.x * v.x + v.z * v.z;
+    let best: { id: number; far: number } | null = null;
+    let least = Infinity;
+    for (const [id, d] of this.units) {
+      if (!d.root.visible || d.down !== null || !wanted(id, !!d.root.userData.pick)) continue;
+      const at = d.root.position;
+      const high = d.high;
+      // The part of the ray between the feet and the top of the head, and how close it gets to the middle of the post.
+      const [from, to] = [(high - o.y) / v.y, -o.y / v.y];
+      const k = Math.min(to, Math.max(from, ((at.x - o.x) * v.x + (at.z - o.z) * v.z) / flat));
+      const off = Math.hypot(o.x + v.x * k - at.x, o.z + v.z * k - at.z) / d.radius;
+      if (off > EASIER) continue;
+      const rank = (off > 1 ? 1000 : 0) + off;
+      if (rank < least) { best = { id, far: k }; least = rank; }
+    }
+    return best;
+  }
+
   pick(clientX: number, clientY: number): Pick | null {
-    this.ray.setFromCamera(
-      new THREE.Vector2((clientX / innerWidth) * 2 - 1, 1 - (clientY / innerHeight) * 2), this.camera);
+    const unit = this.unitAt(clientX, clientY);
     const things: THREE.Object3D[] = this.nodes.map((n) => n.root);
     for (const b of this.buildings.values()) things.push(b.body);
-    for (const d of this.units.values()) if (d.root.userData.pick && d.root.visible) things.push(d.figure);
     for (const hit of this.ray.intersectObjects(things, true)) {
+      if (unit && hit.distance > unit.far - 3) break; // whoever stands in front of it, or in it
       for (let o: THREE.Object3D | null = hit.object; o; o = o.parent) {
         if (o.userData.pick) return o.userData.pick as Pick;
       }
     }
+    if (unit) return { kind: 'unit', id: unit.id };
     const at = this.groundAt(clientX, clientY);
-    if (!at) return null;
-    // Be forgiving about clicks that land just beside an enemy.
-    for (const [id, d] of this.units) {
-      if (d.root.userData.pick && d.root.visible && Math.hypot(d.to.x - at.x, d.to.z - at.z) < 1.4) return { kind: 'unit', id };
-    }
-    return { kind: 'ground', x: at.x, z: at.z };
+    return at && { kind: 'ground', x: at.x, z: at.z };
   }
 
   showHover(p: Pick | null, state: GameState) {

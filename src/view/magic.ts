@@ -2,7 +2,7 @@
 // ability's own color, so no warden needs drawing code of its own. A few have a `look` that replaces it.
 
 import * as THREE from 'three';
-import { DT, METEOR, isBoss } from '../sim/balance';
+import { DT, HERO, METEOR, isBoss } from '../sim/balance';
 import { isAlive, radiusOf, type GameEvent, type GameState, type Unit } from '../sim/game';
 import type { Point, Team } from '../sim/map';
 import { abilityOf } from '../sim/spells';
@@ -27,8 +27,17 @@ import { FORKS, forked, stormfront, thunderRing, type Storm } from './storm';
 import { Ghost, Serpent, Totem, hexed, type Voodoo } from './voodoo';
 import { bled, drawn, feast, swoop, type Vampire } from './blood';
 import type { Crowd } from './crowd';
+import { Warning, groundOf, themeOf } from './warn';
+import { pick, hues, Swarm } from './swarm';
+import { veil } from './orb';
+import { IdeaView } from './ideas';
 import { flowerRing, garland, rootsBurst } from './grove';
-import { Drip, crescentModel, jitter, sunSwirl, type Fire } from './fire';
+import { Drip, crescentModel, jitter, sunSwirl, type Fire, type Ramp } from './fire';
+
+const SMOG = hues(0x5f8a1e, 0x7fae2a, 0x466a1c, 0x9acb3a);
+const SPARKLE = hues(0xd8ff6a);
+/** How far apart the specks in one strand are, and how many strands there are. */
+const [STRAND, STRANDS] = [0.34, 7];
 
 const BALL = new THREE.IcosahedronGeometry(1, 1);
 const DANGER = 0xff3a2a;
@@ -57,9 +66,9 @@ const free = (root: THREE.Object3D) => root.traverse((o) => {
 });
 
 /** A short effect. `show` is given how far along it is, 0 to 1. */
-interface Flash { root: THREE.Object3D; age: number; life: number; show(t: number): void }
+interface Flash { root: THREE.Object3D; age: number; life: number; /** It goes this many times as fast for so many more seconds, like the move of whoever cast it. */ rush: number; hurry: number; show(t: number): void }
 interface Flying { root: THREE.Group; ball: THREE.Object3D; chain: THREE.Mesh | null; caster: number; from: Point; to: Point; color: number; size: number; /** How far it goes. */ range: number; look: Ability['look']; waits: boolean; age: number; drip: Drip; /** Where it left the hand or the orb. */ start: THREE.Vector3 | null; /** An arrow made of specks. */ ice: ReturnType<typeof iceArrow> | null; /** A star of holy light. */ star: ReturnType<typeof star> | null; /** What happens to a hook once it has met someone, or nobody. */ met: ((caught: number | null) => void) | null; /** A skull out of Marrow's staff. */ ghost: Ghost | null }
-interface Lying { root: THREE.Group; fill: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; caster: number | null; lands: number; left: number; age: number; swirl: ReturnType<typeof sunSwirl> | null; /** Its sparks go round, and inwards if it pulls people in. */ whirls: 'round' | 'in' | null; shed: Drip; slashes: Slashes | null; radius: number; flowers: ReturnType<typeof flowerRing> | null; /** Full of poison instead of colored in. */ plague: boolean; /** It comes out of the belly of the one it follows. */ stench: boolean; /** Who heals among the flowers, each with seeds around them. */ healed: Map<number, Healed>; /** What is still in someone's hand, or on its way here. */ thrown: Thrown | null; /** The wings of everyone who heals here. */ wings: Wings | null; /** What burns where Pim's bottle broke. */ puddle: Puddle | null; /** A totem, or a serpent over it. */ stays: Totem | Serpent | null }
+interface Lying { root: THREE.Group; fill: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; caster: number | null; lands: number; left: number; age: number; swirl: ReturnType<typeof sunSwirl> | null; /** Its sparks go round, and inwards if it pulls people in. */ whirls: 'round' | 'in' | null; shed: Drip; slashes: Slashes | null; radius: number; flowers: ReturnType<typeof flowerRing> | null; /** Full of poison instead of colored in. */ plague: boolean; /** It comes out of the belly of the one it follows. */ stench: boolean; /** Who heals among the flowers, each with seeds around them. */ healed: Map<number, Healed>; /** What is still in someone's hand, or on its way here. */ thrown: Thrown | null; /** The wings of everyone who heals here. */ wings: Wings | null; /** What burns where Pim's bottle broke. */ puddle: Puddle | null; /** A totem, or a serpent over it. */ stays: Totem | Serpent | null; /** The mark of what is about to land there. */ warning: Warning | null; /** What Hookmaw has left behind. */ smog: boolean; /** How far the strands behind him have been drawn. */ walked?: { x: number; z: number; far: number }; /** What drifts about in the air there. */ air: Ramp }
 /** Leaves the hand after `leaves` seconds. `begin` gives what moves it from then on, by how far it has come, 0 to 1, and for how long it has been flying. */
 interface Thrown { leaves: number; begin(): NonNullable<Thrown['fly']>; fly: ((t: number, age: number, dt: number) => void) | null }
 interface Healed { ring: ReturnType<typeof garland>; age: number; inside: boolean; /** How much of the seeds shows. */ share: number; /** How far away they circle. */ out: number }
@@ -172,9 +181,23 @@ export class Magic {
   private wings: Wings[] = [];
   private holy = new Holy();
 
-  constructor(private scene: THREE.Scene, private fire: Fire, private blood: Blood, private eyes: Eyes) { scene.add(this.holy.root); }
+  private ideas: IdeaView;
+  private chilled = new Set<number>();
+  /** Those Old Marrow's skull has cursed, and the little one that goes round them. */
+  private haunts = new Map<number, Flash>();
+  /** Those Vorgath has weakened, which the blood already shows. */
+  private drained = new Set<number>();
+  private smog = new Swarm(1700);
+  private team: Team = 'good';
+
+  constructor(private scene: THREE.Scene, private fire: Fire, private blood: Blood, private eyes: Eyes) { scene.add(this.holy.root); scene.add(this.smog.mesh); this.ideas = new IdeaView(scene, fire, (id) => eyes.hands(id)); }
 
   clear() {
+    this.ideas.clear();
+    this.chilled.clear();
+    this.haunts.clear();
+    this.drained.clear();
+    this.smog.clear();
     for (const l of this.zones.values()) this.unwind(l);
     for (const f of [...this.flashes, ...this.shots.values(), ...this.zones.values()]) { this.scene.remove(f.root); free(f.root); }
     this.flashes = [];
@@ -197,9 +220,14 @@ export class Magic {
 
   // -------------------------------------------------------------- short effects
 
+  /** What the ability that is being shown gives its effects. */
+  private quick = 1;
+  private hurry = 0;
+  /** How much sooner what goes on for a while would end because of that. */
+  private lag = 0;
   private flash(root: THREE.Object3D, life: number, show: (t: number) => void): Flash {
     show(0);
-    const flash = { root, age: 0, life, show };
+    const flash = { root, age: 0, life, rush: this.quick, hurry: this.hurry, show };
     this.flashes.push(flash);
     this.scene.add(root);
     return flash;
@@ -282,6 +310,20 @@ export class Magic {
   // -------------------------------------------------------------- events
 
   show(state: GameState, e: GameEvent) {
+    const a = e.type === 'cast' || e.type === 'zap' ? abilityOf(state.players[e.player], e.spell) : null;
+    if (!a?.haste) return this.present(state, e);
+    [this.quick, this.hurry, this.lag] = [a.haste, a.takes, a.takes * (a.haste - 1)];
+    this.present(state, e);
+    [this.quick, this.hurry, this.lag] = [1, 0, 0];
+  }
+
+  private present(state: GameState, e: GameEvent) {
+    if (e.type === 'erupt') {
+      if (!this.eyes.sees(e)) return;
+      this.ideas.bang(e, e.radius);
+      this.fire.burst(e, 1.5, 26 * e.radius, e.radius * 4, { size: 0.75, life: 0.5 });
+      return this.wave(e, e.radius, 0xff7a1a);
+    }
     if (e.type === 'reset') return this.reset(e, state.players[e.player].heroId);
     if (e.type !== 'cast' && e.type !== 'zap' && e.type !== 'boom') return;
     const p = state.players[e.player];
@@ -294,7 +336,7 @@ export class Magic {
       if (a.look === 'feast' && a.shape?.kind === 'nova') return this.banquet(state, e, p.heroId, a.shape.radius);
       if (a.look === 'hex') return this.hex(state, e, p.heroId, Math.max(a.hit!.silence![p.spells[e.spell] - 1], a.hit!.slow!.seconds));
       if (a.look === 'forked') return this.fork(state, e, p.heroId);
-      if (a.look === 'stormring') return this.ring(state, e, p.heroId, a.hit!.stun![p.spells[e.spell] - 1]);
+      if (a.look === 'stormring') return this.ring(state, e, p.heroId, (a.hit!.stun?.[p.spells[e.spell] - 1] ?? a.hit!.slow!.seconds) + this.lag);
       if (a.look === 'icebound') return this.entrap(state, e, p.heroId, a.hit!.root![p.spells[e.spell] - 1]);
       if (a.look === 'grasp') return this.grasp(state, e, a.hit!.stun![p.spells[e.spell] - 1]);
       if (a.look === 'longshot') return this.snipe(state, e, p.heroId);
@@ -325,7 +367,8 @@ export class Magic {
       if (a.shape?.kind === 'area') { this.burst(e, a.shape.radius, a.color); this.wave(e, a.shape.radius, a.color); }
       return;
     }
-    if (a.look === 'wrath') { this.gathers(state, p.heroId, a.hit!.dooms!); return; }
+    if (a.look === 'wrath') { if (this.eyes.sees(e)) this.warn(state, e, a, p.heroId); this.gathers(state, p.heroId, a.hit!.dooms!); return; }
+    if (this.eyes.sees(e)) this.warn(state, e, a, p.heroId);
     if (a.look === 'forked') this.leaps = 0;
     if (a.look === 'bat' && a.shape?.kind === 'shot' && this.eyes.sees(e)) this.act(swoop(a.windup!, a.shape.range, a.shape.speed), new THREE.Vector3(e.x, 0, e.z), e.facing);
     if (this.eyes.sees(e)) { this.cast(e, a); if (a.look === 'void') this.channel(e, a, p.heroId); }
@@ -340,8 +383,40 @@ export class Magic {
     if (a.look === 'crown') this.crown(state, e, a.boost!.seconds);
     if (a.look === 'purge' && this.eyes.sees(e)) this.purge(state, e, a, p.heroId);
     if (a.look === 'mantle') this.mantle(state, e, a.boost!.seconds);
-    if (a.look === 'grace') this.halo(state, e, a.boost!.seconds);
-    if (a.look === 'blossom') this.garland(state, e, a.boost!.seconds);
+    if (a.look === 'void' && a.boost) this.veil(state, e, a.boost.seconds + this.lag);
+    if (a.look === 'grace') this.halo(state, e, a.boost!.seconds + this.lag);
+    if (a.look === 'blossom') this.garland(state, e, a.boost!.seconds + this.lag);
+  }
+
+  /** Marks the ground that a blow is about to strike, for as long as it takes to land. What comes down in a chosen place has its mark in addZone(). */
+  private warn(state: GameState, e: Extract<GameEvent, { type: 'cast' }>, a: Ability, hero: number) {
+    const { shape } = a;
+    if (shape?.kind === 'area' || a.look === 'breath' || !(a.hit || a.combo)) return; // her flames are easy enough to see
+    const rim = state.players[e.player].team === this.team ? a.color : DANGER;
+    const rushes = a.dash && !(shape?.kind === 'nova' && shape.start) ? a.dash[e.rank - 1] / (a.pace ?? HERO.dashSpeed) : 0;
+    const mark = (ground: NonNullable<ReturnType<typeof groundOf>>, from: number, lasts: number, follows = false) => {
+      const w = new Warning(ground, themeOf(a), rim);
+      w.root.position.set(e.x, 0.16, e.z);
+      w.root.rotation.y = e.facing;
+      const life = from + lasts + 0.08;
+      this.flash(w.root, life, (t) => {
+        const age = t * life - from;
+        const by = (this.state ?? state).units.find((u) => u.id === hero);
+        const at = follows ? this.eyes.position(hero) : e;
+        w.root.visible = age >= 0 && !!at && !!by && isAlive(by) && this.eyes.sees(at);
+        if (at) { w.root.position.x = at.x; w.root.position.z = at.z; }
+        w.show(age / lasts, age, 1 - Math.max(0, age - lasts) / 0.08);
+      });
+    };
+    if (a.combo && shape?.kind === 'arc') {
+      const { at, bash } = a.combo;
+      mark(groundOf(a)!, 0, at[at.length - 1]);
+      mark({ kind: 'wedge', radius: bash.range, arc: bash.arc }, at[at.length - 1], bash.at - at[at.length - 1]);
+      return;
+    }
+    const ground = groundOf(a);
+    const waits = a.hit?.dooms ?? a.pounce?.down ?? (a.windup ?? 0) + (shape?.kind === 'nova' ? rushes : 0);
+    if (ground && waits > 0.1) mark(ground, 0, waits, !!a.pounce || rushes > 0);
   }
 
   private cast(e: Extract<GameEvent, { type: 'cast' }>, a: Ability) {
@@ -405,7 +480,7 @@ export class Magic {
     if (!held) return;
     const big = held.kind === 'hero';
     const holds = () => held.hp > 0;
-    this.cover(held.id, 'stun', this.act(thunderRing(() => { const at = this.eyes.position(held.id); return at && this.eyes.sees(at) ? new THREE.Vector3(at.x, 0, at.z) : null; }, holds, seconds, big ? 2.5 : radiusOf(held) * 1.7, big ? 7 : 3)));
+    this.cover(held.id, held.fx.stun ? 'stun' : 'slow', this.act(thunderRing(() => { const at = this.eyes.position(held.id); return at && this.eyes.sees(at) ? new THREE.Vector3(at.x, 0, at.z) : null; }, holds, seconds, big ? 2.5 : radiusOf(held) * 1.7, big ? 7 : 3)));
   }
 
   private gathers(state: GameState, hero: number, wait: number) {
@@ -455,7 +530,7 @@ export class Magic {
   private raise(a: Ability, l: { radius: number }, at: Point, team: Team, hero: number, units: () => Unit[]) {
     if (a.look === 'totem') return new Totem(l.radius);
     const from = this.eyes.voodoo(hero)?.mouth().sub(new THREE.Vector3(at.x, 0, at.z)) ?? null;
-    return new Serpent(l.radius, a.zone!.every, () => units().filter((u) => u.team !== team && isAlive(u) && Math.hypot(u.x - at.x, u.z - at.z) - radiusOf(u) < l.radius)
+    return new Serpent(l.radius, !!a.aloft, a.zone!.every, () => units().filter((u) => u.team !== team && isAlive(u) && Math.hypot(u.x - at.x, u.z - at.z) - radiusOf(u) < l.radius)
       .map((u) => ({ at: () => { const p = isAlive(u) ? this.eyes.position(u.id) : null; return p && new THREE.Vector3(p.x, u.kind === 'hero' ? 5 : 1.8, p.z); } })), from);
   }
 
@@ -507,26 +582,22 @@ export class Magic {
     if (heel) this.act(rime(1.7, 1.3), new THREE.Vector3(heel.x, 0, heel.z));
     const team = state.units.find((u) => u.id === hero)?.team;
     const caught = state.units.filter((u) => u.team !== team && 'slow' in u.fx && u.hp > 0 && Math.hypot(u.x - e.x, u.z - e.z) - radiusOf(u) < radius);
-    const wardens = caught.filter((u) => u.kind === 'hero');
-    // It follows wardens. Among anyone else, one is enough, or the ground would be full of it.
-    const near = caught.sort((a, b) => Math.hypot(a.x - e.x, a.z - e.z) - Math.hypot(b.x - e.x, b.z - e.z))[0];
-    const targets = wardens.length ? wardens : near ? [near] : [];
-    for (const u of targets) {
-      const flash = this.act(rime(radius, seconds, () => (u.hp > 0 ? this.eyes.position(u.id) : null)));
-      this.cover(u.id, 'slow', flash);
-    }
-    // Nobody there: it spreads over the place and shrinks away.
-    if (!targets.length) this.act(rime(radius, 1, () => e));
+    // It lies exactly where she aimed it, and melts there while those it caught are slow.
+    const flash = this.act(rime(radius, caught.length ? seconds : 1), new THREE.Vector3(e.x, 0, e.z));
+    for (const u of caught) if (u.kind === 'hero') this.cover(u.id, 'slow', flash);
   }
 
   /** Ice closes round the legs of an enemy and melts for as long as they are held. */
   private entrap(state: GameState, e: Extract<GameEvent, { type: 'zap' }>, hero: number, seconds: number) {
     const team = state.units.find((u) => u.id === hero)?.team;
     const held = state.units.filter((u) => u.team !== team && u.hp > 0).sort((a, b) => Math.hypot(a.x - e.to.x, a.z - e.to.z) - Math.hypot(b.x - e.to.x, b.z - e.to.z))[0];
-    if (!held) return;
+    if (held) this.ice(held, () => this.eyes.queen(hero)?.tip() ?? null, seconds);
+  }
+
+  private ice(held: Unit, tip: () => THREE.Vector3 | null, seconds: number) {
     const big = held.kind === 'hero';
     const wide = big ? 1.75 : radiusOf(held) * 1.05;
-    const flash = this.act(icebound(() => this.eyes.queen(hero)?.tip() ?? null, () => this.eyes.position(held.id), seconds, wide, big ? 3.5 : wide * 1.5, () => { const at = this.eyes.position(held.id); return held.hp > 0 && !!at && this.eyes.sees(at); }));
+    const flash = this.act(icebound(tip, () => this.eyes.position(held.id), seconds, wide, big ? 3.5 : wide * 1.5, () => { const at = this.eyes.position(held.id); return held.hp > 0 && !!at && this.eyes.sees(at); }));
     this.cover(held.id, 'root', flash);
   }
 
@@ -586,14 +657,8 @@ export class Magic {
     const hands = this.eyes.hands(hero);
     const mouth = hands ? (hands[0].y + hands[1].y) / 2 + 0.5 : 5.4; // she blows over her hands
     const [life, count] = [0.42, 300];
-    const paint = glass(0xff7a1a, 0.5);
-    const scorch = new THREE.Mesh(flat(new THREE.PlaneGeometry(width, 1)).translate(0, 0, 0.5), paint);
-    scorch.position.set(at.x, 0.2, at.z);
-    scorch.rotation.y = facing;
     let sent = 0;
-    this.flash(scorch, 1, (t) => {
-      scorch.scale.z = range * Math.min(1, 0.2 + t * 2);
-      paint.opacity = 0.28 * (1 - t);
+    this.flash(new THREE.Group(), 1, (t) => {
       // It blows for the first half and burns out in the second.
       for (const due = count * Math.min(1, t * 2); sent < due; sent++) {
         const [side, speed] = [jitter(width / 2) / life, (range / life) * (0.72 + Math.random() * 0.28)];
@@ -685,18 +750,50 @@ export class Magic {
     this.halos.push({ id: friend.id, flash, seconds });
   }
 
+  /** Night closes round a friend, and stays until the shield is gone. */
+  private veil(state: GameState, e: Extract<GameEvent, { type: 'cast' }>, seconds: number) {
+    const friend = this.friend(state, e);
+    if (!friend) return;
+    const orb = veil();
+    const [life, FADES] = [seconds + 0.35, 0.35];
+    let flash: Flash | null = null;
+    let last = 0;
+    flash = this.flash(orb.root, life, (t) => {
+      const age = t * life;
+      const now = (this.state ?? state).units.find((u) => u.id === friend.id);
+      if (flash && age > 0.2 && age < seconds && (!now?.fx.shield || !isAlive(now))) flash.age = seconds;
+      const at = this.eyes.position(friend.id);
+      orb.root.visible = !!at && this.eyes.sees(at);
+      if (at) orb.root.position.set(at.x, 3.7, at.z);
+      const gone = Math.max(0, age - seconds) / FADES;
+      orb.show(age, Math.min(1, age / 0.3) * (1 - gone), 1 + 0.25 * gone);
+      // Shadows that creep up over it.
+      if (at && orb.root.visible) for (let n = orb.drip.take(gone ? 90 : 46, Math.max(0, age - last)); n > 0; n--) {
+        const q = Math.random() * Math.PI * 2;
+        this.fire.toss(at.x + Math.cos(q) * 3.3, 0.4 + 5 * Math.random(), at.z + Math.sin(q) * 3.3, -Math.sin(q) * 5, 1.6, Math.cos(q) * 5, { size: 0.34, life: 0.6, ramp: 'void', lift: 1 });
+      }
+      last = age;
+    });
+    this.cover(friend.id, 'shield', flash);
+    this.cover(friend.id, 'immune', flash);
+  }
+
   /** A crown comes down onto a friend and stays above their head until the shield is gone. */
   private crown(state: GameState, e: Extract<GameEvent, { type: 'cast' }>, seconds: number) {
     const friend = this.friend(state, e);
     if (!friend) return;
     for (const c of this.crowns) if (c.id === friend.id) c.flash.age = c.flash.life;
     const light = crown(seconds, this.eyes.top(friend.id) - 1.6);
+    const whole = friend.fx.shield?.power ?? 1;
+    let worn = 0;
     let last = 0;
     const flash = this.flash(light.root, light.life, (t) => {
       const age = t * light.life;
       const at = this.eyes.position(friend.id);
       light.root.visible = !!at && this.eyes.sees(at);
-      light.show(age);
+      const holds = (this.state ?? state).units.find((u) => u.id === friend.id)?.fx.shield?.power ?? 0;
+      worn = Math.max(worn, Math.min(1, worn + (age - last) * 4, 1 - holds / whole));
+      light.show(age, worn);
       if (at && light.root.visible) {
         light.root.position.set(at.x, 0, at.z);
         // Holy particles circle them on their way up to the crown.
@@ -751,6 +848,7 @@ export class Magic {
     if (at && [...this.zones.values()].some((l) => l.flowers && Math.hypot(at.x - l.root.position.x, at.z - l.root.position.z) < l.radius + 4)) kinds.push('regen');
     if (at && [...this.zones.values()].some((l) => l.stays instanceof Totem && Math.hypot(at.x - l.root.position.x, at.z - l.root.position.z) < l.radius + 4)) kinds.push('regen');
     if (this.eyes.butcher(id)?.drooling) kinds.push('regen');
+    if (this.haunts.has(id) || this.drained.has(id)) kinds.push('weak');
     if (this.wings.some((w) => w.shows(id))) kinds.push('regen', 'tough');
     return kinds;
   }
@@ -835,6 +933,7 @@ export class Magic {
 
   /** Call after each game step. */
   sync(state: GameState, team: Team) {
+    this.team = team;
     this.state = state;
     // The dandelions go when the one they circle falls.
     for (const c of this.covered) if (c.kind === 'regen' && !state.units.some((u) => u.id === c.id && u.hp > 0)) c.flash.age = c.flash.life;
@@ -863,7 +962,7 @@ export class Magic {
         if (f.look === 'lash') this.fire.burst(f.to, 3.4, 44, 10, { size: 0.42, life: 0.5, ramp: 'void', lift: -4 });
         else if (f.look === 'hook') { if (f.met) this.fire.burst(f.to, f.root.position.y, 10, 6, { size: 0.3, life: 0.3, ramp: 'dust', lift: -10 }); }
         else if (f.look === 'crescent') { this.fire.burst(f.to, f.root.position.y + 0.4, 90, 15, { size: 0.8, life: 0.6 }); this.wave(f.to, f.size * 0.8, f.color); }
-        else if (f.look === 'axe') this.stick(f);
+        else if (f.look === 'axe') this.stick(f, state.zones.find((z) => z.by === f.caster && IdeaView.owns(state, z, team) && Math.hypot(z.x - f.to.x, z.z - f.to.z) < 6)?.id);
         else if (f.look === 'bat') { /* it flies on, see blood.ts */ }
         else if (f.look === 'windblade') { /* its flakes scatter by themselves, see wind.ts */ }
         else if (f.look === 'glass') this.fire.burst(f.to, f.root.position.y, 34, 9, { size: 0.3, life: 0.4, ramp: 'void', lift: -8 });
@@ -878,11 +977,30 @@ export class Magic {
       if (f.met) f.met(this.caught(state, f));
       this.drop(this.shots, id);
     }
+    this.ideas.sync(state, team, (p) => this.eyes.sees(p), (id) => this.eyes.position(id));
+    // Whoever struck Isolde's shield up close: ice closes round their legs, as with Icebound.
+    for (const u of state.units) {
+      if (!u.fx.thawed) { this.chilled.delete(u.id); continue; }
+      if (this.chilled.has(u.id) || !u.fx.root) continue;
+      this.chilled.add(u.id);
+      if (this.eyes.sees(u)) this.ice(u, () => null, u.fx.root.left);
+    }
+    this.drained.clear();
+    for (const u of state.units) {
+      const by = u.fx.weak && isAlive(u) ? state.units.find((o) => o.id === u.fx.weak!.by)?.warden : null;
+      if (by === 'vorgath') this.drained.add(u.id);
+      if (by !== 'marrow' || this.haunts.has(u.id)) continue;
+      const big = u.kind === 'hero';
+      const cursed = () => (this.state ?? state).units.some((o) => o.id === u.id && o.fx.weak && isAlive(o));
+      this.haunts.set(u.id, this.act(hexed(() => null, () => { const at = this.eyes.position(u.id); return at && this.eyes.sees(at) ? new THREE.Vector3(at.x, 0, at.z) : null; }, cursed, 30, big ? 2.5 : radiusOf(u) + 0.8, big ? 5.4 : 2.4, big ? 0.55 : 0.42)));
+    }
+    for (const [id, f] of this.haunts) if (!state.units.some((u) => u.id === id && u.fx.weak && isAlive(u)) || !this.flashes.includes(f)) this.haunts.delete(id);
     for (const z of state.zones) {
+      if (IdeaView.owns(state, z, team)) continue;
       alive.add(z.id);
       const p = state.players[z.player];
       let l = this.zones.get(z.id);
-      if (!l) this.zones.set(z.id, (l = this.addZone(abilityOf(p, z.slot), z.lands, z.left, p.team === team, z.by, z, p.team, () => (this.state ?? state).units)));
+      if (!l) this.zones.set(z.id, (l = z.tail ? this.addTail(abilityOf(p, z.slot), z.left, p.team === team, z.by) : this.addZone(abilityOf(p, z.slot), z.lands, z.left, p.team === team, z.by, z, p.team, () => (this.state ?? state).units)));
       const fresh = !l.age && !l.thrown;
       l.left = z.left;
       l.root.visible = this.eyes.sees(z);
@@ -1219,7 +1337,7 @@ export class Magic {
   }
 
   /** At the end of its flight it bites into the ground, then fades away. */
-  private stick(f: Flying) {
+  private stick(f: Flying, zone?: number) {
     const root = new THREE.Group();
     const axe = f.ball.children.find((o) => o.userData.kept);
     if (!axe) return;
@@ -1228,7 +1346,13 @@ export class Magic {
     axe.position.set(0, 0, -0.1 * size);
     root.position.set(f.to.x, 0.2, f.to.z);
     root.rotation.set(0, f.root.rotation.y, 0);
-    this.flash(root, 0.9, (t) => {
+    // When it can be picked up, it stays until that happens or its time is over.
+    const waits = zone === undefined ? 0 : 20;
+    let gone = 0;
+    const flash = this.flash(root, waits || 0.9, (at) => {
+      if (waits && !gone && !(this.state?.zones.some((z) => z.id === zone))) gone = at * waits;
+      const t = !waits ? at : gone ? 0.6 + (at * waits - gone) * 2 : Math.min(0.6, at * waits);
+      if (t >= 1) flash.age = flash.life;
       const down = Math.min(1, t * 9);
       axe.rotation.set(0.5 + 0.55 * down, 0, Math.PI / 2);
       axe.position.y = 2 - 0.3 * down;
@@ -1314,6 +1438,8 @@ export class Magic {
     fill.position.y = 0.15;
     root.add(edge, fill);
     const swirl = a.look === 'sun' ? sunSwirl(radius) : null;
+    const warning = lands && !swirl ? new Warning({ kind: 'round', radius }, themeOf(a), harms ? DANGER : a.color) : null;
+    if (warning) { root.add(warning.root); edge.visible = fill.visible = false; }
     if (swirl) {
       root.add(swirl.mesh);
       fill.visible = false;
@@ -1377,7 +1503,50 @@ export class Magic {
       }
     }
     this.scene.add(root);
-    return { root, fill, puddle, stays, caster: !lands && a.zone?.range === 0 ? caster : null, lands: lands ? left + DT : 0, left, age: 0, swirl, whirls, shed: new Drip(), slashes, radius, flowers, healed: new Map(), thrown: null, plague: (a.look === 'plague' || a.look === 'stench' || a.look === 'ball') && !lands, stench: a.look === 'stench', wings: a.look === 'sanctuary' ? this.hallow(left + (a.zone?.boost?.seconds ?? 0)) : null };
+    return { warning, smog: false, air: a.look === 'ball' ? 'volt' : 'toxic', root, fill, puddle, stays, caster: !lands && a.zone?.range === 0 ? caster : null, lands: lands ? left + DT : 0, left, age: 0, swirl, whirls, shed: new Drip(), slashes, radius, flowers, healed: new Map(), thrown: null, plague: (a.look === 'plague' || a.look === 'stench' || a.look === 'ball') && !lands, stench: a.look === 'stench', wings: a.look === 'sanctuary' ? this.hallow(left + (a.zone?.boost?.seconds ?? 0)) : null };
+  }
+
+  /** What Hookmaw leaves on the ground behind him. */
+  private addTail(a: Ability, left: number, friendly: boolean, caster: number): Lying {
+    const { radius } = a.trail!;
+    const root = new THREE.Group();
+    // Thin enough that many of them in a row still let the ground through.
+    const fill = new THREE.Mesh(flat(new THREE.CircleGeometry(radius, 20)), glass(friendly ? 0x2c3a14 : 0x4a1c0c, 0));
+    fill.position.y = 0.13;
+    root.add(fill);
+    this.scene.add(root);
+    return { warning: null, smog: true, air: 'toxic', root, fill, puddle: null, stays: null, caster: null, lands: 0, left, age: 0, swirl: null, whirls: null, shed: new Drip(), slashes: null, radius, flowers: null, healed: new Map(), thrown: null, plague: false, stench: false, wings: null };
+  }
+
+  /** Strands of poison that he draws behind him. They weave in and out of each other, stay where he walked and sink away one speck at a time. */
+  private reek(l: Lying) {
+    const { x, z } = l.root.position;
+    const was = l.walked ?? { x, z, far: 0 };
+    const [dx, dz] = [x - was.x, z - was.z];
+    const far = Math.hypot(dx, dz);
+    if (far > 6) { l.walked = { x, z, far: was.far }; return; }
+    const steps = Math.floor(far / STRAND);
+    for (let i = 1; i <= steps; i++) {
+      const [k, way] = [(i * STRAND) / far, was.far + i * STRAND];
+      const [px, pz, sx, sz] = [was.x + dx * k, was.z + dz * k, dz / far, -dx / far];
+      for (let n = 0; n < STRANDS; n++) {
+        const side = ((n + 0.5) / STRANDS - 0.5) * 5 + 0.75 * Math.sin(way * 0.55 + n * 2.1) + jitter(0.12);
+        const [high, drift, beat, light] = [0.5 + 0.35 * Math.sin(way * 0.8 + n * 1.7) + jitter(0.1), jitter(0.5), Math.random() * 6.3, Math.random() < 0.18];
+        this.smog.send((t, out) => out.set(px + sx * (side + drift * t), high * (1 - 0.6 * t) + 0.12 * Math.sin(beat + t * 14), pz + sz * (side + drift * t)),
+          2.6 + 0.9 * Math.random(), light ? 0.13 : 0.17 + 0.13 * Math.random(), pick(light ? SPARKLE : SMOG));
+      }
+    }
+    l.walked = steps ? { x: was.x + (dx * steps * STRAND) / far, z: was.z + (dz * steps * STRAND) / far, far: was.far + steps * STRAND } : was;
+  }
+
+  /** A few bubbles still rise out of what he has left behind. */
+  private lingers(l: Lying, dt: number) {
+    const { x, z } = l.root.position;
+    const much = Math.min(1, l.age * 4) * Math.min(1, l.left);
+    for (let n = l.shed.take(6 * much, dt); n > 0; n--) {
+      const [a, r] = [Math.random() * Math.PI * 2, l.radius * 0.85 * Math.sqrt(Math.random())];
+      this.fire.toss(x + Math.cos(a) * r, 0.3, z + Math.sin(a) * r, jitter(0.4), 0.8 + Math.random(), jitter(0.4), { size: 0.24, life: 0.9, ramp: 'toxic', lift: 0.6 });
+    }
   }
 
   /** The healing goes on for a moment after the ground is no longer holy, and so do the wings. `seconds` is until its very end. */
@@ -1410,7 +1579,7 @@ export class Magic {
     const much = Math.min(1, Math.max(0.1, l.age * 1.8)) * Math.min(1, l.left * 2);
     for (let n = l.shed.take(190 * much, dt); n > 0; n--) {
       const [a, r] = [Math.random() * Math.PI * 2, l.radius * 0.95 * Math.sqrt(Math.random())];
-      this.fire.toss(x + Math.cos(a) * r, 0.3 + Math.random() * 0.5, z + Math.sin(a) * r, -Math.sin(a) * 1.6 + jitter(0.4), 0.7 + Math.random() * 1.2, Math.cos(a) * 1.6 + jitter(0.4), { size: 0.3, life: 1, ramp: 'toxic', lift: 0.6 });
+      this.fire.toss(x + Math.cos(a) * r, 0.3 + Math.random() * 0.5, z + Math.sin(a) * r, -Math.sin(a) * 1.6 + jitter(0.4), 0.7 + Math.random() * 1.2, Math.cos(a) * 1.6 + jitter(0.4), { size: 0.3, life: 1, ramp: l.air, lift: 0.6 });
     }
   }
 
@@ -1471,6 +1640,7 @@ export class Magic {
 
   /** `blend` is how far we are between two game steps. */
   move(dt: number, blend: number) {
+    this.ideas.update(dt);
     for (const f of this.shots.values()) {
       const [x, z] = [f.from.x + (f.to.x - f.from.x) * blend, f.from.z + (f.to.z - f.from.z) * blend];
       f.root.position.set(x, f.look === 'crescent' ? SLUNG : f.look === 'lash' ? 3.2 + 1.6 * Math.sin(Math.min(1, f.age * 4) * Math.PI) : 2, z);
@@ -1525,6 +1695,7 @@ export class Magic {
         l.left -= dt;
         const grown = Math.min(1, Math.max(0.05, 1 - l.left / l.lands));
         l.fill.scale.setScalar(grown);
+        l.warning?.show(1 - l.left / l.lands, l.age);
         l.swirl?.show(0.45 + 0.4 * grown, 0.35 + 0.65 * grown);
         if (l.thrown && l.age > l.thrown.leaves) {
           const age = l.age - l.thrown.leaves;
@@ -1536,10 +1707,12 @@ export class Magic {
       if (at) l.root.position.set(at.x, 0, at.z);
       // A pool out of the orb spreads from its middle.
       if (l.whirls) l.root.scale.setScalar(Math.min(1, 0.15 + l.age * 3));
+      if (l.smog) { l.left -= dt; if (l.root.visible) this.lingers(l, dt); l.fill.material.opacity = 0.13 * Math.min(1, l.age * 4) * Math.min(1, l.left * 1.5); continue; }
       l.fill.material.opacity = (0.24 + 0.08 * Math.sin(l.age * 6)) * Math.min(1, l.left * 2 + 0.2);
       l.slashes?.move(this.eyes.axes(l.caster!), Math.min(1, l.age * 5, l.left * 4));
       l.flowers?.show(l.age, l.left);
       this.circle(l, dt);
+      if (l.stench && l.root.visible) this.reek(l);
       if (l.stench && l.caster !== null) { const by = this.eyes.butcher(l.caster); if (by) by.spill = l.left; }
       l.puddle?.move(dt);
       l.stays?.move(dt, (l.left -= dt));
@@ -1568,11 +1741,13 @@ export class Magic {
       }
     }
     this.holy.move(dt);
+    this.smog.move(dt);
     // One may set off another, which joins them afterwards.
     const now = this.flashes;
     this.flashes = [];
     const go = now.filter((f) => {
-      f.age += dt;
+      f.age += dt * (f.hurry > 0 ? f.rush : 1);
+      f.hurry -= dt;
       f.show(Math.min(1, f.age / f.life));
       if (f.age < f.life) return true;
       this.covered = this.covered.filter((c) => c.flash !== f);

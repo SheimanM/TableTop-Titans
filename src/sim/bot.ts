@@ -2,15 +2,15 @@
 // person can give, so it follows every rule that people do.
 
 import {
-  ARMY_MAX, BUILDINGS, CAPTURE, CLAIM, HERO, MERCS, METEOR, RESOURCES, SOLDIERS, START_STOCK, TICK_RATE, UPGRADE_MAX, WORKER,
+  ARMY_MAX, BUILDINGS, CAPTURE, CLAIM, HERO, MERCS, METEOR, RESOURCES, SOLDIERS, TICK_RATE, UPGRADE_MAX, WORKER,
   counter, isBoss, upgradeCost, type BuildingKind, type Resource, type SoldierKind, type Stock, type UpgradeKind,
 } from './balance';
 import {
   armyOf, armySize, canAfford, canRaid, enemyOf, heroOf, inFountain, isAlive, isMonster, isSoldier, isUnclaimed, learnProblem, placementProblem,
-  radiusOf, speedOf, statsOf, workersOf, type Building, type Command, type GameState, type Lane, type Unit,
+  startStock, radiusOf, speedOf, statsOf, workersOf, type Building, type Command, type GameState, type Lane, type Unit,
 } from './game';
 import { canSee, seesPoint } from './sight';
-import { abilityOf, has, reachOf, shapeHits } from './spells';
+import { abilityOf, canPay, has, reachOf, shapeHits } from './spells';
 import { SLOTS, type Ability, type Slot } from './wardens';
 import { BASES, CAMPS, FOUNTAINS, LANES, NODES, PLOTS, TOWER_SITES, dist, type Point } from './map';
 
@@ -29,6 +29,7 @@ export function botCommands(s: GameState, player: number, skill: Skill = 'normal
   const learn = SLOTS.filter((k) => !learnProblem(s.players[player], k))
     .sort((a, b) => Number(b === 'r') - Number(a === 'r') || s.players[player].spells[a] - s.players[player].spells[b])[0];
   return [
+    ...(s.players[player].auto ? [] : [{ player, type: 'auto', on: true } as const]),
     ...economy(s, player, skill),
     ...callRaid(s, player),
     ...(learn ? [{ player, type: 'learn', spell: learn } as const] : []),
@@ -37,13 +38,13 @@ export function botCommands(s: GameState, player: number, skill: Skill = 'normal
 }
 
 const seatOf = (s: GameState, player: number) => s.players.filter((p) => p.team === s.players[player].team && p.id < player).length;
-const laneOf = (s: GameState, player: number): Lane => (seatOf(s, player) === 0 ? 'top' : 'bottom');
+const laneOf = (s: GameState, player: number): Lane => (seatOf(s, player) % 2 === 0 ? 'top' : 'bottom');
 
 /** A bot only spends what it brought in itself, so it never empties a teammate's savings. */
 function budget(s: GameState, player: number): Stock {
   const p = s.players[player];
   const mates = s.players.filter((q) => q.team === p.team).length;
-  const share = (r: Resource) => Math.min(s.stock[p.team][r], START_STOCK[r] / mates + p.gathered[r] - p.spent[r]);
+  const share = (r: Resource) => Math.min(s.stock[p.team][r], startStock(mates)[r] / mates + p.gathered[r] - p.spent[r]);
   return { food: share('food'), wood: share('wood'), gold: share('gold') };
 }
 
@@ -167,7 +168,7 @@ function economy(s: GameState, player: number, skill: Skill): Command[] {
   }
 
   // Then hire with the gold that is left, where the band has the shortest way to this player's lane.
-  const camp = s.buildings.filter((b) => b.kind === 'mercs' && b.team === p.team && b.cooldown <= 0)
+  const camp = s.buildings.filter((b) => b.kind === 'mercs' && b.team === p.team && b.charges > 0)
     .sort((a, b) => Number(b.lane === lane) - Number(a.lane === lane))[0];
   if (camp && army.length >= 3) {
     const have = (k: SoldierKind) => army.filter((u) => u.kind === k).length;
@@ -203,7 +204,7 @@ export function pickSpell(s: GameState, player: number, retreat: Point | null, c
   if (p.busy || h.dash || has(h, 'stun') || has(h, 'silence')) return null;
   const health = h.hp / h.maxHp;
   const at = (spell: Slot, aim: Point): Command => ({ player, type: 'cast', spell, x: aim.x, z: aim.z });
-  const ready = SLOTS.filter((k) => p.spells[k] > 0 && p.cooldowns[k] <= 0 && p.mana >= abilityOf(p, k).mana);
+  const ready = SLOTS.filter((k) => p.spells[k] > 0 && p.cooldowns[k] <= 0 && canPay(p, h, abilityOf(p, k), h.maxHp * 0.12));
   const foes = s.units.filter((u) => u.team !== h.team && isAlive(u) && dist(u, h) < 36 && (u.team !== 'neutral' || (h.order.kind === 'attack' && dist(u, h) < 20)) && canSee(s, h.team, u))
     .sort((a, b) => dist(a, h) - dist(b, h));
   const rivals = foes.filter((u) => u.kind === 'hero');
@@ -287,6 +288,9 @@ export function duel(s: GameState, player: number, foe: Unit): Command[] {
   const h = heroOf(s, player);
   const reach = statsOf(h).range;
   const gap = dist(h, foe);
+  // A thrown axe close by is worth fetching.
+  const axe = s.zones.find((z) => z.player === player && abilityOf(s.players[player], z.slot).drops && dist(z, h) < 14 && s.players[player].cooldowns[z.slot] > 1.5);
+  if (axe && !has(h, 'root')) return h.order.kind === 'move' && dist(h.order as unknown as Point, axe) < 1 ? [] : [{ player, type: 'move', x: axe.x, z: axe.z }];
   if (reach > 6 && foe.kind === 'hero' && statsOf(foe).range < reach - 3 && gap < reach * 0.6 && h.cooldown > 0.25) {
     const d = Math.max(0.1, gap);
     return [{ player, type: 'move', x: h.x + ((h.x - foe.x) / d) * 7, z: h.z + ((h.z - foe.z) / d) * 7 }];
@@ -374,7 +378,7 @@ function leadHero(s: GameState, player: number, skill: Skill): Command[] {
     if (health < 0.65) return null;
     const strong = s.players[player].level >= 6 && health > 0.8;
     const holds = s.buildings.filter((b) => b.kind === 'mercs' && b.team === team).length;
-    const camps = CAMPS.filter((c) => c.kind !== 'boss' && (c.outpost !== 'guardhouse' || strong) && dist(c, base) < dist(c, BASES[foe])
+    const camps = CAMPS.filter((c) => c.kind !== 'boss' && ((c.outpost !== 'guardhouse' && !c.crew?.some((k) => k === 'brute' || k === 'mauler')) || strong) && dist(c, base) < dist(c, BASES[foe])
       && (roams ? !!c.outpost && (c.outpost !== 'mercs' || holds < 3) : lane === 'top' ? c.x + c.z < 10 : c.x + c.z > -10))
       .sort((a, b) => dist(a, h) - dist(b, h));
     for (const c of camps) {

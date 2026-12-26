@@ -59,6 +59,8 @@ export const LARGE_GOLD: Spots = [
   [-76, -20]
 ];
 /** Camps that pay once when captured. The third number is what they hold: 0 food, 1 wood, 2 gold. */
+/** Experience camps: x, z, and then up to two kinds of enemy, each as its place in XP_FOES and how many. */
+export const XP_CAMPS: Spots = [];
 export const RESOURCE_CAMPS: Spots = [
   [31, 46, 0], [-57, -33, 1], [25, 79, 2]
 ];
