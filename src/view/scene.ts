@@ -11,6 +11,7 @@ import { buzz, type Spear, type Storm } from './storm';
 import type { Voodoo } from './voodoo';
 import { RULES, type FxKind } from '../sim/wardens';
 import type { Queen } from './frost';
+import './depth';
 import { EASIER } from './aim';
 import { HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type Bar, type BuildingModel, type UnitModel } from './models';
 import { Blood } from './brawler';
@@ -37,6 +38,39 @@ const still = (root: THREE.Object3D) => {
   root.updateMatrixWorld(true);
   root.updateMatrixWorld = () => {};
 };
+/** Its scale has changed after all. */
+const moved = (root: THREE.Object3D) => THREE.Object3D.prototype.updateMatrixWorld.call(root, true);
+
+/** How far outside the picture something can stand and still throw a shadow into it. */
+const SHADES = 26;
+interface Plot { root: THREE.Object3D; around: THREE.Sphere }
+/** Sorts scenery into squares, so that whole squares outside the picture are passed over at once, not leaf by leaf. */
+function plots(root: THREE.Object3D): Plot[] {
+  const [box, sphere] = [new THREE.Box3(), new THREE.Sphere()];
+  const inside: Plot[] = [];
+  const all = new Map<string, { root: THREE.Group; box: THREE.Box3 }>();
+  for (const o of [...root.children]) {
+    box.setFromObject(o).getBoundingSphere(sphere);
+    if (box.isEmpty()) continue;
+    if (sphere.radius > 30) { // all the woods, or the ground, which is always there
+      if (!(o instanceof THREE.Mesh)) inside.push(...plots(o));
+      continue;
+    }
+    const key = `${Math.floor(sphere.center.x / 40)} ${Math.floor(sphere.center.z / 40)}`;
+    let plot = all.get(key);
+    if (!plot) { all.set(key, (plot = { root: new THREE.Group(), box: new THREE.Box3() })); root.add(plot.root); }
+    plot.box.union(box);
+    plot.root.add(o);
+  }
+  return [...inside, ...[...all.values()].map((p) => ({ root: p.root, around: p.box.getBoundingSphere(new THREE.Sphere()) }))];
+}
+/** Whether any part of it would be drawn. */
+function shows(o: THREE.Object3D): boolean {
+  if (!o.visible) return false;
+  if ((o as THREE.Mesh).isMesh && ((o as THREE.Mesh).material as THREE.Material).visible) return true;
+  for (const c of o.children) if (shows(c)) return true;
+  return false;
+}
 export interface Ground { group: THREE.Group; colorAt: Terrain['colorAt'] }
 
 export type Pick = { kind: 'unit'; id: number } | { kind: 'building'; id: number } | { kind: 'node'; id: number } | { kind: 'ground'; x: number; z: number };
@@ -160,6 +194,11 @@ export class SceneView {
   private crowd = new Crowd(this.scene);
   private army = new Army(this.scene);
   private view = new THREE.Frustum();
+  /** Scenery by where it stands. */
+  private plots: Plot[];
+  private full: number[] = [];
+  /** Left out of the picture for this frame alone. */
+  private left: THREE.Object3D[] = [];
   /** Scenery the card hasn't been given yet. It gets a little with each frame, or coming across all of it for the first time would stutter. */
   private unseen: THREE.Object3D[] = [];
   private smooth = new Smooth();
@@ -229,6 +268,7 @@ export class SceneView {
     this.sun.shadow.normalBias = 0.05;
 
     s.add(terrain.group);
+    this.plots = plots(terrain.group);
     still(terrain.group);
 
     // A wooden rim, so the battlefield reads as a game board on a table.
@@ -243,6 +283,9 @@ export class SceneView {
     this.nodes.forEach((n, i) => {
       n.root.userData.pick = { kind: 'node', id: i } satisfies Pick;
       s.add(n.root);
+      const box = new THREE.Box3().setFromObject(n.root);
+      this.plots.push({ root: n.root, around: box.getBoundingSphere(new THREE.Sphere()) });
+      still(n.root);
     });
 
     for (const p of this.pools) {
@@ -858,7 +901,10 @@ export class SceneView {
     for (let i = 0; i < NODES.length; i++) {
       // Nodes shrink a little as they run low.
       const share = this.sight.nodes[i] / NODES[i].amount;
+      if (share === this.full[i]) continue;
+      this.full[i] = share;
       this.nodes[i].full.scale.setScalar(0.7 + 0.3 * share);
+      moved(this.nodes[i].root);
     }
 
     for (const [id, m] of this.buildings) {
@@ -886,19 +932,21 @@ export class SceneView {
     this.marker.material.opacity = 1 - this.markerAge * 2;
     if (how === 'show' && !this.patient) this.keepUp(dt);
     this.aimCamera();
-    this.gather();
+    const news = how === 'show' ? this.unseen.splice(0, 10) : [];
+    this.gather(how === 'show' && !news.length);
     const { shadowMap } = this.renderer;
     shadowMap.autoUpdate = how !== 'show' || !this.quality.lazy;
     shadowMap.needsUpdate = this.frames++ % 2 === 0;
     if (how === 'announce') this.renderer.compile(this.scene, this.camera);
     else {
       this.renderer.info.reset();
-      const news = how === 'show' ? this.unseen.splice(0, 10) : [];
       for (const o of news) o.frustumCulled = false;
       if (how === 'show') this.smooth.draw(this.renderer, this.scene, this.camera, this.quality.samples);
       else this.renderer.render(this.scene, this.camera);
       for (const o of news) o.frustumCulled = true;
     }
+    for (const o of this.left) o.visible = true;
+    this.left.length = 0;
     for (const d of this.units.values()) d.troop?.restore();
     // Swallowed archers and the like have no troop.
     for (const f of this.fallen) f.d.troop?.restore();
@@ -940,7 +988,13 @@ export class SceneView {
   }
 
   /** Hands everything that is drawn in crowds to them, once everyone stands where they should. */
-  private gather() {
+  private gather(sparing: boolean) {
+    this.view.setFromProjectionMatrix(m4.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+    for (const { root, around } of this.plots) root.visible = !sparing || this.view.intersectsSphere(reach.set(around.center, around.radius + SHADES));
+    const skip = (o: THREE.Object3D) => { o.visible = false; this.left.push(o); };
+    // Shadows of those just outside the picture still reach into it. Wardens stay in any case, because what they do can reach far.
+    const near = (d: Drawn) => this.view.intersectsSphere(reach.set(d.root.position, 12));
+    for (const d of this.units.values()) if (!d.ring && d.root.visible && !near(d)) skip(d.root);
     // Whoever is out of sight can wait until they come back.
     for (const o of this.scene.children) if (o.visible) o.updateMatrixWorld();
     const bar = (b: Bar) => {
@@ -949,7 +1003,6 @@ export class SceneView {
       if (b.pieces) for (const p of b.pieces.shown) this.crowd.add(p.mesh, p.tint);
       else this.crowd.add(b.fill, b.tint);
     };
-    this.view.setFromProjectionMatrix(m4.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
     // How many of the screen's pixels something one unit high covers in the middle of the picture.
     const pixels = (innerHeight * devicePixelRatio) / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.zoom);
     const { detail, lazy } = this.quality;
@@ -962,13 +1015,14 @@ export class SceneView {
     };
     for (const f of this.fallen) simplify(f.d);
     for (const d of this.units.values()) {
-      // Shadows of those just outside the picture still reach into it.
-      if (!d.root.visible || !this.view.intersectsSphere(reach.set(d.root.position, 12))) continue;
+      if (!d.root.visible || !near(d)) continue;
       simplify(d);
       if (!d.ghost) d.troop?.enlist(this.army);
       if (!d.ghost) for (const m of d.parts) this.crowd.add(m);
       bar(d.bar);
       d.marks.gather(this.crowd);
+      // Nearly all soldiers are drawn by the crowds alone.
+      if (!d.ring && !shows(d.root)) skip(d.root);
     }
     for (const m of this.buildings.values()) bar(m.bar);
     this.magic.crowd(this.crowd);
@@ -1129,7 +1183,7 @@ export class SceneView {
     d.flash = Math.max(0, d.flash - dt * 6);
     const size = u.kind === 'hero' ? HERO.scale : isBoss(u.kind) ? BOSSES[u.kind].scale : u.kind === 'lookout' ? 1.35 : 1;
     d.figure.scale.setScalar(size * (1 + d.flash * 0.12) * (d.troop?.size ?? 1));
-    d.marks.show(u, time / TICK_RATE, size * 0.95, d.troop?.wolfman?.wild ? WILD : d.troop?.vampire ? DRENCHED : d.troop?.brawler?.raging ? RAGING : d.troop?.brawler ? BLEEDING : d.troop?.gunner ? PRIMED : d.troop?.burns ? [d.troop.burns] : undefined, this.magic.covers(u.id));
+    d.marks.show(u, time / TICK_RATE, size * 0.95, d.troop?.wolfman?.wild ? WILD : d.troop?.vampire ? DRENCHED : d.troop?.brawler?.raging ? RAGING : d.troop?.brawler ? BLEEDING : d.troop?.gunner ? PRIMED : d.troop?.burns ? [d.troop.burns] : undefined, () => this.magic.covers(u.id));
     this.haunt(d, 'hidden' in u.fx && d.down === null);
 
     if (d.sack) {

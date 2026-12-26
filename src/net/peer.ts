@@ -2,7 +2,8 @@
 // by room code; the match itself goes straight between the players.
 
 import { Peer, type DataConnection, type PeerOptions } from 'peerjs';
-import type { Link } from './room';
+import { MAX_STATE_TEXT, type Link } from './room';
+import { squeezer } from './squeeze';
 
 const PREFIX = 'tabletop-titans-';
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // none that look alike
@@ -14,16 +15,19 @@ const newCode = () => Array.from(crypto.getRandomValues(new Uint32Array(CODE_LEN
 const localPort = location.hostname === 'localhost' && Number(new URLSearchParams(location.search).get('broker'));
 const OPTIONS: PeerOptions = localPort ? { host: 'localhost', port: localPort, path: '/', secure: false, debug: 0 } : { debug: 0 };
 
-function linkOf(conn: DataConnection): Link {
+/** `most` is how long a message that arrives squeezed may be once it is unpacked. Guests have nothing that long to say. */
+function linkOf(conn: DataConnection, most = 0): Link {
+  const squeeze = squeezer((data) => { if (conn.open) void conn.send(data); }, (text) => link.onMessage(text), most);
   const link: Link = {
-    send: (text) => { if (conn.open) void conn.send(text); },
+    send: (text) => squeeze.send(text),
     close: () => conn.close(),
     onMessage: () => {},
     onClose: () => {},
     stats: () => conn.peerConnection.getStats(),
     backlog: () => conn.dataChannel?.bufferedAmount ?? 0,
+    saved: squeeze.saved,
   };
-  conn.on('data', (d) => { if (typeof d === 'string') link.onMessage(d); });
+  conn.on('data', (d) => squeeze.receive(d));
   conn.on('close', () => link.onClose());
   conn.on('error', () => link.onClose());
   return link;
@@ -84,7 +88,7 @@ export function joinRoom(code: string): Promise<Link> {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        const link = linkOf(conn);
+        const link = linkOf(conn, MAX_STATE_TEXT);
         const close = link.close;
         link.close = () => { close(); peer.destroy(); };
         resolve(link);

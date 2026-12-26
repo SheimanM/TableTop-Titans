@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import type { Act } from './captain';
 import { glaze, type Glaze } from './glaze';
-import { hues, pick, Swarm } from './swarm';
+import { hues, pick, sendFirst, Swarm } from './swarm';
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
 const SPARKS = hues(0xffffff, 0xe4f6ff, 0xb4e4ff, 0x74c8ff, 0x4aa6ff);
@@ -16,9 +16,8 @@ export const [FORKS, BALLS] = [0.12, 0.2];
 const BEAT = 1 / 18;
 
 const spot = new THREE.Vector3();
-const side = new THREE.Vector3();
-const over = new THREE.Vector3();
 const scale = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0);
 const near = (n: number) => (Math.random() - 0.5) * 2 * n;
 const round = () => Math.random() * Math.PI * 2;
 const sparks = (most: number, carried = true) => { const s = new Swarm(most, true, new THREE.OctahedronGeometry(1, 0).scale(0.55, 2.4, 0.55)); s.carried = carried; return s; };
@@ -26,21 +25,33 @@ const sparks = (most: number, carried = true) => { const s = new Swarm(most, tru
 // ---------------------------------------------------------------- lightning
 
 const [CORE, GLOW] = [new THREE.Color(0xf6fcff), new THREE.Color(0x3fa2ff)];
-/** Many bolts in one drawing: white inside, blue around it. */
+/** How a bolt is three-sided. */
+const [CORNERS, RISES] = [[0, 1, 2].map((k) => Math.cos(k * 2.0944)), [0, 1, 2].map((k) => Math.sin(k * 2.0944))];
+/** The corners round the last place and the one before it: three close by, then three further out. */
+let [here, last] = [new Float64Array(18), new Float64Array(18)];
+/** Places along bolts, used over and over. A bolt takes some while it is being made, and its branches the ones after that. */
+const spare: THREE.Vector3[] = [];
+let taken = 0;
+/** Many bolts in one drawing: white inside, blue around it. All of it changes 18 times a second, so it goes straight into the numbers for the card. */
 class Arcs {
   readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
-  private glows: number[] = [];
-  private cores: number[] = [];
+  /** The blue goes in from the front. The white has to come after all of it, so it waits here until the end. */
+  private spots: Float32Array;
+  private tints: Float32Array;
+  private white = { spots: new Float32Array(900), tints: new Float32Array(1200) };
+  private glows = 0;
+  private cores = 0;
   private owed = 0;
 
   /** Makes everything thinner or thicker. */
   size = 1;
 
   /** With `world` all places are on the board, whatever carries the mesh. */
-  constructor(private most: number, world = false) {
+  constructor(most: number, world = false) {
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(most * 36 * 3), 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(most * 36 * 4), 4));
+    [this.spots, this.tints] = [new Float32Array(most * 36 * 3), new Float32Array(most * 36 * 4)];
+    geo.setAttribute('position', new THREE.BufferAttribute(this.spots, 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('color', new THREE.BufferAttribute(this.tints, 4).setUsage(THREE.DynamicDrawUsage));
     geo.setDrawRange(0, 0);
     this.mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, toneMapped: false }));
     this.mesh.frustumCulled = false;
@@ -57,52 +68,93 @@ class Arcs {
     return true;
   }
 
-  begin() { this.glows = []; this.cores = []; }
+  begin() { this.glows = this.cores = 0; }
 
-  /** A bolt along these places, which gets thinner to its end with `thins`. */
-  path(line: THREE.Vector3[], wide: number, seen = 1, thins = 0.75) {
-    const rings = line.map((p, i) => {
-      side.copy(line[Math.min(i + 1, line.length - 1)]).sub(line[Math.max(0, i - 1)]).normalize();
-      over.set(Math.abs(side.y) > 0.8 ? 1 : 0, Math.abs(side.y) > 0.8 ? 0 : 1, 0).cross(side).normalize();
-      const up = side.clone().cross(over);
-      const r = wide * this.size * (1 - thins * (i / (line.length - 1)));
-      return [1, 2.7].map((big) => [0, 1, 2].map((k) => p.clone().addScaledVector(over, Math.cos(k * 2.0944) * r * big).addScaledVector(up, Math.sin(k * 2.0944) * r * big)));
-    });
-    for (let i = 1; i < rings.length; i++) for (const [layer, list, tint, alpha] of [[0, this.cores, CORE, seen], [1, this.glows, GLOW, seen * 0.42]] as const) {
-      const [a, b] = [rings[i - 1][layer], rings[i][layer]];
-      for (let k = 0; k < 3; k++) {
-        const j = (k + 1) % 3;
-        for (const p of [a[k], a[j], b[j], a[k], b[j], b[k]]) list.push(p.x, p.y, p.z, tint.r, tint.g, tint.b, alpha);
+  /** The three sides between the last two places. */
+  private sides(spots: Float32Array, tints: Float32Array, n: number, from: number, tint: THREE.Color, alpha: number) {
+    // What doesn't fit is left out.
+    if ((n + 18) * 3 > spots.length) return n;
+    let o = n * 3, q = n * 4;
+    for (let k = 0; k < 3; k++) {
+      const a = from + k * 3, b = from + ((k + 1) % 3) * 3;
+      spots[o++] = last[a]; spots[o++] = last[a + 1]; spots[o++] = last[a + 2];
+      spots[o++] = last[b]; spots[o++] = last[b + 1]; spots[o++] = last[b + 2];
+      spots[o++] = here[b]; spots[o++] = here[b + 1]; spots[o++] = here[b + 2];
+      spots[o++] = last[a]; spots[o++] = last[a + 1]; spots[o++] = last[a + 2];
+      spots[o++] = here[b]; spots[o++] = here[b + 1]; spots[o++] = here[b + 2];
+      spots[o++] = here[a]; spots[o++] = here[a + 1]; spots[o++] = here[a + 2];
+    }
+    for (let i = 0; i < 18; i++) { tints[q++] = tint.r; tints[q++] = tint.g; tints[q++] = tint.b; tints[q++] = alpha; }
+    return n + 18;
+  }
+
+  /** A bolt along the first `count` of these places, which gets thinner to its end with `thins`. */
+  path(line: THREE.Vector3[], wide: number, seen = 1, thins = 0.75, start = 0, count = line.length) {
+    for (let i = 0; i < count; i++) {
+      const p = line[start + i], to = line[start + Math.min(i + 1, count - 1)], from = line[start + Math.max(0, i - 1)];
+      let sx = to.x - from.x, sy = to.y - from.y, sz = to.z - from.z;
+      const long = Math.sqrt(sx * sx + sy * sy + sz * sz) || 1;
+      sx /= long; sy /= long; sz /= long;
+      // Two ways across it.
+      const up = Math.abs(sy) > 0.8;
+      let ox = up ? 0 : sz, oy = up ? -sz : 0, oz = up ? sy : -sx;
+      const flat = Math.sqrt(ox * ox + oy * oy + oz * oz) || 1;
+      ox /= flat; oy /= flat; oz /= flat;
+      const ux = sy * oz - sz * oy, uy = sz * ox - sx * oz, uz = sx * oy - sy * ox;
+      const r = wide * this.size * (1 - thins * (i / (count - 1)));
+      const spent = last;
+      last = here;
+      here = spent;
+      for (let k = 0; k < 6; k++) {
+        const big = k < 3 ? r : r * 2.7;
+        const c = CORNERS[k % 3] * big, u = RISES[k % 3] * big;
+        here[k * 3] = p.x + ox * c + ux * u; here[k * 3 + 1] = p.y + oy * c + uy * u; here[k * 3 + 2] = p.z + oz * c + uz * u;
       }
+      if (!i) continue;
+      if ((this.cores + 18) * 3 > this.white.spots.length && this.white.spots.length < this.spots.length) {
+        const old = this.white;
+        this.white = { spots: new Float32Array(old.spots.length * 2), tints: new Float32Array(old.tints.length * 2) };
+        this.white.spots.set(old.spots);
+        this.white.tints.set(old.tints);
+      }
+      this.cores = this.sides(this.white.spots, this.white.tints, this.cores, 0, CORE, seen);
+      this.glows = this.sides(this.spots, this.tints, this.glows, 9, GLOW, seen * 0.42);
     }
   }
 
   /** From one place to another on a crooked path, with smaller bolts that branch off and end in the air. */
   bolt(from: THREE.Vector3, to: THREE.Vector3, { wide = 0.07, jag = 0.13, forks = 0, seen = 1, steps = 8, thins = 0.4 } = {}) {
     const far = from.distanceTo(to);
-    const line = Array.from({ length: steps + 1 }, (_, i) => {
+    const start = taken;
+    taken += steps + 1;
+    while (spare.length < taken + 1) spare.push(new THREE.Vector3());
+    for (let i = 0; i <= steps; i++) {
       const k = i / steps;
       const loose = i && i < steps ? far * jag * (0.35 + 0.65 * Math.sin(k * Math.PI)) : 0;
-      return from.clone().lerp(to, k).add(spot.set(near(loose), near(loose), near(loose)));
-    });
-    this.path(line, wide, seen, thins);
-    for (let f = 0; f < forks; f++) {
-      const i = 1 + Math.floor(Math.random() * (steps - 2));
-      const way = to.clone().sub(from).multiplyScalar(0.12 + 0.2 * Math.random()).add(spot.set(near(far), near(far), near(far)).multiplyScalar(0.2));
-      this.bolt(line[i], line[i].clone().add(way), { wide: wide * 0.55, jag: 0.2, steps: 4, seen: seen * 0.9, thins: 0.9, forks: forks > 3 && f < 2 ? 1 : 0 });
+      spare[start + i].lerpVectors(from, to, k).add(spot.set(near(loose), near(loose), near(loose)));
     }
+    this.path(spare, wide, seen, thins, start, steps + 1);
+    for (let f = 0; f < forks; f++) {
+      const from1 = spare[start + 1 + Math.floor(Math.random() * (steps - 2))];
+      const end = spare[taken++].copy(to).sub(from).multiplyScalar(0.12 + 0.2 * Math.random()).add(spot.set(near(far), near(far), near(far)).multiplyScalar(0.2)).add(from1);
+      this.bolt(from1, end, { wide: wide * 0.55, jag: 0.2, steps: 4, seen: seen * 0.9, thins: 0.9, forks: forks > 3 && f < 2 ? 1 : 0 });
+      taken--;
+    }
+    taken = start;
   }
 
   end() {
-    const all = [...this.glows, ...this.cores];
-    const { position, color } = this.mesh.geometry.attributes as Record<string, THREE.BufferAttribute>;
-    const n = Math.min(this.most * 36, all.length / 7);
-    for (let i = 0; i < n; i++) {
-      position.setXYZ(i, all[i * 7], all[i * 7 + 1], all[i * 7 + 2]);
-      color.setXYZW(i, all[i * 7 + 3], all[i * 7 + 4], all[i * 7 + 5], all[i * 7 + 6]);
+    const { geometry } = this.mesh;
+    const room = this.spots.length / 3;
+    const whites = Math.min(this.cores, room - this.glows);
+    this.spots.set(this.white.spots.subarray(0, whites * 3), this.glows * 3);
+    this.tints.set(this.white.tints.subarray(0, whites * 4), this.glows * 4);
+    const n = this.glows + whites;
+    if (n) {
+      sendFirst(geometry.attributes.position as THREE.BufferAttribute, n * 3);
+      sendFirst(geometry.attributes.color as THREE.BufferAttribute, n * 4);
     }
-    position.needsUpdate = color.needsUpdate = true;
-    this.mesh.geometry.setDrawRange(0, n);
+    geometry.setDrawRange(0, n);
     this.mesh.visible = n > 0;
   }
 
@@ -558,7 +610,7 @@ export function stormfront(all: Doomed[], wait: number): Act {
       c.puffs.forEach((f, k) => {
         const size = grown * f.r * c.big * (1 + 0.05 * Math.sin(age * 3 + f.turn));
         spot.set(c.at.x + f.x * c.big * grown, c.high + (f.y + 0.6 * (1 - grown)) * c.big, c.at.z + f.z * c.big * grown);
-        puffs.setMatrixAt(i * PUFFS + k, size > 0.01 ? pose.compose(spot, turned.setFromAxisAngle(over.set(0, 1, 0), f.turn + age * 0.4), scale.set(size, size * 0.68, size * 0.9)) : NONE);
+        puffs.setMatrixAt(i * PUFFS + k, size > 0.01 ? pose.compose(spot, turned.setFromAxisAngle(UP, f.turn + age * 0.4), scale.set(size, size * 0.68, size * 0.9)) : NONE);
         puffs.setColorAt(i * PUFFS + k, tint.copy(f.tint).lerp(LIT, c.flash * (k % 3 ? 0.55 : 1)));
       });
       c.drops.forEach((d, k) => {

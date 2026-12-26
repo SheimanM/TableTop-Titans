@@ -205,8 +205,10 @@ export const maxHpOf = (t: Unit | Building) => (isBuilding(t) ? BUILDINGS[t.kind
 export const enemyOf = (t: Team): Team => (t === 'good' ? 'evil' : 'good');
 const emptyStock = (): Stock => ({ food: 0, wood: 0, gold: 0 });
 
-export const unitById = (s: GameState, id: number) => s.units.find((u) => u.id === id);
-export const buildingById = (s: GameState, id: number) => s.buildings.find((b) => b.id === id);
+// Asked for hundreds of times per step, so these make nothing new.
+const withId = <T extends { id: number }>(all: readonly T[], id: number): T | undefined => { for (let i = 0; i < all.length; i++) if (all[i].id === id) return all[i]; return undefined; };
+export const unitById = (s: GameState, id: number) => withId(s.units, id);
+export const buildingById = (s: GameState, id: number) => withId(s.buildings, id);
 export const targetById = (s: GameState, id: number): Unit | Building | undefined => unitById(s, id) ?? buildingById(s, id);
 export const heroOf = (s: GameState, player: number) => unitById(s, s.players[player].heroId)!;
 export const keepOf = (s: GameState, team: Team) => s.buildings.find((b) => b.kind === 'keep' && b.team === team);
@@ -911,9 +913,10 @@ function firstStop(from: Point, lane: Lane, team: Team): number {
 
 /** Slide units around buildings. Building spots always leave room to pass. */
 function keepOutOfBuildings(s: GameState, u: Unit) {
+  const wide = statsOf(u).radius * 0.8;
   for (const b of s.buildings) {
     if (b.kind === 'keep') continue; // path finding already goes around these
-    const need = BUILDINGS[b.kind].radius + statsOf(u).radius * 0.8;
+    const need = BUILDINGS[b.kind].radius + wide;
     if (Math.abs(u.x - b.x) >= need || Math.abs(u.z - b.z) >= need) continue;
     const d = dist(u, b);
     if (d >= need) continue;
@@ -1184,7 +1187,8 @@ export function nearestEnemy(s: GameState, u: Unit | Building, range: number, wa
     if (o.kind === 'lookout') return !isBuilding(u) && u.team !== 'neutral' && (u.warden ? fromAfar(u.warden) : statsOf(u).range > 5) && o.team !== 'neutral';
     return o.team !== 'neutral' || (o.order.kind === 'attack' && !!CAMPS[o.camp!].outpost);
   };
-  for (const o of s.units) if (minds(o)) consider(o);
+  // Being far away rules out nearly everyone, so that comes first here too.
+  for (const o of s.units) if (Math.abs(o.x - u.x) <= bestD + BUILDINGS.keep.radius && minds(o)) consider(o);
   // Armies stay on their way: only heroes and raiders go for outposts.
   if (u.team !== 'neutral') for (const b of s.buildings) if (hero || b.camp === null) consider(b);
   return best;
@@ -1445,11 +1449,12 @@ function thinkLookout(s: GameState, u: Unit) {
 /** Nudge overlapping units apart. Workers pass through each other so they never jam. */
 function separate(s: GameState) {
   const us = s.units.filter((u) => isAlive(u) && u.kind !== 'worker' && u.kind !== 'lookout');
+  const wide = us.map((u) => statsOf(u).radius);
   for (let i = 0; i < us.length; i++) {
+    const a = us[i];
     for (let j = i + 1; j < us.length; j++) {
-      const a = us[i];
       const b = us[j];
-      const need = statsOf(a).radius + statsOf(b).radius;
+      const need = wide[i] + wide[j];
       if (Math.abs(a.x - b.x) >= need || Math.abs(a.z - b.z) >= need) continue;
       const d = dist(a, b);
       if (d >= need) continue;

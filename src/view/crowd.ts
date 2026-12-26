@@ -56,13 +56,13 @@ class Copies {
 
 /** Collects what to draw this frame. The meshes themselves stay in the scene, out of sight, so that they can still be clicked. */
 export class Crowd {
-  private kinds = new Map<string, Copies>();
+  private kinds = new Map<number, Copies>();
 
   constructor(private scene: THREE.Scene) {}
 
   /** Another one like `mesh`, where `mesh` is now. Its matrix has to be up to date. */
   add(mesh: THREE.Mesh, tint?: THREE.Color) {
-    const key = `${mesh.geometry.id} ${(mesh.material as THREE.Material).id} ${mesh.renderOrder}`;
+    const key = (mesh.geometry.id * 2 ** 24 + (mesh.material as THREE.Material).id) * 32 + mesh.renderOrder;
     let c = this.kinds.get(key);
     if (!c) this.kinds.set(key, (c = new Copies(this.scene, mesh, !!tint)));
     c.add(mesh.matrixWorld, tint);

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { cutOut, type Blood } from './brawler';
 import { Drip, jitter, type Fire } from './fire';
 import { mat } from './models';
-import { hues, pick, Swarm } from './swarm';
+import { hues, pick, sendFirst, Swarm } from './swarm';
 
 const { clamp, smoothstep } = THREE.MathUtils;
 
@@ -343,7 +343,7 @@ export class Links {
       this.mesh.setMatrixAt(i, pose.compose(a.lerp(b, 0.5), turned, wide.set(big, big * long, big)));
     }
     this.mesh.count = n;
-    this.mesh.instanceMatrix.needsUpdate = true;
+    sendFirst(this.mesh.instanceMatrix, n * 16);
   }
 }
 

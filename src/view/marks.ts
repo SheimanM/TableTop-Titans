@@ -52,16 +52,26 @@ const SIGNS: Sign[] = [
 export class Marks {
   readonly root = new THREE.Group();
   private made = new Map<Sign, THREE.Group>();
+  /** Whether anything was at work on them the last time. */
+  private lit = false;
 
   gather(crowd: Crowd) {
     if (this.root.visible) for (const g of this.made.values()) if (g.visible) for (const m of g.children) crowd.add(m as THREE.Mesh);
   }
 
   /** `shown` are effects that the body itself already shows, and `covered` those that a spell draws in a way of its own. */
-  show(u: Unit, time: number, size: number, shown?: readonly FxKind[], covered?: readonly FxKind[]) {
+  show(u: Unit, time: number, size: number, shown: readonly FxKind[] | undefined, covered: () => readonly FxKind[]) {
     this.root.scale.setScalar(size);
+    // Most of the time nothing is at work on most of them.
+    let any = false;
+    for (const _ in u.fx) { any = true; break; }
+    if (!any && !this.lit) return;
+    this.lit = any;
+    const hides = any ? covered() : [];
     for (const sign of SIGNS) {
-      const on = sign.when.some((k) => k in u.fx && !shown?.includes(k) && !covered?.includes(k)) && !('life' in u.fx && sign.when.includes('rage')); // stronger summons are not enraged
+      let on = false;
+      for (const k of sign.when) if (k in u.fx && !shown?.includes(k) && !hides.includes(k)) on = true;
+      if (on && 'life' in u.fx && sign.when.includes('rage')) on = false; // stronger summons are not enraged
       let g = this.made.get(sign);
       if (on && !g) {
         g = new THREE.Group();

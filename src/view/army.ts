@@ -97,13 +97,13 @@ class Rank {
 }
 
 export class Army {
-  private ranks = new Map<string, Rank>();
+  private ranks = new Map<number, Rank>();
 
   constructor(private scene: THREE.Scene) {}
 
   /** One more, in the pose they have now. */
   add(skin: THREE.SkinnedMesh) {
-    const key = `${skin.geometry.id} ${(skin.material as THREE.Material).id}`;
+    const key = skin.geometry.id * 2 ** 24 + (skin.material as THREE.Material).id;
     let r = this.ranks.get(key);
     if (!r) this.ranks.set(key, (r = new Rank(this.scene, skin)));
     r.add(skin);

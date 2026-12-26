@@ -20,6 +20,8 @@ export interface Link {
   /** For the stress test: what the browser knows about the connection, and how many bytes still wait to leave. */
   stats?(): Promise<RTCStatsReport>;
   backlog?(): number;
+  /** Bytes of long messages that were sent, before and after they were squeezed. */
+  saved?: { from: number; to: number };
 }
 
 export interface Lobby {
@@ -56,11 +58,11 @@ type ToGuest =
   | { t: 'no'; why: string };
 
 /** Raise this whenever the rules or messages change. Two versions can't play one match. */
-export const VERSION = 15;
+export const VERSION = 16;
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest
-const MAX_STATE_TEXT = 4_000_000; // characters in one message from the host
+export const MAX_STATE_TEXT = 4_000_000; // characters in one message from the host
 /** Messages a guest may send per second, and how many may arrive at once after a pause. Playing takes about five. */
 const RATE = 40;
 const BURST = 240;

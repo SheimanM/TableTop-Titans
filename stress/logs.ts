@@ -20,11 +20,15 @@ export const heap = () => { const m = (performance as { memory?: { usedJSHeapSiz
 
 // ---------------------------------------------------------------- the computer
 
+/** So that results from before and after a change can be told apart. */
+const VERSION_NAME = 'after optimizing, 26 December 2026';
+
 export async function machine(gl: WebGLRenderingContext | WebGL2RenderingContext, card: string): Promise<string[][]> {
   const nav = navigator as Navigator & { deviceMemory?: number; getBattery?: () => Promise<{ charging: boolean; level: number }>; userAgentData?: { platform: string; brands: Array<{ brand: string; version: string }> } };
   const battery = await nav.getBattery?.().catch(() => null);
   const line = ((nav as { connection?: unknown }).connection ?? null) as { effectiveType?: string; rtt?: number; downlink?: number } | null;
   return [
+    ['Version of the game', VERSION_NAME],
     ['Graphics', card],
     ['Browser', nav.userAgent],
     ['Processor threads', String(nav.hardwareConcurrency ?? 'unknown')],
@@ -290,6 +294,7 @@ export async function online(code: string | null, name: string): Promise<Online>
       ['Sent', sent.tell(seconds, once)],
       ['Received', got.tell(seconds, once)],
       ['Waiting to be sent at the end', kb(backlog)],
+      ...links.filter((l) => l.saved?.from).map((l): [string, string] => ['Whole match, sent squeezed', `${kb(l.saved!.to)} instead of ${kb(l.saved!.from)}`]),
       ...(gaps.length ? [['Time between ticks (50 ms is perfect)', `average ${ms(mean(gaps))}, slowest 5% ${ms(share(gaps, 0.95))}, slowest 1% ${ms(share(gaps, 0.99))}, worst ${ms(share(gaps, 1))}`]] : []),
       ...more,
     ];

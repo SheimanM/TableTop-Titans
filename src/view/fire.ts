@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { fogged } from './sight';
+import { grow, lifeOf, sendFirst } from './swarm';
 
 /** Shared by everything that flickers. */
 const clock = { value: 0 };
@@ -76,22 +77,27 @@ export class Fire {
 
   move(dt: number) {
     clock.value += dt;
-    this.flames = this.flames.filter((f) => (f.age += dt) < f.life);
-    this.flames.forEach((f, i) => {
+    grow(this.flames, dt, lifeOf);
+    const n = this.flames.length;
+    this.mesh.count = n;
+    this.mesh.visible = n > 0;
+    if (!n) return;
+    const [m, c] = [this.mesh.instanceMatrix.array, this.mesh.instanceColor!.array];
+    for (let i = 0; i < n; i++) {
+      const f = this.flames[i];
       f.go.y += f.lift * dt;
       f.at.addScaledVector(f.go, dt);
       if (f.at.y < 0.2) f.at.y = 0.2;
       const t = f.age / f.life;
       const s = f.size * Math.min(1, 0.35 + t * 5) * (1 - t) ** 0.7;
       this.turn.setFromUnitVectors(UP, this.way.copy(f.go).normalize());
-      this.mesh.setMatrixAt(i, this.pose.compose(f.at, this.turn, this.size.setScalar(s)));
+      this.pose.compose(f.at, this.turn, this.size.setScalar(s)).toArray(m, i * 16);
       const step = t * (f.ramp.length - 1);
       const k = Math.floor(step);
-      this.mesh.setColorAt(i, this.color.copy(f.ramp[k]).lerp(f.ramp[Math.min(k + 1, f.ramp.length - 1)], step - k));
-    });
-    this.mesh.count = this.flames.length;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor!.needsUpdate = true;
+      this.color.copy(f.ramp[k]).lerp(f.ramp[Math.min(k + 1, f.ramp.length - 1)], step - k).toArray(c, i * 3);
+    }
+    sendFirst(this.mesh.instanceMatrix, n * 16);
+    sendFirst(this.mesh.instanceColor!, n * 3);
   }
 }
 
