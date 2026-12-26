@@ -400,6 +400,8 @@ export class Ruin {
   private leaves = new Motes(leaf(), new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, flatShading: true, roughness: 0.8 }), 420, true, [0.9, 1.1]);
   private plumes = new Motes(PLUME(), new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, flatShading: true, roughness: 0.8 }), 200, true);
   private burn = stain(0x0b0f08, 0x9dff5a);
+  /** Kept apart, because the board paints everything on a hidden warden like a ghost. */
+  private scorch = this.burn.material;
   private rubble: Rubble | null = null;
   private whole: THREE.BufferGeometry;
   private part: THREE.BufferGeometry | null = null;
@@ -501,7 +503,7 @@ export class Ruin {
 
   private tints(color: number) { this.flash.mesh.material.uniforms.color.value.set(color); }
   private stains(core: number, rim: number) {
-    const { uniforms } = this.burn.material;
+    const { uniforms } = this.scorch;
     uniforms.core.value.set(core);
     uniforms.rim.value.set(rim);
   }
@@ -647,7 +649,7 @@ export class Ruin {
     this.skin.visible = k < 1;
     Object.assign(this.burn, { visible: t > 0.04 });
     this.burn.scale.setScalar(0.78);
-    const paint = this.burn.material.uniforms;
+    const paint = this.scorch.uniforms;
     paint.wide.value = 0.95 * smoothstep(t, 0.04, 0.3) * (1 - 0.25 * smoothstep(t, UNDER, UNDER + 0.25));
     paint.hot.value = 1.6 * (1 - smoothstep(t, UNDER + 0.25, 2.5));
     paint.shown.value = 1 - smoothstep(t, 2.85, 3.2);
@@ -805,7 +807,7 @@ export class Ruin {
     this.skin.visible = k < 1;
     this.burn.visible = true;
     this.burn.scale.setScalar(0.72);
-    const paint = this.burn.material.uniforms;
+    const paint = this.scorch.uniforms;
     paint.wide.value = 0.95 * smoothstep(t, 0, 0.14) * (1 - smoothstep(t, GONE + 0.03, GONE + 0.3));
     paint.hot.value = 0.9 + 0.3 * Math.sin(t * 17);
     paint.shown.value = 1;
@@ -893,7 +895,7 @@ export class Ruin {
     if (was === 0) this.stains(0xbfe8ff, 0xffffff);
     this.burn.visible = true;
     this.burn.scale.setScalar(0.95);
-    const paint = this.burn.material.uniforms;
+    const paint = this.scorch.uniforms;
     paint.wide.value = 0.75 * smoothstep(t, 0, 0.3) + 0.15 * smoothstep(t, BREAKS, BREAKS + 0.2);
     paint.hot.value = 0.8;
     paint.shown.value = 0.55 * (1 - smoothstep(t, BREAKS + 0.3, BREAKS + 0.9));
@@ -958,7 +960,7 @@ export class Ruin {
     if (t > EATEN) this.skin.visible = false;
     if (t > EATS + 0.3) this.skin.castShadow = false;
     // It soaks into the ground around what is left.
-    const paint = this.burn.material.uniforms;
+    const paint = this.scorch.uniforms;
     this.burn.visible = t > EATS;
     this.burn.position.z = -0.75;
     this.burn.scale.setScalar(1.05);
@@ -1044,7 +1046,7 @@ export class Ruin {
     if (t > BURNT) this.skin.visible = false;
     if (t > 0.65) this.skin.castShadow = false;
     // A patch of soot with a few last flames.
-    const paint = this.burn.material.uniforms;
+    const paint = this.scorch.uniforms;
     this.burn.visible = t > 0.5;
     this.burn.position.z = -0.45;
     this.burn.scale.setScalar(0.85);
@@ -1212,6 +1214,6 @@ export class Ruin {
     this.leaves.dispose();
     this.plumes.dispose();
     this.burn.geometry.dispose();
-    this.burn.material.dispose();
+    this.scorch.dispose();
   }
 }

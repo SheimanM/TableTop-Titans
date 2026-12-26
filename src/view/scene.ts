@@ -454,6 +454,8 @@ export class SceneView {
   }
 
   private discard(d: Drawn) {
+    // A match can end while someone is hidden, and they clean up with their own paints.
+    this.haunt(d, false);
     this.scene.remove(d.root);
     d.troop?.dispose();
     if (d.pup && d.seen) this.magic.scatter(d.root.position);
