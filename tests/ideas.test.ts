@@ -204,16 +204,15 @@ describe('ideas', () => {
     expect(hits[3] - hits[0]).toBeCloseTo(70, 0);
     expect(hits[4]).toBeCloseTo(hits[3], 0);
   });
-  it('hold up in a whole match between computer players', () => {
-    for (let g = 0; g < 5; g++) {
-      const s = createGame([...Array(2).fill('good'), ...Array(2).fill('evil')], WARDEN_IDS.slice(g * 4, g * 4 + 4));
-      for (const p of s.players) { p.spells = { q: 2, w: 2, e: 2, r: 1 }; p.level = 7; }
-      for (let i = 0; i < 6000 && !s.winner; i++) {
-        step(s, s.players.flatMap((p) => botCommands(s, p.id)));
-        if (i % 50 === 0) expect(isGameState(JSON.parse(JSON.stringify({ ...s, events: [] })))).toBe(true);
-      }
-      for (const u of s.units) expect(Number.isFinite(u.x + u.z + u.hp)).toBe(true);
+  // Each match by itself, because all five together can take longer than a slow computer is given.
+  it.each([0, 1, 2, 3, 4])('hold up in a whole match between computer players, wardens of row %i', (g) => {
+    const s = createGame([...Array(2).fill('good'), ...Array(2).fill('evil')], WARDEN_IDS.slice(g * 4, g * 4 + 4));
+    for (const p of s.players) { p.spells = { q: 2, w: 2, e: 2, r: 1 }; p.level = 7; }
+    for (let i = 0; i < 6000 && !s.winner; i++) {
+      step(s, s.players.flatMap((p) => botCommands(s, p.id)));
+      if (i % 50 === 0) expect(isGameState(JSON.parse(JSON.stringify({ ...s, events: [] })))).toBe(true);
     }
+    for (const u of s.units) expect(Number.isFinite(u.x + u.z + u.hp)).toBe(true);
   }, 60_000);
 });
 

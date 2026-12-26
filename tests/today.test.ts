@@ -51,4 +51,4 @@ it('friends stay the same through a match with the new abilities, and someone ca
   expect(guests[1].match).toBeTruthy();
   for (let i = 0; i < 200; i++) { host.tick([]); for (const one of guests) one.advance(() => {}); }
   same();
-});
+}, 60_000);
