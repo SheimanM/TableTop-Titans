@@ -237,10 +237,10 @@ const reachTo = (from: Point, aim: Point, range: number): Point => {
 };
 
 /** The one enemy meant by a point, for abilities that need one. */
-export function aimedEnemy(s: GameState, hero: Unit, aim: Point, range: number): Unit | undefined {
+export function aimedEnemy(s: GameState, hero: Unit, aim: Point, range: number, wanted = (_: Unit) => true): Unit | undefined {
   const near = (o: Unit) => dist(o, aim) - radiusOf(o);
   return foesOf(s, hero)
-    .filter((o) => near(o) < NEARBY && dist(o, hero) - radiusOf(o) - HERO.radius < range && canSee(s, hero.team, o))
+    .filter((o) => wanted(o) && near(o) < NEARBY && dist(o, hero) - radiusOf(o) - HERO.radius < range && canSee(s, hero.team, o))
     .sort((a, b) => near(a) - near(b))[0];
 }
 /** The friendly warden meant by a point, or the caster. */

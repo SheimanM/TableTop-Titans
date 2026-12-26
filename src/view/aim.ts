@@ -36,9 +36,6 @@ export const altTap = {
   up(key: string): boolean { const tapped = key === 'Alt' && this.clean; if (tapped) this.clean = false; return tapped; },
 };
 
-/** Clicks count this much farther out than the body itself reaches. */
-export const EASIER = 1.3;
-
 const [REACH, NEAR, HITS, FRIEND, NOBODY, ATTACK] = [0x9fd8ff, 0xffe08a, 0xffffff, 0x6dff8a, 0xa8a8a8, 0xffb35a];
 /** What flies to the edge of the map is drawn this far at most. */
 const FARTHEST = 90;
@@ -52,8 +49,9 @@ const picks = (a: Ability): 'enemy' | 'friend' | null => (a.shape?.kind === 'one
 export interface Pointer {
   /** Where the pointer meets the ground. */
   at: Point;
-  /** Who is under it. */
-  unit: number | null;
+  /** The enemy under it, and the friend. Apart, so that nobody hides one behind the other. */
+  foe: number | null;
+  friend: number | null;
 }
 
 /** One flat drawing. It is only built again when its shape changes. */
@@ -118,8 +116,10 @@ export class Aim {
     const ahead = { x: hero.x + Math.sin(hero.facing) * 8, z: hero.z + Math.cos(hero.facing) * 8 };
     if (!p) return ahead;
     const kind = picks(a);
-    const who = kind && p.unit !== null ? unitById(state, p.unit) : undefined;
-    if (who && (who.team === hero.team) === (kind === 'friend')) return { x: who.x, z: who.z };
+    const under = kind === 'enemy' ? p.foe : kind === 'friend' ? p.friend : null;
+    // Next to everyone the nearest is taken, but here too a warden goes first.
+    const who = under !== null ? unitById(state, under) : a.shape?.kind === 'one' ? aimedEnemy(state, hero, p.at, a.shape.range, (u) => u.kind === 'hero') : undefined;
+    if (who) return { x: who.x, z: who.z };
     if (kind) return p.at;
     const d = dist(hero, p.at);
     if (d >= HERO.radius) return p.at;

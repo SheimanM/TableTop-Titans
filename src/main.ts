@@ -254,7 +254,7 @@ const mouse = { x: 0, y: 0, over: false };
 const pointer = (): Pointer | null => {
   const at = view.groundAt(mouse.x, mouse.y);
   // Yourself too, for what is meant for a friend.
-  return at && { at, unit: view.unitAt(mouse.x, mouse.y, () => true)?.id ?? null };
+  return at && { at, foe: view.unitAt(mouse.x, mouse.y)?.id ?? null, friend: view.unitAt(mouse.x, mouse.y, (_, theirs) => !theirs)?.id ?? null };
 };
 const press = (spell: Slot) => {
   const p = state.players[ME];

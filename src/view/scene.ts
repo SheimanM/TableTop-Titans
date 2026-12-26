@@ -12,7 +12,7 @@ import type { Voodoo } from './voodoo';
 import { RULES, type FxKind } from '../sim/wardens';
 import type { Queen } from './frost';
 import './depth';
-import { EASIER } from './aim';
+import { isSmall, unitUnder, type Target } from './under';
 import { HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type Bar, type BuildingModel, type UnitModel } from './models';
 import { Blood } from './brawler';
 import { Army } from './army';
@@ -107,7 +107,7 @@ const ACROSS = (() => {
 })();
 
 const TILT = 0.98; // radians above the horizon
-interface Drawn extends UnitModel { owner: number | null; from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Whether shadows fall on them, see shade(). */ shaded: boolean; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; /** Their body, for clicks. */ radius: number; high: number; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip }
+interface Drawn extends UnitModel { owner: number | null; from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Whether shadows fall on them, see shade(). */ shaded: boolean; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; /** Their body, for clicks. */ radius: number; high: number; warden: boolean; small: boolean; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip }
 interface Shot {
   mesh: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; age: number; life: number;
   /** An arrow follows whoever it is meant for. */
@@ -358,7 +358,7 @@ export class SceneView {
       seen.add(u.id);
       let d = this.units.get(u.id);
       if (!d) {
-        d = { ...unitModel(u), owner: u.owner, from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, ring: null, aura: null, beam: null, shaded: true, chosen: null, seen: false, radius: radiusOf(u), high: u.kind === 'hero' ? HERO_TOP * 0.92 : Math.max(2.6, radiusOf(u) * 2.6), marks: new Marks(), ghost: false, down: null, age: 0, petals: new Drip() };
+        d = { ...unitModel(u), owner: u.owner, from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, ring: null, aura: null, beam: null, shaded: true, chosen: null, seen: false, radius: radiusOf(u), high: u.kind === 'hero' ? HERO_TOP * 0.92 : Math.max(2.6, radiusOf(u) * 2.6), warden: u.kind === 'hero', small: isSmall(u.kind, radiusOf(u)), marks: new Marks(), ghost: false, down: null, age: 0, petals: new Drip() };
         d.root.add(d.marks.root);
         if (u.kind === 'hero') this.addAura(u, d);
         if (u.team !== this.team) d.root.userData.pick = { kind: 'unit', id: u.id } satisfies Pick;
@@ -1214,29 +1214,15 @@ export class SceneView {
     return at && { x: at.x, z: at.z };
   }
 
-  /**
-   * Who is under the pointer. Everyone has a post around them for this that is EASIER times as wide as their body, so that clicks beside someone small still count.
-   * Those whose body itself is under the pointer go first.
-   */
+  /** Who is under the pointer, see under.ts. Only enemies, unless asked for others. */
   unitAt(clientX: number, clientY: number, wanted: (id: number, theirs: boolean) => boolean = (_, theirs) => theirs): { id: number; far: number } | null {
     this.ray.setFromCamera(new THREE.Vector2((clientX / innerWidth) * 2 - 1, 1 - (clientY / innerHeight) * 2), this.camera);
-    const { origin: o, direction: v } = this.ray.ray;
-    const flat = v.x * v.x + v.z * v.z;
-    let best: { id: number; far: number } | null = null;
-    let least = Infinity;
+    const there: Target[] = [];
     for (const [id, d] of this.units) {
       if (!d.root.visible || d.down !== null || !wanted(id, !!d.root.userData.pick)) continue;
-      const at = d.root.position;
-      const high = d.high;
-      // The part of the ray between the feet and the top of the head, and how close it gets to the middle of the post.
-      const [from, to] = [(high - o.y) / v.y, -o.y / v.y];
-      const k = Math.min(to, Math.max(from, ((at.x - o.x) * v.x + (at.z - o.z) * v.z) / flat));
-      const off = Math.hypot(o.x + v.x * k - at.x, o.z + v.z * k - at.z) / d.radius;
-      if (off > EASIER) continue;
-      const rank = (off > 1 ? 1000 : 0) + off;
-      if (rank < least) { best = { id, far: k }; least = rank; }
+      there.push({ id, x: d.root.position.x, z: d.root.position.z, radius: d.radius, high: d.high, warden: d.warden, small: d.small });
     }
-    return best;
+    return unitUnder(this.ray.ray.origin, this.ray.ray.direction, there);
   }
 
   pick(clientX: number, clientY: number): Pick | null {
