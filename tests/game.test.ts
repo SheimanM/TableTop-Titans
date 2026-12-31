@@ -1,8 +1,8 @@
 import { canSee } from '../src/sim/sight';
 import { describe, expect, it } from 'vitest';
-import { ARMY_MAX, BASE_RADIUS, CAMP_RESPAWN, GOBLIN, HERO, CLAIM, METEOR, RECALL_SECONDS, SOLDIERS, START_STOCK, TICK_RATE, WORKER, type SoldierKind } from '../src/sim/balance';
+import { ARMY_MAX, BASE_RADIUS, CAMP_RESPAWN, GOBLIN, HERO, CLAIM, METEOR, RECALL_SECONDS, SOLDIERS, START_STOCK, TICK_RATE, WAVE, WORKER, type SoldierKind } from '../src/sim/balance';
 import {
-  armyOf, armySize, createGame, damageOf, heroOf, isGuarded, keepOf, placementProblem, spend, step, unitById, workersOf, type Command, type GameState, type Unit,
+  armyOf, armySize, createGame, incomeOf, waitingOf, damageOf, heroOf, isGuarded, keepOf, placementProblem, spend, step, unitById, workersOf, type Command, type GameState, type Unit,
 } from '../src/sim/game';
 import { botCommands } from '../src/sim/bot';
 import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALFWAY_SITES, LANES, NODES, PLOTS, TOWER_SITES, dist, openness, type NodeSpot } from '../src/sim/map';
@@ -47,8 +47,8 @@ describe('map', () => {
 describe('hero', () => {
   it('walks to where it is sent', () => {
     const s = createGame(['good']);
-    step(s, [{ player: 0, type: 'move', x: 0, z: 0 }]);
-    expect(runUntil(s, () => dist(heroOf(s, 0), { x: 0, z: 0 }) < 0.5, 40)).toBe(true);
+    step(s, [{ player: 0, type: 'move', x: -20, z: 0 }]);
+    expect(runUntil(s, () => dist(heroOf(s, 0), { x: -20, z: 0 }) < 0.5, 40)).toBe(true);
   });
   it('never cuts through high ground or resources on a long walk', () => {
     const s = createGame(['good']);
@@ -66,7 +66,7 @@ describe('hero', () => {
     s.stock.good.gold = 0;
     step(s, [{ player: 0, type: 'gather', node: homeGold }]);
     expect(runUntil(s, () => s.stock.good.gold > 0, 60)).toBe(true);
-    expect(s.stock.good.gold).toBe(HERO.carry);
+    expect(s.stock.good.gold).toBe(Math.round(HERO.carry * incomeOf(s)));
   });
   it('clears a camp, earns bounty, and the camp comes back', () => {
     const s = createGame(['good']);
@@ -311,13 +311,13 @@ describe('buildings and armies', () => {
   it('send trained units down the chosen lane until they reach the enemy base', () => {
     const { s, b } = withBarracks();
     step(s, [{ player: 0, type: 'setLane', building: b.id, lane: 'bottom' }, { player: 0, type: 'train', building: b.id, unit: 'footman' }]);
-    expect(runUntil(s, () => armyOf(s, 0).length === SOLDIERS.footman.squad, 15)).toBe(true);
+    expect(runUntil(s, () => armyOf(s, 0).length === SOLDIERS.footman.squad, 15 + WAVE.every)).toBe(true);
     const u = armyOf(s, 0)[0];
     expect(u.order).toMatchObject({ kind: 'march', lane: 'bottom' });
     u.hp = u.maxHp = 1e6;
     expect(runUntil(s, () => dist(u, BASES.evil) < 95, 120)).toBe(true);
   });
-  it.each(['top', 'bottom'] as const)('send units out to the %s lane from every small circle', (lane) => {
+  it.each(['top', 'bottom'] as const)('send units out to the %s lane whatever small circle they train in', (lane) => {
     const s = createGame(['good', 'good', 'evil', 'evil']);
     const plots = PLOTS.filter((p) => dist(p, BASES.good) < 80);
     expect(plots.length).toBeGreaterThan(4);
@@ -327,7 +327,9 @@ describe('buildings and armies', () => {
     const all = s.buildings.filter((b) => b.kind === 'barracks');
     for (const b of all) b.built = 1;
     step(s, all.map((b) => ({ player: 0, type: 'train', building: b.id, unit: 'footman' })));
-    run(s, SOLDIERS.footman.trainSeconds + 20);
+    run(s, SOLDIERS.footman.trainSeconds + 1);
+    expect(runUntil(s, () => armyOf(s, 0).length > 0, WAVE.every)).toBe(true);
+    run(s, 10);
     const out = armyOf(s, 0);
     // Some orders are refused once the army is full.
     expect(out).toHaveLength(Math.min(plots.length, Math.floor(ARMY_MAX / SOLDIERS.footman.squad)) * SOLDIERS.footman.squad);
@@ -339,6 +341,9 @@ describe('buildings and armies', () => {
     step(s, [{ player: 0, type: 'train', building: b.id, unit: 'cavalry' }]);
     expect(armySize(s, 0)).toBe(SOLDIERS.cavalry.squad);
     run(s, SOLDIERS.cavalry.trainSeconds + 0.2);
+    // They count towards the limit while they wait, and come out with the wave.
+    expect([armyOf(s, 0).length + waitingOf(s, 0).length, armySize(s, 0)]).toEqual([SOLDIERS.cavalry.squad, SOLDIERS.cavalry.squad]);
+    runUntil(s, () => armyOf(s, 0).length > 0, WAVE.every);
     const squad = armyOf(s, 0);
     expect(squad).toHaveLength(SOLDIERS.cavalry.squad);
     expect(new Set(squad.map((u) => `${u.x},${u.z}`)).size).toBe(squad.length);
@@ -365,7 +370,7 @@ describe('buildings and armies', () => {
           s.units.push({
             ...like, id: s.nextId++, kind, team, owner: team === 'good' ? 0 : 1, hp: SOLDIERS[kind].hp, maxHp: SOLDIERS[kind].hp,
             x: at.x - away * 0.5 + (i % 5) * 1.6 - 3, z: at.z + away + Math.floor(i / 5) * 1.6, path: [], buffs: {},
-            order: { kind: 'march', lane: 'top', next: team === 'good' ? 5 : 3 },
+            order: { kind: 'march', lane: 'top', next: team === 'good' ? 5 : 3, wave: false },
           } as Unit);
         }
       };
@@ -462,11 +467,11 @@ describe('buildings and armies', () => {
 });
 
 describe('hero strength', () => {
-  it('grows with upgrades, which cost resources', () => {
+  it('grows with items from the shop, which cost resources', () => {
     const s = createGame(['good']);
     s.stock.good = { food: 1000, wood: 1000, gold: 1000 };
     const before = damageOf(s, heroOf(s, 0));
-    step(s, [{ player: 0, type: 'upgrade', kind: 'weapon' }, { player: 0, type: 'upgrade', kind: 'vigor' }]);
+    step(s, [{ player: 0, type: 'buy', item: 'weapon' }, { player: 0, type: 'buy', item: 'vigor' }]);
     expect(damageOf(s, heroOf(s, 0))).toBeCloseTo(before * 1.25);
     expect(heroOf(s, 0).maxHp).toBe(WARDENS.brannoc.hp + 150);
     expect(s.stock.good.gold).toBe(1000 - 80 - 30);

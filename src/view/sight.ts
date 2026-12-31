@@ -6,7 +6,7 @@ import type { Building, GameState, Unit } from '../sim/game';
 import { HALF, SCALE, NODES, type Point, type Team } from '../sim/map';
 import { SIGHT_SIZE, canSee, isWall, seesPoint, viewerSees, viewersOf } from '../sim/sight';
 
-export interface Remembered extends Point { id: number; kind: BuildingKind; team: Building['team']; owner: number | null; built: number; camp: number | null }
+export interface Remembered extends Point { id: number; kind: BuildingKind; team: Building['team']; owner: number | null; built: number; level: number; camp: number | null }
 
 /** Shared by every material that stands on the board, so they all gray out together. */
 const seenMap = { value: null as THREE.DataTexture | null };
@@ -72,7 +72,7 @@ export class TeamSight {
   }
 
   private remember(b: Building) {
-    this.known.set(b.id, { id: b.id, kind: b.kind, team: b.team, owner: b.owner, x: b.x, z: b.z, built: b.built, camp: b.camp });
+    this.known.set(b.id, { id: b.id, kind: b.kind, team: b.team, owner: b.owner, x: b.x, z: b.z, built: b.built, level: b.level, camp: b.camp });
   }
 
   /** Call after each game step. */

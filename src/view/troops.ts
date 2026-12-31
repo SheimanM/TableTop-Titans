@@ -1,4 +1,4 @@
-// The real 3D models and their moves: a Footman for Good, a Dreadsworn for Evil, and the 20 wardens.
+// The real 3D models and their moves: the soldiers, the mercenaries and the 20 wardens. Some soldiers are someone else on the evil side, like the footman's Dreadsworn.
 // The skeleton and moves are from KayKit Adventurers by Kay Lousberg (CC0). The shapes are our own.
 
 import * as THREE from 'three';
@@ -9,6 +9,26 @@ import type { Army } from './army';
 import { Detail, castSimply, readSimpler } from './lod';
 import footman from '../assets/footman.glb.gz?inline';
 import dreadsworn from '../assets/dreadsworn.glb.gz?inline';
+import spearman from '../assets/spearman.glb.gz?inline';
+import spearorc from '../assets/spearorc.glb.gz?inline';
+import archer from '../assets/archer.glb.gz?inline';
+import archorc from '../assets/archorc.glb.gz?inline';
+import cavalry from '../assets/cavalry.glb.gz?inline';
+import cavalorc from '../assets/cavalorc.glb.gz?inline';
+import ram from '../assets/ram.glb.gz?inline';
+import raider from '../assets/raider.glb.gz?inline';
+import wolfrider from '../assets/wolfrider.glb.gz?inline';
+import axethrower from '../assets/axethrower.glb.gz?inline';
+import mauler from '../assets/mauler.glb.gz?inline';
+import bogwitch from '../assets/bogwitch.glb.gz?inline';
+import frostmage from '../assets/frostmage.glb.gz?inline';
+import sapper from '../assets/sapper.glb.gz?inline';
+import hurler from '../assets/hurler.glb.gz?inline';
+import golem from '../assets/golem.glb.gz?inline';
+import stalker from '../assets/stalker.glb.gz?inline';
+import drummer from '../assets/drummer.glb.gz?inline';
+import shieldbearer from '../assets/shieldbearer.glb.gz?inline';
+import drake from '../assets/drake.glb.gz?inline';
 import brannoc from '../assets/brannoc.glb.gz?inline';
 import hookmaw from '../assets/hookmaw.glb.gz?inline';
 import torrgar from '../assets/torrgar.glb.gz?inline';
@@ -31,6 +51,9 @@ import caelia from '../assets/caelia.glb.gz?inline';
 import vorgath from '../assets/vorgath.glb.gz?inline';
 import soldiersBlue from '../assets/soldiers-blue.png?inline';
 import soldiersRed from '../assets/soldiers-red.png?inline';
+import soldiersNone from '../assets/soldiers-none.png?inline';
+import soldiersGlow from '../assets/soldiers-glow.png?inline';
+import soldiersGlowRed from '../assets/soldiers-glowred.png?inline';
 import wardenColors from '../assets/wardens.png?inline';
 import wardensGlow from '../assets/wardens-glow.png?inline';
 import type { Team } from '../sim/map';
@@ -60,7 +83,7 @@ import pup from '../assets/pup.glb.gz?inline';
 import { Hollow } from './hollow';
 import { Dryad } from './dryad';
 import { HotOrb } from './orb';
-import { HERO } from '../sim/balance';
+import { HERO, type SoldierKind } from '../sim/balance';
 import { Hop, TOES, paceOf, type Footprints } from './grove';
 import { Drip, blazeAround, jitter, livingFire, type Fire, type Ramp } from './fire';
 import { fogged } from './sight';
@@ -95,7 +118,11 @@ interface Move {
   wraps?: boolean;
 }
 interface Look {
-  model: string; scale: number; stand: string; strikes: string[]; spells?: Record<Slot, Move>;
+  model: string; scale: number; stand: string; strikes: string[];
+  /** Soldiers only: how wide their health bar is, and how high it hangs. */
+  bar?: [width: number, height: number];
+  /** Where what they shoot, breathe or shed comes from: a bone, and the place in the model as it was made, arms spread. */
+  muzzle?: [bone: string, x: number, y: number, z: number]; spells?: Record<Slot, Move>;
   /** Attacks are balls of fire, or of something else, each strike from the next hand. `leaves` is the moment in the move when the hand opens. */
   throws?: { hands: Holder[]; leaves: number; ramp?: Ramp };
   /** Made of fire: they flicker and shed flames, and blaze while this effect lasts. */
@@ -181,6 +208,8 @@ export const MEETS: Record<string, number> = {
   // Fenra's bites, and his blows on all fours.
   Bite: 0.3, Maul_R: 0.3, Maul_L: 0.3, Snap: 0.3,
   Icicle: 0.5, Skull_Bolt: 0.5, Hurl_R: 0.5, Hurl_L: 0.5,
+  // The mercenaries and the soldiers with bows, lances and rams.
+  Throw: 0.7, Spellcast_Shoot: 0.29, Loose: 0.42, Lance: 0.35, Hew: 0.42, Batter: 0.68, Breath: 0.44,
   Tap: 0.3, Shoot: 0.32, Toss_R: TOSSED, Toss_L: TOSSED, Dig_R: DUG, Dig_L: DUG,
 };
 const SWING_SPEED = 1.5;
@@ -192,8 +221,28 @@ const RELOADS = 1.16;
 const [CHAIN, RESTS, EASES] = [1.15, 0.2, 0.12];
 /** Moves are borrowed for now, so more than one spell may share one. */
 export const LOOKS = {
-  footman: { model: footman, scale: 1.15, stand: 'Idle', strikes: [SLICE, CHOP] },
-  dreadsworn: { model: dreadsworn, scale: 1.15, stand: 'Idle', strikes: [SLICE, CHOP] },
+  footman: { model: footman, scale: 1.15, bar: [1.5, 3.4], stand: 'Idle', strikes: [SLICE, CHOP] },
+  dreadsworn: { model: dreadsworn, scale: 1.15, bar: [1.5, 3.4], stand: 'Idle', strikes: [SLICE, CHOP] },
+  spearman: { model: spearman, scale: 1.15, bar: [1.5, 3.6], stand: 'Idle', strikes: [STAB] },
+  spearorc: { model: spearorc, scale: 1.15, bar: [1.5, 3.6], stand: 'Idle', strikes: [STAB] },
+  archer: { model: archer, scale: 1.1, bar: [1.5, 3.4], stand: 'Idle', strikes: ['Loose'], muzzle: ['handslotl', 0.88, 1.05, 0] },
+  archorc: { model: archorc, scale: 1.1, bar: [1.5, 3.4], stand: 'Idle', strikes: ['Loose'], muzzle: ['handslotl', 0.88, 1.05, 0] },
+  cavalry: { model: cavalry, scale: 1.2, bar: [2.1, 4.6], stand: 'Idle', strikes: ['Lance'] },
+  cavalorc: { model: cavalorc, scale: 1.2, bar: [2.1, 4.6], stand: 'Idle', strikes: ['Lance'] },
+  ram: { model: ram, scale: 1.15, bar: [2.4, 3.9], stand: 'Idle', strikes: ['Batter'] },
+  raider: { model: raider, scale: 1.2, bar: [1.5, 3.5], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Chop'] },
+  wolfrider: { model: wolfrider, scale: 1.3, bar: [2.4, 4.6], stand: 'Idle', strikes: ['Hew'] },
+  axethrower: { model: axethrower, scale: 1.5, bar: [1.9, 4.4], stand: 'Idle', strikes: ['Throw'], muzzle: ['handslotr', -0.88, 1.05, 0.6] },
+  mauler: { model: mauler, scale: 2.15, bar: [3.4, 5.7], stand: 'Idle', strikes: [CHOP, SLICE], strides: { clip: 'Running_A', speed: 1.52 } },
+  bogwitch: { model: bogwitch, scale: 1.5, bar: [2, 4.9], stand: 'Idle', strikes: ['Spellcast_Shoot'], muzzle: ['handslotr', -0.88, 1.05, 1.16] },
+  frostmage: { model: frostmage, scale: 1.4, bar: [1.7, 4.3], stand: 'Idle', strikes: ['Spellcast_Shoot'], muzzle: ['handslotr', -0.88, 1.05, 1.4] },
+  sapper: { model: sapper, scale: 1.05, bar: [1.4, 3.2], stand: 'Idle', strikes: [CHOP], muzzle: ['chest', 0.22, 1.78, -0.77] },
+  hurler: { model: hurler, scale: 2.1, bar: [3, 5.4], stand: 'Idle', strikes: ['Throw'], muzzle: ['handr', -1.14, 1.2, 0.24], strides: { clip: 'Running_A', speed: 1.52 } },
+  golem: { model: golem, scale: 2.15, bar: [3.3, 5.4], stand: 'Idle', strikes: ['2H_Melee_Attack_Chop'], strides: { clip: 'Running_A', speed: 1.52 } },
+  stalker: { model: stalker, scale: 1.35, bar: [1.8, 4], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Stab'] },
+  drummer: { model: drummer, scale: 1.55, bar: [2.4, 4.9], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Chop'] },
+  shieldbearer: { model: shieldbearer, scale: 1.35, bar: [1.9, 4], stand: 'Idle', strikes: [CHOP] },
+  drake: { model: drake, scale: 1.5, bar: [2.8, 5], stand: 'Idle', strikes: ['Breath'], muzzle: ['head', 0, 2.02, 1.95] },
   brannoc: {
     model: brannoc, scale: 1.9, tall: 0.6, stand: 'Idle', captains: true, strides: { clip: 'Charge', speed: 3.29 }, strikes: [SLICE, CHOP],
     spells: {
@@ -399,8 +448,13 @@ export const LOOKS = {
       r: { clip: 'Feast', from: 0, speed: 1, lasts: 2.1 },
     },
   },
-} satisfies Record<'footman' | 'dreadsworn' | WardenId, Look>;
+} satisfies Record<SoldierKind | EvilTwin | WardenId, Look>;
+type EvilTwin = 'dreadsworn' | 'spearorc' | 'archorc' | 'cavalorc';
 export type LookId = keyof typeof LOOKS;
+/** Those who are someone else on the evil side. The rest only change their colors. */
+const TWINS: Partial<Record<SoldierKind, EvilTwin>> = { footman: 'dreadsworn', spearman: 'spearorc', archer: 'archorc', cavalry: 'cavalorc' };
+/** Who a soldier looks like. Neutral guards look like the good side, in brown. */
+export const soldierLook = (kind: SoldierKind, team: Team | 'neutral'): LookId => (team === 'evil' && TWINS[kind]) || kind;
 
 
 /** Each move is kept in two halves, so that the legs can do something else than the rest. */
@@ -419,7 +473,7 @@ const itemsOf = (clip: THREE.AnimationClip) => {
 interface Loaded { detail: Detail | null; scene: THREE.Group; clips: Map<string, Record<Half, THREE.AnimationClip> & { items: THREE.AnimationClip | null }> }
 const models = {} as Record<LookId, Loaded>;
 /** Soldiers wear the colors of their team. There is only one of each warden, so a warden looks the same on either side. */
-const skins = {} as { soldiers: Record<Team, THREE.Material>; wardens: THREE.Material; fire: THREE.Material; stone: THREE.Material };
+const skins = {} as { soldiers: Record<Team | 'neutral', THREE.Material>; wardens: THREE.Material; fire: THREE.Material; stone: THREE.Material };
 
 /** Unpacked by hand, because the page may not fetch anything, not even from itself. */
 export function unpack(url: string): Promise<ArrayBuffer> {
@@ -475,14 +529,42 @@ async function load(id: LookId, simpler: ReturnType<typeof readSimpler>) {
   models[id] = { detail, scene: gltf.scene, clips: new Map(gltf.animations.map((a) => [a.name, { upper: halve(a, false), legs: halve(a, true), items: itemsOf(a) }])) };
 }
 
+const turns = (clip: THREE.AnimationClip) =>
+  new THREE.AnimationClip(clip.name, clip.duration, clip.tracks.filter((t) => t.name.endsWith('.quaternion') || /^(root|hips)\./.test(t.name)));
+
+/** Archers who aren't shooting carry the bow low, pointed at the ground, with its ends to the front and back and the string away from the arm. */
+function lowered(model: Loaded) {
+  const bone = model.scene.getObjectByName('handslotl')!;
+  const built = bone.getWorldQuaternion(new THREE.Quaternion());
+  const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), BOW.out)
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), BOW.up))
+    .multiply(new THREE.Quaternion(0.5, 0.5, 0.5, 0.5)); // up becomes ahead, and ahead becomes down in the hand
+  const held = bone.quaternion.clone().multiply(built.clone().invert()).multiply(turn).multiply(built);
+  for (const name of ['Idle', RUN]) {
+    const all = model.clips.get(name)!;
+    const upper = all.upper.clone();
+    upper.tracks = upper.tracks.filter((t) => t.name !== 'handslotl.quaternion');
+    upper.tracks.push(new THREE.QuaternionKeyframeTrack('handslotl.quaternion', [0], held.toArray()));
+    model.clips.set(name, { ...all, upper });
+  }
+}
+const BOW = { out: Math.PI - 0.6, up: -0.3 };
+
 /** Call once, before anything is drawn. */
 export async function loadTroops() {
   const simpler = readSimpler(await unpack(simplerModels));
-  const [[soldiers, soldiersEvil, wardens, glow]] = await Promise.all([
-    Promise.all([soldiersBlue, soldiersRed, wardenColors, wardensGlow].map(picture)),
+  const [[soldiers, soldiersEvil, soldiersNeutral, lights, lightsEvil, wardens, glow]] = await Promise.all([
+    Promise.all([soldiersBlue, soldiersRed, soldiersNone, soldiersGlow, soldiersGlowRed, wardenColors, wardensGlow].map(picture)),
     ...(Object.keys(LOOKS) as LookId[]).map((id) => load(id, simpler)),
   ]);
-  skins.soldiers = { good: paint(soldiers), evil: paint(soldiersEvil) };
+  // Soldiers on two legs stand, run and fall like the footman does, so only his file has those moves. They go by turns alone,
+  // because the places of the joints are those of his body.
+  for (const id of Object.keys(LOOKS) as LookId[]) {
+    if (id in WARDENS || !models[id]) continue;
+    for (const [name, own] of models.footman.clips) if (!models[id].clips.has(name)) models[id].clips.set(name, { upper: turns(own.upper), legs: turns(own.legs), items: null });
+  }
+  for (const id of ['archer', 'archorc'] as const) if (models[id]) lowered(models[id]);
+  skins.soldiers = { good: paint(soldiers, lights), evil: paint(soldiersEvil, lightsEvil), neutral: paint(soldiersNeutral, lights) };
   skins.wardens = paint(wardens, glow);
   skins.stone = paint(petrified(wardens), glow);
   skins.fire = livingFire(wardens, glow);
@@ -510,6 +592,55 @@ function quiet(bone: THREE.Object3D): boolean {
     return THREE.Object3D.prototype.add.apply(bone, all);
   };
   return carries;
+}
+
+const DOWN = new THREE.Vector3(0, -1, 0);
+const along = new THREE.Vector3();
+const across = new THREE.Vector3();
+const whole = new THREE.Quaternion();
+const hung = new THREE.Matrix4();
+/** How far the cloth swings clear of a shaft that stands upright. */
+const CLEAR = 0.7;
+
+/** The cloth on a spear or a lance. Its edge moves with the shaft, and this lets the rest hang towards the ground however the shaft is held. */
+class Flag {
+  /** From the hand up to the body. */
+  private readonly holders: THREE.Object3D[] = [];
+  /** How the cloth is turned, as the body sees it, when the shaft points straight ahead. */
+  private readonly rest = new THREE.Quaternion();
+  /** Where the shaft points, as the hand sees it. */
+  private readonly shaft = new THREE.Vector3(0, 0, 1);
+
+  /** The bones still have to be the way the model was built, with the shaft level. */
+  constructor(private bone: THREE.Object3D, body: THREE.Object3D) {
+    for (let o = bone.parent; o && o !== body; o = o.parent) this.holders.push(o);
+    this.held();
+    this.rest.copy(whole).multiply(bone.quaternion);
+    this.shaft.applyQuaternion(whole.invert());
+  }
+
+  /** Leaves in `whole` how the hand is turned. */
+  private held() {
+    whole.identity();
+    for (const o of this.holders) whole.premultiply(o.quaternion);
+  }
+
+  hang() {
+    this.held();
+    along.copy(this.shaft).applyQuaternion(whole);
+    const upright = Math.abs(along.y);
+    along.y = 0;
+    if (along.lengthSq() < 1e-4) along.set(0, 0, 1);
+    along.normalize();
+    // A frame of the cloth: along the shaft, up, and across it.
+    const lean = CLEAR * upright ** 3;
+    across.crossVectors(DOWN, along).negate();
+    hung.makeRotationAxis(across, -lean);
+    along.applyMatrix4(hung);
+    spot.crossVectors(along, across);
+    hung.makeBasis(across, spot, along);
+    this.bone.quaternion.setFromRotationMatrix(hung).multiply(this.rest).premultiply(whole.invert());
+  }
 }
 
 export class Troop3D {
@@ -587,7 +718,7 @@ export class Troop3D {
   readonly energy: Energy | null;
   private readonly hop: Hop | null;
 
-  constructor(private id: LookId, team: Team, seed: number) {
+  constructor(private id: LookId, team: Team | 'neutral', seed: number) {
     this.look = LOOKS[id];
     this.body = clone(models[id].scene);
     this.body.scale.setScalar(this.look.scale);
@@ -624,8 +755,12 @@ export class Troop3D {
     this.energy = Energy.of(id, this.body, () => clone(models[id].scene), (name) => HALVES.map((half) => models[id].clips.get(name)![half]));
     const box = new THREE.Mesh(this.look.spells ? BIG_CLICK_BOX : CLICK_BOX, UNSEEN);
     box.name = 'clicks';
+    // As much of a target as they look.
+    if (this.look.bar) box.scale.setScalar(Math.max(1, (this.look.bar[1] - 0.4) / 3));
     this.root.add(this.body, box);
     this.body.traverse((o) => { if ((o as THREE.Bone).isBone && !(o.parent as THREE.Bone).isBone) quiet(o); });
+    const cloth = this.look.bar && this.body.getObjectByName('flag');
+    if (cloth) this.flag = new Flag(cloth, this.body);
     this.mixer = new THREE.AnimationMixer(this.body);
     this.hop = this.look.walks ? new Hop(this.look.scale * HERO.scale, this.look.bounds?.stands, this.look.bounds?.carries) : null;
     this.strikes = seed;
@@ -637,6 +772,8 @@ export class Troop3D {
     if (orb) this.hot = new HotOrb(orb);
     this.play(this.look.stand, 0);
     this.mixer.update((seed % 10) / 10); // so a squad doesn't move as one
+    this.flag?.hang();
+    this.late = seed % 2 ? 1e-6 : 0; // and so half of them change their pose in each picture
     this.fallen?.move(0, false); // the flame goes to where the lantern hangs now
   }
 
@@ -760,6 +897,28 @@ export class Troop3D {
     if (side === 'lantern' && this.fallen) return this.fallen.flame(out);
     const bone = this.body.getObjectByName(side === 'orb' || side === 'bloom' || side === 'lantern' ? side : `handslot${side}`);
     return bone ? bone.getWorldPosition(out) : this.root.getWorldPosition(out);
+  }
+
+  /** How wide their health bar is, and how high it hangs. For soldiers. */
+  get bar(): [number, number] { return this.look.bar ?? [1.5, 3.4]; }
+
+  /** Where what they shoot or shed comes from, in the pose they are in. Null for those who fight up close. */
+  muzzle(out = new THREE.Vector3()): THREE.Vector3 | null {
+    const { muzzle } = this.look;
+    if (!muzzle || !this.skin) return null;
+    const { bones, boneInverses } = this.skin.skeleton;
+    const i = bones.findIndex((b) => b.name === muzzle[0]);
+    if (i < 0) return null;
+    bones[i].updateWorldMatrix(true, false);
+    return out.set(muzzle[1], muzzle[2], muzzle[3]).applyMatrix4(this.skin.bindMatrix).applyMatrix4(boneInverses[i]).applyMatrix4(bones[i].matrixWorld);
+  }
+
+  /** The drummer strikes the drum, unless there is something else to do. */
+  drum() {
+    if (this.striking > 0 || this.swing || this.down) return;
+    this.play(this.look.strikes[0], 0.12, 1.3, true, 0.15, ['upper']);
+    this.striking = 0.7;
+    this.upper = this.fills = true;
   }
 
   /** Between the shoulders, where wings would grow. */
@@ -959,7 +1118,7 @@ export class Troop3D {
       for (const half of HALVES) if (this.now[half]?.getClip().name === `${strides.clip} ${half}`) this.now[half]!.timeScale = Math.min(1.8, Math.max(0.5, pace));
     }
     if (this.items) { this.items.time = this.now.upper!.time; this.items.timeScale = this.now.upper!.timeScale; }
-    this.mixer.update(dt);
+    this.pose(dt);
     this.extras?.move(dt, { down: this.down, moving, idles: this.idles, clip: this.now.upper!.getClip().name.replace(/ upper$/, ''), time: this.now.upper!.time, pace: moving ? this.striding() : null });
     if (this.butcher) this.butcher.gapes = this.down && this.fate?.act ? this.ruin!.gapes : null;
     this.hot?.move(quick);
@@ -987,6 +1146,21 @@ export class Troop3D {
     if (!this.down) this.age += dt;
     else if (this.hollow) this.age += dt * 14; // the rings race as the orb pulls
     for (const { bone, rest, axis, speed } of this.spins) bone.quaternion.copy(rest).multiply(turned.setFromAxisAngle(axis, this.age * speed));
+  }
+
+  /** Time that has passed since the limbs of a small soldier were last moved. */
+  private late = 0;
+  private flag: Flag | null = null;
+  private small = false;
+  /** Bends the body. Soldiers who are small on screen only change their pose in every other picture, as long as there are plenty of them a second. */
+  private pose(dt: number) {
+    this.late += dt;
+    const waits = this.small && this.late === dt && dt < 1 / 45;
+    if (this.look.bar) for (const b of this.skin?.skeleton.bones ?? []) b.matrixAutoUpdate = !waits;
+    if (waits) return;
+    this.mixer.update(this.late);
+    this.late = 0;
+    this.flag?.hang();
   }
 
   /** How far through a pair of steps of their own run they are, from 0 to 1. */
@@ -1137,6 +1311,7 @@ export class Troop3D {
 
   /** Fewer triangles for one that is small on screen, only while the picture is drawn. A body that comes apart keeps its own shape. */
   simplify(level: 0 | 1 | 2) {
+    this.small = !!this.look.bar && level > 0;
     const { detail } = models[this.id];
     if (!this.skin || !detail?.has(this.skin.geometry)) return;
     this.whole = this.skin.geometry;

@@ -207,6 +207,21 @@ describe('online match', () => {
     expect(checksum(b)).toBe(checksum(a));
     expect(b.units.length).toBe(a.units.length);
   });
+  it('keeps items, gems and tower kits the same for everyone', () => {
+    const host = new HostRoom('ABCDE', 'Ann');
+    const { guest } = join(host, 'Bo');
+    host.set({ fill: false });
+    begin(host);
+    for (const s of [host.match!.state, guest.match!.state]) s.gems.evil = 2;
+    guest.send([{ player: 1, type: 'buy', item: 'boots' }, { player: 1, type: 'buy', item: 'kit' }, { player: 1, type: 'swap', from: 0, to: 5 }]);
+    play(host, [guest], 5);
+    while (host.match!.state.tick > guest.match!.state.tick) { guest.heard = 0; guest.advance(() => {}); }
+    for (const s of [host.match!.state, guest.match!.state]) {
+      expect(s.players[1].items).toEqual([null, { kind: 'kit', count: 1 }, null, null, null, { kind: 'boots', count: 1 }]);
+      expect(s.gems.evil).toBe(1);
+    }
+    expect(checksum(guest.match!.state)).toBe(checksum(host.match!.state));
+  });
   it('repairs a copy that has drifted', () => {
     const host = new HostRoom('ABCDE', 'Ann');
     const { guest } = join(host, 'Bo');
@@ -224,7 +239,7 @@ describe('online match', () => {
     begin(host);
     play(host, [guest], 200);
     link.close();
-    expect(host.lobby.seats[2]).toEqual({ name: 'Bo', here: false, warden: null });
+    expect(host.lobby.seats[2]).toEqual({ name: 'Bo', here: false, warden: null, mercs: ['wolfrider', 'axethrower', 'mauler'] });
     play(host, [], 1200);
     // A computer player stood in for them.
     expect(host.match!.state.players[2].points).toBe(0);
@@ -316,7 +331,7 @@ describe('messages from other browsers', () => {
     expect(host.lobby.seats.filter(Boolean).length).toBe(2); // Ann, and one nameless Player
     begin(host);
     host.sweep(Date.now() + 60_000);
-    expect(host.lobby.seats[2]).toEqual({ name: 'Player', here: false, warden: null });
+    expect(host.lobby.seats[2]).toEqual({ name: 'Player', here: false, warden: null, mercs: ['wolfrider', 'axethrower', 'mauler'] });
   });
   it('cannot flood the host', () => {
     const host = new HostRoom('ABCDE', 'Ann');
@@ -353,7 +368,7 @@ describe('messages from other browsers', () => {
     host.addLink(h);
     const guest = new GuestRoom(g, 'Bo', 'Bo-0123456789abcdef');
     begin(host);
-    const bad = [null, 5, [null, 5, { player: '__proto__', type: 'stop' }, { player: 99, type: 'stop' }, { player: 0, type: 'upgrade', kind: 'constructor' }]];
+    const bad = [null, 5, [null, 5, { player: '__proto__', type: 'stop' }, { player: 99, type: 'stop' }, { player: 0, type: 'buy', item: 'constructor' }]];
     bad.forEach((c) => h.send(JSON.stringify({ t: 'tick', n: guest.match!.state.tick + 1, c })));
     h.send(JSON.stringify({ t: 'state', state: { units: [] } }));
     h.send(JSON.stringify({ t: 'start', state: {}, me: 7, names: [] }));

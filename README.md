@@ -4,7 +4,7 @@ A two-lane mix of real-time strategy and MOBA, in Three.js, for 2v2 or 4v4. Play
 against computer players, or with friends by room code.
 Drag a box around your workers, or click one, and right-click a resource or a place to send them; after that you control your warden again.
 Teams share their sight, fog covers the rest, and tall grass blocks sight for anyone outside it.
-Gather from small resources that run out and large ones that never do, build in the small stone circles, send soldiers down the lanes, claim the wizard towers halfway, capture mercenary camps (each has three hires that your team shares, and they all come back together after a while), raider camps and gold forts in the jungle, kill the boss at the center for a gem, level up your warden's four abilities and destroy the enemy keep.
+Gather from small resources that run out and large ones that never do, build in the small stone circles, send soldiers down the lanes in waves that set out at the same moment for everyone (or hold yours back for a bigger one), improve your barracks for bigger squads and armies, claim the wizard towers halfway, capture mercenary camps to hire the three kinds of mercenaries you chose on the start screen (each camp has three hires that your team shares and that come on top of your army limit, and they all come back together after a while; hired mercenaries join the next wave, or march at once for more gold), raider camps and gold forts in the jungle, kill the boss at the center for a gem, buy items for your warden's six slots at the shop in your fountain, spend gems there on kits that make a tower stronger, level up your warden's four abilities and destroy the enemy keep.
 
 ## Play
 
@@ -38,16 +38,19 @@ With [Node.js](https://nodejs.org) 22.12 or newer:
 
 - `src/sim/` holds the rules. It never touches graphics, so the same match can run in several browsers at once.
   - `balance.ts`: speeds, health, costs, counters and every other number to tune
+  - Mercenaries are in `balance.ts` too: `MERCS` lists all twelve, `SOLDIERS` has their numbers and prices, and `KNACKS` what each does besides striking. Whoever `flies` can only be hurt by towers, wardens who fight from afar and those with `flak`, see `reaches` in `game.ts`; whoever `razes` attacks nothing but buildings. A new one needs those, plus a model in `src/assets/` and a line in `LOOKS` in `src/view/troops.ts`. Those on two legs borrow the footman's moves for standing, running and falling
+  - Items are there as well: `UPGRADES` (worn, with levels), `TOWER_KIT` and `BAG`, the number of slots. A new one also needs a picture in `src/view/items.ts`
   - `wardens.ts`: the 20 playable wardens as plain data: health, attacks and what their four abilities do. Each ability is instant, channeled, a buff or a debuff, and `takes` says how long the warden is busy with it: nothing but death cuts it short and no other ability can start meanwhile. A new one needs an entry here, a model in `src/assets/` and its moves in `src/view/troops.ts`
   - `ideas.ts`: what makes the wardens' abilities differ, on top of `wardens.ts`: changed abilities, ranges and casting times. `today.ts` turns it all on, and every page that plays matches imports it first
   - `spells.ts`: how abilities work: who is hit, what flies, what lies on the ground, summons and lasting effects
   - `layout.ts`: the shape of the map, drawn in text, plus where everything stands. Edit this to change the map
   - `map.ts`: turns the layout into both halves of the battlefield. `SCALE` sets its size
   - `nav.ts`: path finding
+  - `bodies.ts`: enemies are solid, and the way round them
   - `sight.ts`: what each team sees, and what tall grass hides
   - `game.ts`: what happens each tick
   - `bot.ts`: the computer players. They give the same orders a person can
 - `src/net/` connects friends: `room.ts` (seats, and keeping every copy of a match the same), `check.ts` (what is let in from other browsers) and `peer.ts` (finding and reaching each other)
-- `src/view/` draws the game: `models.ts` (shapes), `forts.ts` (the palisade forts), `troops.ts` (the real 3D models of the foot soldiers and wardens, and which move each spell plays), `fire.ts` (flames and burning bodies), `cracks.ts` (ground that splits open), `brawler.ts` (thrown axes, blood, slashes and red skin), `terrain.ts` (the board), `scene.ts` (3D view), `hud.ts` (panels and minimap), `menu.ts` (start, room and loading screens), `rehearse.ts` (draws everything once, so nothing stutters later), `loading.ts` (what happens behind the loading screen)
+- `src/view/` draws the game: `models.ts` (shapes), `knacks.ts` (what they throw, breathe and leave behind), `loadout.ts` (the box where you choose your three), `forts.ts` (the palisade forts), `troops.ts` (the real 3D models of the soldiers, mercenaries and wardens, and which moves they play), `fire.ts` (flames and burning bodies), `cracks.ts` (ground that splits open), `brawler.ts` (thrown axes, blood, slashes and red skin), `shop.ts` (the stall in each fountain), `items.ts` (pictures of the items), `terrain.ts` (the board), `scene.ts` (3D view), `hud.ts` (panels and minimap), `menu.ts` (start, room and loading screens), `rehearse.ts` (draws everything once, so nothing stutters later), `loading.ts` (what happens behind the loading screen)
 - `src/main.ts` handles mouse, keyboard and the game loop
 - `stress/` is the stress test: far more wardens, soldiers and spells than a match can hold, with the minimum, maximum and average frame rate. `logs.ts` adds where each frame's time goes, what an online match sends, and a connection test between two computers. It is published at `/stress/` next to the game. `npm run build` puts it in `dist/stress/index.html`

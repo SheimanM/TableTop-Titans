@@ -5,7 +5,9 @@ import { TEAM_SIZES, sidesOf, type GameState, type TeamSize } from '../sim/game'
 import type { Lobby, Loaded } from '../net/room';
 import { CODE_LENGTH, cleanCode } from '../net/peer';
 import { SLOTS, WARDEN_IDS, abilityFacts, fromAfar, wardenOf, type WardenId } from '../sim/wardens';
+import type { MercKind } from '../sim/balance';
 import { targeting, type Targeting } from './aim';
+import { loadoutBox } from './loadout';
 import { portrait } from './portraits';
 
 const TARGETING: Record<Targeting, [string, string]> = {
@@ -23,6 +25,7 @@ export interface MenuActions {
   remove(seat: number): void;
   /** Null for a surprise. */
   warden(id: WardenId | null): void;
+  mercs(list: MercKind[]): void;
   set(options: { fill?: boolean; skill?: Skill }): void;
   resize(size: TeamSize): void;
   start(): void;
@@ -52,6 +55,9 @@ export class Menu {
   private field = (q: string) => this.el.querySelector<HTMLInputElement>(q)!;
   private on(q: string, f: () => void) { this.el.querySelector(q)?.addEventListener('click', f); }
 
+  private mercs = { open: false };
+  private showMercs() { loadoutBox(this.el.querySelector('.mercs')!, this.act.mercs, this.mercs); }
+
   /** Your own way of aiming. It stays for the match and is remembered for the next one. */
   private listenTargeting() {
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-targeting]')) b.addEventListener('click', () => {
@@ -61,11 +67,13 @@ export class Menu {
   }
 
   home(code = '', problem = '') {
+    this.mercs.open = false;
     const name = localStorage.getItem('name') ?? '';
     let size = TEAM_SIZES.find((n) => String(n) === localStorage.getItem('size')) ?? 2;
     this.show(`
       <h1>TableTop Titans</h1>
       <p>Gather, build a barracks, send soldiers down the lanes and destroy the enemy keep.</p>
+      <div class="mercs"></div>
       <h2>Play alone</h2>
       <div class="sizes" role="group" aria-label="Wardens on each side">${TEAM_SIZES.map((n) => `<button data-size="${n}">${n}v${n}</button>`).join('')}</div>
       <div class="choices">
@@ -87,6 +95,7 @@ export class Menu {
       return n;
     };
     this.listenTargeting();
+    this.showMercs();
     const showSize = () => { for (const b of this.el.querySelectorAll<HTMLElement>('[data-size]')) { const on = Number(b.dataset.size) === size; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } };
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-size]')) b.addEventListener('click', () => { size = Number(b.dataset.size) as TeamSize; localStorage.setItem('size', String(size)); showSize(); });
     showSize();
@@ -138,7 +147,7 @@ export class Menu {
       // The bars compare with the strongest of all wardens.
       const bar = (label: string, v: number, most: number) => `<span>${label}</span><div class="xp"><i style="transform:scaleX(${(v / most).toFixed(2)})"></i></div>`;
       this.el.querySelector('.about')!.innerHTML = `
-        ${w ? `<div class="who"><img alt="" src="${portrait(shown!)}"><div><h2>${esc(w.name)}</h2><div>${esc(w.title)}</div><div class="soft">${w.role}, ${fromAfar(shown!) ? 'fights from afar' : 'fights up close'}</div></div></div>
+        ${w ? `<div class="who"><img alt="" src="${portrait(shown!)}"><div><h2>${esc(w.name)}</h2><div>${esc(w.title)}</div><div class="soft">${w.role}, ${fromAfar(shown!) ? 'fights from afar. Has Flak, so abilities and attacks can hit what flies' : 'fights up close'}</div></div></div>
         <p>${esc(w.about)}.</p>
         <div class="bars">${bar('Health', w.hp, 760)}${bar('Attack', w.damage / w.attackEvery, 60)}${bar('Reach', w.range, 13.5)}</div>
         <dl>${SLOTS.map((k) => { const a = w.abilities[k]; return `<dt><kbd>${k.toUpperCase()}</kbd></dt><dd><strong>${esc(a.name)}</strong> ${esc(a.about)}.<div class="soft">${esc(abilityFacts(a))}</div></dd>`; }).join('')}</dl>`
@@ -173,6 +182,7 @@ export class Menu {
       <div class="sizes" role="group" aria-label="Wardens on each side">${TEAM_SIZES.map((n) => `<button data-size="${n}" class="${n === lobby.size ? 'on' : ''}" aria-pressed="${n === lobby.size}" ${host && lobby.seats.filter(Boolean).length <= n * 2 ? '' : 'disabled'}>${n}v${n}</button>`).join('')}</div>
       <div class="sides">${side('good')}${side('evil')}</div>
       <button id="warden">Choose your warden</button>
+      <div class="mercs"></div>
       <h2>Your targeting</h2>
       ${targetingHtml()}
       <label class="tick"><input type="checkbox" id="fill" ${lobby.fill ? 'checked' : ''} ${host ? '' : 'disabled'}> Fill empty places with computer players</label>
@@ -182,9 +192,13 @@ export class Menu {
       <div class="row"><button id="leave">Leave</button>${host ? `<button id="go" ${problem ? 'disabled' : ''}>Start match</button>` : ''}</div>`;
     // Redraw only on a change, so an open menu isn't closed under the pointer.
     if (html === this.lobbyHtml && !this.el.hidden) return;
+    // And stay where they had scrolled to.
+    const down = this.lobbyHtml ? this.el.firstElementChild!.scrollTop : 0;
     this.show(html);
     this.lobbyHtml = html;
     this.listenTargeting();
+    this.showMercs();
+    this.el.firstElementChild!.scrollTop = down;
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-seat]')) b.addEventListener('click', () => this.act.seat(Number(b.dataset.seat)));
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-remove]')) b.addEventListener('click', () => this.act.remove(Number(b.dataset.remove)));
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-size]')) b.addEventListener('click', () => this.act.resize(Number(b.dataset.size) as TeamSize));

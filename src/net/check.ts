@@ -1,8 +1,8 @@
 // Nothing another browser sends is trusted. Commands are rebuilt from checked parts, and a whole
 // match state is only accepted when every field holds something the rules could have put there.
 
-import { BOSSES, BUFFS, BUILDABLE, BUILDINGS, HIRES, LEVEL_MAX, QUEUE_MAX, RESOURCES, SOLDIERS, UPGRADES, UPGRADE_MAX, WORKER, isBoss } from '../sim/balance';
-import { TEAM_SIZES, claimOf, type Command, type GameState } from '../sim/game';
+import { TOWER_KIT, BAG, ITEM_KINDS, itemMost, BOSSES, BUFFS, BUILDABLE, BUILDINGS, HIRES, LEVELS, LEVEL_MAX, QUEUE_MAX, RESOURCES, SOLDIERS, WORKER, isBoss, isLoadout } from '../sim/balance';
+import { TEAM_SIZES, claimOf, takesKits, type Command, type GameState } from '../sim/game';
 import type { Loaded } from './room';
 import { CAMPS, HALF, LANES, NODES } from '../sim/map';
 import { FX, PETS, SLOTS, SPELL_RANKS, WARDENS, WARDEN_IDS, wardenOf, type WardenId } from '../sim/wardens';
@@ -10,7 +10,6 @@ import { FX, PETS, SLOTS, SPELL_RANKS, WARDENS, WARDEN_IDS, wardenOf, type Warde
 const TEAMS = ['good', 'evil'] as const;
 const LANE_NAMES = ['top', 'bottom'] as const;
 const SOLDIER_KINDS = Object.keys(SOLDIERS) as Array<keyof typeof SOLDIERS>;
-const UPGRADE_KINDS = Object.keys(UPGRADES) as Array<keyof typeof UPGRADES>;
 const PET_KINDS = Object.keys(PETS);
 const OUTPOSTS: readonly string[] = ['mercs', 'raiders', 'guardhouse', 'supplies'];
 const BUILDING_KINDS = Object.keys(BUILDINGS) as Array<keyof typeof BUILDINGS>;
@@ -55,16 +54,20 @@ export function cleanCommand(raw: unknown, player: number): Command | null {
       const lane = one('lane', LANE_NAMES);
       return !kind || x === null || z === null ? null : { player, type: 'build', kind, x, z, ...(lane && { lane }) };
     }
-    case 'upgrade': { const kind = one('kind', UPGRADE_KINDS); return kind && { player, type: 'upgrade', kind }; }
+    case 'buy': { const item = one('item', ITEM_KINDS); return item && { player, type: 'buy', item }; }
+    case 'use': { const [slot, target] = [id('slot'), id('target')]; return slot === null || slot < 0 || slot >= BAG || target === null ? null : { player, type: 'use', slot, target }; }
+    case 'swap': { const [from, to] = [id('from'), id('to')]; return from === null || to === null || Math.min(from, to) < 0 || Math.max(from, to) >= BAG ? null : { player, type: 'swap', from, to }; }
     case 'learn': { const spell = one('spell', SLOTS); return spell && { player, type: 'learn', spell }; }
+    case 'hold': return typeof c.on === 'boolean' ? { player, type: 'hold', on: c.on } : null;
     case 'cast': { const spell = one('spell', SLOTS); return !spell || x === null || z === null ? null : { player, type: 'cast', spell, x, z }; }
   }
   const building = id('building');
   if (building === null) return null;
   const unit = one('unit', SOLDIER_KINDS);
   if (c.type === 'train') return unit && { player, type: 'train', building, unit };
-  if (c.type === 'hire') return unit && { player, type: 'hire', building, unit };
+  if (c.type === 'hire') return unit && { player, type: 'hire', building, unit, ...(c.now === true ? { now: true } : {}) };
   if (c.type === 'raid') { const target = id('target'); return target === null ? null : { player, type: 'raid', building, target }; }
+  if (c.type === 'improve') return { player, type: 'improve', building };
   if (c.type === 'repeat') return { player, type: 'repeat', building, unit };
   if (c.type === 'setLane') { const lane = one('lane', LANE_NAMES); return lane && { player, type: 'setLane', building, lane }; }
   return null;
@@ -110,7 +113,7 @@ const ORDERS: Record<UnitState['order']['kind'], Check> = {
   raid: obj({ kind: word(['raid']), target: ID, home: ID }),
   march: (v) => {
     const o = v as { lane: 'top' | 'bottom'; next: number };
-    return obj({ kind: word(['march']), lane: word(LANE_NAMES), next: int(0, 1000) })(v) && o.next < LANES[o.lane].length;
+    return obj({ kind: word(['march']), lane: word(LANE_NAMES), next: int(0, 1000), wave: bool })(v) && o.next < LANES[o.lane].length;
   },
 };
 const LAND = obj<{ slot: string; rank: number }>({ slot: word(SLOTS), rank: int(1, SPELL_RANKS) });
@@ -134,14 +137,18 @@ const UNIT = obj<UnitState>({
   fx, warden: maybe(word(WARDEN_IDS)),
 });
 const BUILDING = obj<Of<'buildings'>>({
-  id: ID, kind: word(BUILDING_KINDS), team: word([...TEAMS, 'neutral']), owner: maybe(OWNER), x: AT, z: AT, hp: num(-1e6, 1e6), built: num(0, 1),
+  id: ID, kind: word(BUILDING_KINDS), team: word([...TEAMS, 'neutral']), owner: maybe(OWNER), x: AT, z: AT, hp: num(-1e6, 1e6), built: num(0, 1), level: int(0, Math.max(LEVELS.costs.length, TOWER_KIT.most)),
   lane: word(LANE_NAMES), queue: list(obj({ unit: word(SOLDIER_KINDS), left: SECONDS }), 0, QUEUE_MAX), repeat: maybe(word(SOLDIER_KINDS)), cooldown: SECONDS, charges: int(0, HIRES.charges),
   claim: maybe(num(-1, 1)), camp: maybe(int(0, CAMPS.length - 1)),
 });
+/** Every slot, with nothing in two of them. */
+const items: Check = (v) => list(maybe(obj({ kind: word(ITEM_KINDS), count: int(1, 100) })), BAG, BAG)(v)
+  && (v as Array<{ kind: (typeof ITEM_KINDS)[number]; count: number } | null>).every((it, i, all) => !it || (it.count <= itemMost(it.kind) && all.findIndex((o) => o?.kind === it.kind) === i));
 const PLAYER = obj<Of<'players'>>({
-  id: OWNER, team: word(TEAMS), heroId: ID, training: list(SECONDS, 0, WORKER.max), upgrades: each(UPGRADE_KINDS, int(0, UPGRADE_MAX)),
+  id: OWNER, team: word(TEAMS), heroId: ID, training: list(SECONDS, 0, WORKER.max),
+  ready: list(obj({ unit: word(SOLDIER_KINDS), count: int(1, 12), from: ID, lane: word(LANE_NAMES) }), 0, 200), hold: bool, items,
   gathered: STOCK, spent: STOCK, kills: int(0, 1e6), deaths: int(0, 1e6), mana: num(0, 1e4), kept: num(0, 1e4),
-  level: int(1, LEVEL_MAX), xp: num(0, 1e6), points: int(0, LEVEL_MAX), warden: word(WARDEN_IDS), spells: each(SLOTS, int(0, SPELL_RANKS)), cooldowns: each(SLOTS, SECONDS),
+  level: int(1, LEVEL_MAX), xp: num(0, 1e6), points: int(0, LEVEL_MAX), warden: word(WARDEN_IDS), mercs: isLoadout, spells: each(SLOTS, int(0, SPELL_RANKS)), cooldowns: each(SLOTS, SECONDS),
   busy: maybe(obj({ slot: word(SLOTS), left: num(0, 10), prey: maybe(ID) })), next: maybe(obj({ slot: word(SLOTS), x: AT, z: AT })), auto: bool,
 });
 const STATE = obj<GameState>({
@@ -189,7 +196,7 @@ export function isGameState(raw: unknown): raw is GameState {
       return u.owner !== null && (!hero || s.players[u.owner].heroId === u.id);
     })
     // Only halfway wizard towers and outposts can be claimed, and only they can be nobody's.
-    && s.buildings.every((b) => ownerFits(b) && (b.claim === null ? b.team !== 'neutral' : b.owner === null && (b.kind === 'guardhouse' || !!claimOf(b.kind)))
+    && s.buildings.every((b) => ownerFits(b) && (b.level === 0 || b.kind === 'barracks' || (takesKits(b.kind) && b.level <= TOWER_KIT.most && b.team !== 'neutral')) && (b.claim === null ? b.team !== 'neutral' : b.owner === null && (b.kind === 'guardhouse' || !!claimOf(b.kind)))
       && (b.camp === null ? !OUTPOSTS.includes(b.kind) : CAMPS[b.camp].outpost === b.kind && b.claim !== null))
     && CAMPS.every((c) => s.buildings.filter((b) => b.camp === c.id).length <= 1);
 }

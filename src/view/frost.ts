@@ -169,6 +169,15 @@ function rimeMesh(seed: number, arms: number, tall: number) {
 
 // ---------------------------------------------------------------- Q: rime
 
+let patch: THREE.BufferGeometry | null = null;
+/** A small sheet of it for under someone's feet, 1 wide. The shape is everyone's, the paint its own. */
+export function rimePatch() {
+  const m = patch ? new THREE.Mesh(patch, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, forceSinglePass: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })) : rimeMesh(91, 8, 0.38);
+  patch = m.geometry;
+  m.userData.kept = 'shape';
+  return m;
+}
+
 /** Rime bursts over the ground. With `follows` it creeps after someone, and it shrinks for as many `seconds` as they are slow. */
 export function rime(radius: number, seconds: number, follows: (() => { x: number; z: number } | null) | null = null): Act {
   const root = new THREE.Group();

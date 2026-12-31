@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ARMY_MAX, BUILDINGS, CAMP_RESPAWN, CAPTURE, FORT_GOLD, GUARDS_RETURN, HIRES, LOOKOUT, MERCS, RAID_WAIT, SOLDIERS, SUPPLIES, SUPPLIES_RETURN, TICK_RATE } from '../src/sim/balance';
-import { addUnit, armySize, blow, createGame, heroOf, step, type Building, type Command, type GameState } from '../src/sim/game';
+import { ARMY_MAX, BUILDINGS, CAMP_RESPAWN, CAPTURE, FORT_GOLD, GUARDS_RETURN, HIRES, LOOKOUT, MERCS, RAID_WAIT, SOLDIERS, SUPPLIES, SUPPLIES_RETURN, TICK_RATE, WILD } from '../src/sim/balance';
+import { addUnit, armyOf, armySize, blow, createGame, heroOf, isHired, statsOf, step, type Building, type Command, type GameState, waitingOf } from '../src/sim/game';
 import { botCommands } from '../src/sim/bot';
 import { BASES, CAMPS, FORT, FORTS, LANES, distToLine, type Outpost, type Team } from '../src/sim/map';
 import { findPath, isBlocked } from '../src/sim/nav';
@@ -50,6 +50,12 @@ describe('mercenary camps', () => {
     run(s, CAMP_RESPAWN + 5);
     expect(garrison(s, b)).toHaveLength(0); // held, so no guards come back
   });
+  it('sell stronger soldiers than the wild ones at experience camps', () => {
+    const s = quiet();
+    const [hired, wild] = (['good', 'neutral'] as const).map((team) => addUnit(s, 'mauler', team, team === 'good' ? 0 : null, BASES.good));
+    expect([hired.maxHp, wild.maxHp]).toEqual([SOLDIERS.mauler.hp, WILD.mauler!.hp]);
+    expect(statsOf(hired).damage).toBeGreaterThan(statsOf(wild).damage);
+  });
   it('fill up again when nobody captures them', () => {
     const s = quiet();
     const b = post(s, 'mercs');
@@ -65,20 +71,20 @@ describe('mercenary camps', () => {
     s.stock.good.gold = 1000;
     const hire = (player: number): Command => ({ player, type: 'hire', building: b.id, unit: 'wolfrider' });
     step(s, [hire(0)]);
-    expect(armySize(s, 0)).toBe(0); // not theirs yet
+    const hired = (player: number) => [...armyOf(s, player), ...waitingOf(s, player)].filter(isHired).length;
+    expect(hired(0)).toBe(0); // not theirs yet
     take(s, b, 0);
     const gold = s.stock.good.gold;
     step(s, [hire(1), hire(0), hire(2)]);
-    expect([0, 1, 2].map((p) => armySize(s, p))).toEqual([SOLDIERS.wolfrider.squad, SOLDIERS.wolfrider.squad, 0]);
+    expect([0, 1, 2].map(hired)).toEqual([SOLDIERS.wolfrider.squad, SOLDIERS.wolfrider.squad, 0]);
     expect(s.stock.good.gold).toBe(gold - 2 * SOLDIERS.wolfrider.cost.gold);
-    expect(s.units.find((u) => u.kind === 'wolfrider' && u.team === 'good')!.order.kind).toBe('march');
-    const before = armySize(s, 0);
     step(s, [{ player: 0, type: 'hire', building: b.id, unit: 'footman' }]);
-    expect([armySize(s, 0), b.charges]).toEqual([before, HIRES.charges - 2]);
+    expect([hired(0), b.charges]).toEqual([SOLDIERS.wolfrider.squad, HIRES.charges - 2]);
+    // They come on top of a full army, and take none of its room.
+    expect(armySize(s, 0)).toBe(0);
     for (let i = 0; i < ARMY_MAX; i++) addUnit(s, 'footman', 'good', 0, BASES.good);
-    const full = armySize(s, 0);
     step(s, [hire(0)]);
-    expect([armySize(s, 0), b.charges]).toEqual([full, HIRES.charges - 2]); // no room, so nothing is used up
+    expect([armySize(s, 0), hired(0), b.charges]).toEqual([ARMY_MAX, 2 * SOLDIERS.wolfrider.squad, HIRES.charges - 3]);
   });
   it('share their hires between all kinds and both teammates, and get all of them back at once', () => {
     const s = quiet();
@@ -263,7 +269,7 @@ describe('gold forts', () => {
 it('computer players capture camps and hire from them', () => {
   const s = createGame(['good', 'good', 'evil', 'evil']);
   const seen = new Set<string>();
-  for (let i = 0; i < 5 * 60 * TICK_RATE && !s.winner && seen.size < 2; i++) {
+  for (let i = 0; i < 8 * 60 * TICK_RATE && !s.winner && seen.size < 2; i++) {
     const orders = s.players.flatMap((p) => botCommands(s, p.id));
     if (orders.some((c) => c.type === 'hire')) seen.add('hire');
     step(s, orders);

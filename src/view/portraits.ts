@@ -1,14 +1,18 @@
-// Small pictures of the wardens for the choosing screen, taken from their real models.
+// Small pictures of the wardens and mercenaries for the choosing screens, taken from their real models.
 
 import * as THREE from 'three';
 import type { WardenId } from '../sim/wardens';
-import { wardenFigure } from './models';
+import type { MercKind } from '../sim/balance';
+import { mercFigure, wardenFigure } from './models';
 
 const SIZE = 208;
-const taken = new Map<WardenId, string>();
+const taken = new Map<WardenId | MercKind, string>();
 let studio: { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera } | null = null;
 
-export function portrait(id: WardenId): string {
+export const portrait = (id: WardenId) => picture(id, () => wardenFigure(id));
+export const mercPortrait = (id: MercKind) => picture(id, () => mercFigure(id));
+
+function picture(id: WardenId | MercKind, make: () => THREE.Group): string {
   const old = taken.get(id);
   if (old) return old;
   if (!studio) {
@@ -25,7 +29,7 @@ export function portrait(id: WardenId): string {
     const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 60);
     studio = { renderer, scene, camera };
   }
-  const figure = wardenFigure(id);
+  const figure = make();
   // The board's materials turn gray where nobody looks, so the studio uses plain copies. Nothing is carried home here.
   for (const m of [...figure.getObjectsByProperty('isMesh', true)] as THREE.Mesh[]) {
     if (m.name === 'sack' || m.name === 'clicks') m.removeFromParent();

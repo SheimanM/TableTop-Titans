@@ -2,9 +2,10 @@
 // The first time anything is drawn, a computer needs a moment to prepare for it, which would otherwise be a stutter in a fight.
 
 import type * as THREE from 'three';
-import { BOSSES, DT, HERO, SOLDIERS, type SoldierKind } from '../sim/balance';
+import { BOSSES, DT, HERO, KNACKS, MERCS, SOLDIERS, type SoldierKind } from '../sim/balance';
 import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type GameState, type MonsterKind } from '../sim/game';
 import type { Point, Team } from '../sim/map';
+import { give } from '../sim/spells';
 import { SLOTS, WARDEN_IDS } from '../sim/wardens';
 import { SceneView, type Ground } from './scene';
 import { TeamSight } from './sight';
@@ -66,6 +67,24 @@ export class Rehearsal {
     });
   }
 
+  /** Each kind strikes a warden, one after the other, because what flies and what is left behind only shows when they do. */
+  private mercenaries() {
+    const { s } = this;
+    const kind = MERCS[(s.tick - 10) / 8];
+    if (!kind) return;
+    for (const u of s.units) {
+      if (u.kind !== kind || !isAlive(u)) continue;
+      const foe = heroOf(s, u.team === 'good' ? 1 : 0);
+      strike(s, u, foe, 0, SOLDIERS[kind].range > 5);
+      const { splash, slow } = KNACKS[kind] ?? {};
+      if (slow) give(foe, 'slow', slow.seconds, slow.power, u.id);
+      if (splash) s.events.push({ type: 'splash', kind, x: foe.x, z: foe.z, radius: splash.reach });
+    }
+    // Something bounces off a shield.
+    const [archer, shield] = [s.units.find((u) => u.kind === 'archer'), s.units.find((u) => u.kind === 'shieldbearer')];
+    if (kind === 'shieldbearer' && archer && shield) strike(s, archer, shield, 0, true);
+  }
+
   /** How much is done, from 0 to 1. Preparing takes the card longer than drawing. */
   get share() {
     const played = Math.min(1, this.s.tick / ENDS);
@@ -87,6 +106,7 @@ export class Rehearsal {
     }
     for (let i = 0; i < 3; i++) {
       step(s, this.orders());
+      this.mercenaries();
       view.sync(s);
     }
     renderer.setScissorTest(true);

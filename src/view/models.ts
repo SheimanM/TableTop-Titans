@@ -2,14 +2,14 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BUILDINGS, HERO, OGRE, type BuildingKind, type Resource } from '../sim/balance';
+import { BUILDINGS, HERO, OGRE, SOLDIERS, type BuildingKind, type MercKind, type Resource, type SoldierKind } from '../sim/balance';
 import type { Building, Unit } from '../sim/game';
 import type { NodeSpot, Team } from '../sim/map';
 import { PETS, type PetKind, type WardenId } from '../sim/wardens';
 import { buildPet } from './figures';
 import { Pup } from './pack';
 import { fogged } from './sight';
-import { Troop3D } from './troops';
+import { soldierLook, Troop3D } from './troops';
 
 export const TEAM_COLOR: Record<Team, number> = { good: 0x3f78d8, evil: 0xb8323a };
 export const GEM_COLOR = 0x5ff0d0;
@@ -198,12 +198,14 @@ export const HERO_TOP = 4.4 * HERO.scale;
 const HERO_BAR = { width: 5.6, high: 0.56, height: HERO_TOP + 0.3 };
 
 export function unitModel(u: Unit): UnitModel {
-  const look = u.team === 'neutral' ? null : u.kind === 'footman' ? (u.team === 'good' ? 'footman' : 'dreadsworn') : u.kind === 'hero' ? u.warden : null;
-  if (look && u.team !== 'neutral') {
+  const kind = u.kind === 'lookout' ? 'archer' : u.kind;
+  const look = u.kind === 'hero' ? u.warden : kind in SOLDIERS ? soldierLook(kind as SoldierKind, u.team) : null;
+  if (look) {
     const hero = u.kind === 'hero';
     const troop = new Troop3D(look, u.team, u.id);
-    const bar = (hero ? wardenBar : (c: number) => healthBar(1.5, c))(u.team === 'good' ? 0x5fd06c : 0xe0524a);
-    bar.group.position.y = hero ? HERO_BAR.height + troop.high : 3.4;
+    const color = u.team === 'good' ? 0x5fd06c : u.team === 'evil' ? 0xe0524a : 0xe3a63a;
+    const bar = hero ? wardenBar(color) : healthBar(troop.bar[0], color);
+    bar.group.position.y = hero ? HERO_BAR.height + troop.high : troop.bar[1];
     const root = new THREE.Group();
     root.add(troop.root, bar.group);
     let sack: THREE.Mesh | undefined;
@@ -222,9 +224,7 @@ export function unitModel(u: Unit): UnitModel {
     root.add(figure, bar.group);
     return { root, figure, arm: new THREE.Group(), bar, parts: [], pup };
   }
-  const key = u.kind + u.team;
-  let t = templates.get(key);
-  if (!t) templates.set(key, (t = buildTemplate(u.kind, u.team)));
+  const t = templateOf(u.kind, u.team);
   const root = new THREE.Group();
   const figure = t.figure.clone();
   const sack = figure.getObjectByName('sack') as THREE.Mesh | undefined;
@@ -240,6 +240,16 @@ export function unitModel(u: Unit): UnitModel {
 /** A warden standing still in the good side's blue, for pictures. */
 export const wardenFigure = (id: WardenId): THREE.Group => new Troop3D(id, 'good', 0).root;
 
+/** The same of someone for hire. */
+export const mercFigure = (kind: MercKind): THREE.Group => new Troop3D(soldierLook(kind, 'good'), 'good', 0).root;
+
+function templateOf(kind: Unit['kind'], team: Unit['team']): Template {
+  const key = kind + team;
+  let t = templates.get(key);
+  if (!t) templates.set(key, (t = buildTemplate(kind, team)));
+  return t;
+}
+
 function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
   const figure = new THREE.Group();
   const body = new THREE.Group();
@@ -251,15 +261,9 @@ function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
   const skin = mat(evil ? 0x8aa06a : 0xe2b48c);
   const wood = mat(0x7a5a36);
   const steel = mat(evil ? 0x6d6a78 : 0xc9ced8, { metalness: 0.45, roughness: 0.4 });
-  const trim = mat(evil ? 0xb06a3a : 0xf0c75a, { metalness: 0.5, roughness: 0.4 });
   const bone = mat(0xe8dcc0);
   const sack = (size: number, at: [number, number, number]) => {
     part(figure, 'ball', new THREE.MeshStandardMaterial({ roughness: 0.8, flatShading: true }), [size, size, size], at).name = 'sack';
-  };
-  /** Evil heads get horns, so the sides differ in shape as well as color. */
-  const horns = (y: number, spread: number, size: number) => {
-    if (!evil) return;
-    for (const side of [-1, 1]) part(body, 'cone', bone, [size * 0.3, size * 1.6, size * 0.3], [side * spread, y, 0], [0, 0, -side * 0.6]);
   };
   const legs: THREE.Group[] = [];
   const models: THREE.Object3D[] = [];
@@ -307,76 +311,6 @@ function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
     part(arm, 'box', iron, [1.5, 0.95, 0.95], [0, 0.5, 2.7], [1.25, 0, 0]);
     barWidth = 3;
     barHeight = 5.1;
-  } else if (kind === 'raider') {
-    // Hooded riders of nobody: a scarf in the color of whoever sent them, and two curved blades.
-    const leather = mat(0x6b4630);
-    part(body, 'body', leather, [0.62, 1.2, 0.5], [0, 0.78, 0]);
-    part(body, 'box', cloth, [0.95, 1.2, 0.14], [0, 1, -0.5], [0.2, 0, 0]);
-    part(body, 'ball', mat(0xd0a070), [0.36, 0.38, 0.36], [0, 1.72, 0]);
-    part(body, 'tube', cloth, [0.44, 0.3, 0.44], [0, 1.5, 0]);
-    part(body, 'cone', mat(0x3c2c28), [0.5, 0.8, 0.52], [0, 2.05, -0.08], [-0.2, 0, 0]);
-    for (const side of [-1, 1]) part(body, 'cone', bone, [0.12, 0.5, 0.12], [side * 0.6, 1.55, 0], [0, 0, -side * 1]);
-    part(body, 'box', steel, [0.1, 0.3, 1.3], [0.65, 0.95, 0.65], [-0.35, 0, 0]);
-    arm.position.set(-0.62, 1.15, 0.1);
-    part(arm, 'tube', wood, [0.07, 0.5, 0.07], [0, 0, 0.2], [1.2, 0, 0]);
-    part(arm, 'box', steel, [0.1, 0.32, 1.5], [0, 0.3, 1], [-0.35, 0, 0]);
-    barHeight = 3;
-  } else if (kind === 'wolfrider') {
-    const fur = mat(evil ? 0x4d4650 : 0x8d8a86);
-    for (const x of [-0.42, 0.42]) for (const z of [-0.95, 0.95]) part(body, 'tube', fur, [0.17, 1, 0.17], [x, 0.5, z]);
-    part(body, 'ball', fur, [0.72, 0.72, 1.55], [0, 1.3, 0]);
-    part(body, 'ball', fur, [0.85, 0.85, 0.7], [0, 1.6, 0.9]);
-    part(body, 'ball', fur, [0.5, 0.46, 0.55], [0, 1.95, 1.7]);
-    part(body, 'box', fur, [0.36, 0.32, 0.7], [0, 1.8, 2.2]);
-    for (const side of [-1, 1]) {
-      part(body, 'cone', fur, [0.17, 0.5, 0.12], [side * 0.3, 2.45, 1.55]);
-      part(body, 'cone', bone, [0.07, 0.3, 0.07], [side * 0.14, 1.58, 2.45], [Math.PI, 0, 0]);
-    }
-    part(body, 'cone', fur, [0.26, 1.4, 0.26], [0, 1.6, -1.8], [-2.1, 0, 0]);
-    part(body, 'box', cloth, [1.5, 0.5, 1], [0, 1.65, -0.1]);
-    part(body, 'body', mat(0x6b4630), [0.5, 1, 0.42], [0, 2.4, -0.1]);
-    part(body, 'ball', mat(0x6f9a3a), [0.4, 0.38, 0.38], [0, 3.1, -0.05]);
-    for (const side of [-1, 1]) part(body, 'cone', mat(0x6f9a3a), [0.12, 0.6, 0.12], [side * 0.5, 3.2, -0.05], [0, 0, -side * 1.2]);
-    part(body, 'cone', cloth, [0.38, 0.5, 0.38], [0, 3.45, -0.1]);
-    arm.position.set(-0.6, 2.6, 0);
-    part(arm, 'tube', wood, [0.08, 2.4, 0.08], [0, 0.1, 0.8], [1.2, 0, 0]);
-    part(arm, 'box', steel, [0.12, 0.9, 0.8], [0, 0.6, 1.8]);
-    barWidth = 2.4;
-    barHeight = 4.3;
-  } else if (kind === 'axethrower') {
-    // A lanky troll with tusks and a red crest.
-    const blue = mat(evil ? 0x5a7a6a : 0x4f86a0);
-    part(body, 'body', cloth, [0.6, 0.9, 0.48], [0, 0.75, 0]);
-    part(body, 'body', blue, [0.62, 1.3, 0.5], [0, 1.6, 0.1], [0.25, 0, 0]);
-    part(body, 'ball', blue, [0.42, 0.46, 0.46], [0, 2.5, 0.35]);
-    for (const side of [-1, 1]) {
-      part(body, 'cone', bone, [0.1, 0.65, 0.1], [side * 0.28, 2.45, 0.8], [-0.5, 0, -side * 0.3]);
-      part(body, 'cone', blue, [0.12, 0.7, 0.12], [side * 0.6, 2.6, 0.25], [0, 0, -side * 1.3]);
-    }
-    for (let i = 0; i < 4; i++) part(body, 'cone', mat(0xd0502a), [0.16, 0.85 - i * 0.1, 0.24], [0, 3.05 - i * 0.12, 0.35 - i * 0.24], [-0.3 - i * 0.35, 0, 0]);
-    part(body, 'box', steel, [0.1, 0.7, 0.6], [0.35, 1.7, -0.45], [0, 0, 0.5]);
-    arm.position.set(-0.7, 1.95, 0.25);
-    part(arm, 'ball', blue, [0.2, 0.6, 0.2], [0, -0.3, 0.15]);
-    part(arm, 'tube', wood, [0.08, 1.5, 0.08], [0, 0, 0.6], [1, 0, 0]);
-    part(arm, 'box', steel, [0.12, 0.8, 0.65], [0, 0.4, 1.1]);
-    barWidth = 1.9;
-    barHeight = 3.9;
-  } else if (kind === 'mauler') {
-    const hide = mat(evil ? 0x8a6a7a : 0xb08050);
-    part(body, 'body', cloth, [1.4, 1.4, 1.15], [0, 0.95, 0]);
-    part(body, 'ball', hide, [1.45, 1.35, 1.2], [0, 2.45, 0]);
-    part(body, 'box', mat(0x5a4030), [0.4, 2.6, 2.5], [0, 2.5, 0], [0, 0, 0.7]);
-    part(body, 'ball', hide, [0.68, 0.66, 0.68], [0, 3.8, 0.45]);
-    part(body, 'ball', steel, [0.72, 0.42, 0.72], [0, 4.15, 0.4]);
-    for (const side of [-1, 1]) part(body, 'cone', bone, [0.14, 0.5, 0.14], [side * 0.32, 3.75, 1.05]);
-    part(body, 'ball', steel, [0.85, 0.6, 0.8], [1.4, 3.2, 0.1]);
-    part(body, 'ball', hide, [0.5, 1.05, 0.5], [1.6, 2.2, 0.2]);
-    arm.position.set(-1.55, 2.9, 0.2);
-    part(arm, 'ball', hide, [0.5, 1, 0.5], [0, -0.5, 0.2]);
-    part(arm, 'body', wood, [0.6, 3, 0.6], [0, 0.2, 1.6], [-2, 0, 0]);
-    for (const a of [0, 1.6, 3.1, 4.7]) part(arm, 'cone', steel, [0.16, 0.6, 0.16], [Math.cos(a) * 0.65, 0.75 + Math.sin(a) * 0.5, 2.5], [0, 0, a - Math.PI / 2]);
-    barWidth = 3.4;
-    barHeight = 5.6;
   } else if (kind === 'worker') {
     part(body, 'body', cloth, [0.5, 0.9, 0.42], [0, 0.6, 0]);
     part(body, 'ball', skin, [0.36, 0.36, 0.36], [0, 1.35, 0]);
@@ -387,58 +321,6 @@ function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
     part(arm, 'box', steel, [0.14, 0.22, 0.6], [0, 0.6, 0.85]);
     barWidth = 1.3;
     barHeight = 2.4;
-  } else if (kind === 'spearman') {
-    part(body, 'body', cloth, [0.55, 1.15, 0.46], [0, 0.75, 0]);
-    part(body, 'tube', trim, [0.5, 0.14, 0.42], [0, 1, 0]);
-    part(body, 'ball', skin, [0.36, 0.38, 0.36], [0, 1.7, 0]);
-    part(body, 'tube', steel, [0.6, 0.1, 0.6], [0, 1.92, 0]);
-    part(body, 'cone', steel, [0.34, 0.4, 0.34], [0, 2.12, 0]);
-    horns(2.1, 0.4, 0.35);
-    arm.position.set(-0.6, 1.15, 0.1);
-    part(arm, 'tube', wood, [0.07, 4.2, 0.07], [0, 0.35, 0.8], [1.15, 0, 0]);
-    part(arm, 'cone', steel, [0.2, 0.75, 0.2], [0, 1.3, 2.9], [1.15, 0, 0]);
-    barHeight = 3;
-  } else if (kind === 'cavalry') {
-    const coat = mat(evil ? 0x3d3440 : 0x8a5a36);
-    const mane = mat(evil ? 0xb8323a : 0x4a3020);
-    for (const x of [-0.38, 0.38]) for (const z of [-0.95, 0.95]) part(body, 'tube', coat, [0.16, 1.1, 0.16], [x, 0.55, z]);
-    part(body, 'ball', coat, [0.68, 0.68, 1.5], [0, 1.4, 0]);
-    part(body, 'box', coat, [0.42, 1.3, 0.55], [0, 2.1, 1.35], [0.5, 0, 0]);
-    part(body, 'box', coat, [0.4, 0.45, 0.95], [0, 2.65, 1.85], [0.25, 0, 0]);
-    part(body, 'box', mane, [0.14, 1.2, 0.35], [0, 2.35, 1.1], [0.5, 0, 0]);
-    part(body, 'cone', mane, [0.2, 1.1, 0.2], [0, 1.4, -1.6], [2.5, 0, 0]);
-    part(body, 'box', cloth, [1.42, 0.7, 1.1], [0, 1.6, -0.1]);
-    part(body, 'body', steel, [0.5, 1, 0.42], [0, 2.5, -0.1]);
-    part(body, 'ball', skin, [0.34, 0.36, 0.34], [0, 3.2, -0.1]);
-    part(body, 'cone', steel, [0.42, 0.55, 0.42], [0, 3.5, -0.1]);
-    horns(3.5, 0.42, 0.4);
-    arm.position.set(-0.6, 2.6, 0);
-    part(arm, 'tube', wood, [0.09, 3.6, 0.09], [0, -0.1, 1.1], [1.45, 0, 0]);
-    part(arm, 'cone', steel, [0.2, 0.6, 0.2], [0, 0.15, 3.1], [1.45, 0, 0]);
-    barWidth = 2.1;
-    barHeight = 4.4;
-  } else if (kind === 'archer' || kind === 'lookout') {
-    part(body, 'body', mat(evil ? 0x4a3a4a : team === 'neutral' ? 0x6b4630 : 0x4f7a4a), [0.5, 1.15, 0.42], [0, 0.75, 0]);
-    part(body, 'ball', skin, [0.34, 0.36, 0.34], [0, 1.65, 0]);
-    part(body, 'cone', cloth, [0.46, 0.75, 0.46], [0, 1.95, -0.08], [-0.25, 0, 0]);
-    part(body, 'tube', wood, [0.16, 0.9, 0.16], [0.2, 1.2, -0.45], [0, 0, 0.4]);
-    arm.position.set(-0.4, 1.2, 0.3);
-    for (const side of [-1, 1]) part(arm, 'box', wood, [0.09, 0.85, 0.12], [0, side * 0.36, 0.32], [side * 0.45, 0, 0]);
-    barHeight = 2.9;
-  } else if (kind === 'ram') {
-    part(body, 'box', wood, [1.8, 0.3, 3], [0, 0.75, 0]);
-    for (const side of [-1, 1]) {
-      part(body, 'box', cloth, [1.35, 0.14, 3.1], [side * 0.5, 2.1, 0], [0, 0, -side * 0.75]);
-      for (const z of [-1, 1]) {
-        part(body, 'tube', mat(0x4d3823), [0.5, 0.22, 0.5], [side * 1.05, 0.5, z], [0, 0, Math.PI / 2]);
-        part(body, 'box', wood, [0.16, 1.4, 0.16], [side * 0.8, 1.4, z]);
-      }
-    }
-    arm.position.set(0, 1.25, 0);
-    part(arm, 'tube', mat(0x5d4128), [0.3, 3.4, 0.3], [0, 0, 0.7], [Math.PI / 2, 0, 0]);
-    part(arm, 'cone', steel, [0.42, 0.8, 0.42], [0, 0, 2.7], [Math.PI / 2, 0, 0]);
-    barWidth = 2.4;
-    barHeight = 3.6;
   } else if (kind in PETS) {
     buildPet(kind as Exclude<PetKind, 'wolf'>, { body, arm, cloth, legs, models });
     barWidth = 1.4;
@@ -549,7 +431,25 @@ export function nodeModel(n: NodeSpot): { root: THREE.Group; full: THREE.Group; 
 export interface BuildingModel { root: THREE.Group; body: THREE.Group; bar: Bar; height: number }
 
 /** `holds` is what lies in a resource camp. */
-export function buildingModel(kind: BuildingKind, team: Building['team'], holds: Resource | null = null): BuildingModel {
+/** What tower kits add: iron bands and spikes with the first, then gold ones and crystals. */
+function fitted(body: THREE.Group, kind: 'tower' | 'wizard', level: number, evil: boolean) {
+  const iron = mat(0x59616c, { metalness: 0.55, roughness: 0.45 });
+  const best = level > 1 ? mat(0xe8b23a, { metalness: 0.5, roughness: 0.4 }) : iron;
+  const gem = mat(GEM_COLOR, { emissive: GEM_COLOR, emissiveIntensity: 0.8 });
+  const [foot, top, wide] = kind === 'tower' ? [2.35, 6.2, 1.62] : [2.55, 7.1, 1.75];
+  part(body, 'tube', best, [foot - 0.35, 0.5, foot - 0.35], [0, 1.7, 0]);
+  part(body, 'tube', best, [wide, 0.45, wide], [0, top, 0]);
+  for (let i = 0; i < 4; i++) {
+    const a = Math.PI / 4 + (i * Math.PI) / 2;
+    const [x, z] = [Math.cos(a), Math.sin(a)];
+    // Buttresses, with a spike on each.
+    part(body, 'box', iron, [0.7, 3.4, 0.7], [x * foot, 1.7, z * foot], [z * 0.12, -a, -x * 0.12]);
+    part(body, 'cone', best, [0.42, evil ? 1.8 : 1.2, 0.42], [x * foot, evil ? 4.1 : 3.8, z * foot]);
+    if (level > 1) part(body, 'rock', gem, [0.42, 0.72, 0.42], [x * (wide + 0.35), top + 0.1, z * (wide + 0.35)]);
+  }
+}
+
+export function buildingModel(kind: BuildingKind, team: Building['team'], holds: Resource | null = null, level = 0): BuildingModel {
   const root = new THREE.Group();
   const body = new THREE.Group();
   const evil = team === 'evil';
@@ -700,6 +600,7 @@ export function buildingModel(kind: BuildingKind, team: Building['team'], holds:
     part(body, 'rock', mat(RES_COLOR.gold), [0.5, 0.5, 0.5], [1.5, 0.8, 1.9]);
     height = 5.8;
   }
+  if (level && (kind === 'tower' || kind === 'wizard')) fitted(body, kind, level, evil);
   bake(body);
   if (kind === 'keep') body.scale.setScalar(BUILDINGS.keep.radius / 6);
   const bar = healthBar(kind === 'keep' ? 10 : 5, evil ? 0xe0524a : 0x5fd06c);

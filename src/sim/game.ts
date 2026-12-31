@@ -3,15 +3,16 @@
 // That lets the same code run on a server when the game goes online.
 
 import {
-  ARMY_MAX, BOSSES, BOSS_CAMP, BRUTE, BUFFS, BUILDABLE, BUILDINGS, BUILD_GAP, CAMP_RESPAWN, CAPTURE, CLAIM, DT, FORT_GOLD, FOUNTAIN, GOBLIN, GUARDS_RETURN,
-  GUARD_RADIUS, HERO, HIRES, LARGE_NODE, LEVEL_MAX, LOOKOUT, MERCS, METEOR, QUEUE_MAX, RAID_WAIT, RECALL_SECONDS, RESOURCES, REVEAL_SECONDS, SIGHT, SOLDIERS, START_STOCK, SUPPLIES, SUPPLIES_RETURN, TICK_RATE,
-  UPGRADES, UPGRADE_MAX, WORKER, XP, XP_CAMP, XP_ARMY_SHARE, counter, upgradeCost, xpToNext,
-  isBoss, type BossKind, type BuffKind, type BuildingKind, type Resource, type SoldierKind, type Stock, type UpgradeKind,
+  ARMY_MAX, INCOME, LEVELS, BOSSES, BOSS_CAMP, BRUTE, BUFFS, BUILDABLE, BUILDINGS, BUILD_GAP, CAMP_RESPAWN, CAPTURE, CLAIM, DT, FORT_GOLD, FOUNTAIN, GOBLIN, GUARDS_RETURN,
+  GUARD_RADIUS, FIRST_MERCS, HERO, HIRES, KNACKS, LARGE_NODE, LEVEL_MAX, LOOKOUT, MERCS, METEOR, QUEUE_MAX, RAID_WAIT, RECALL_SECONDS, RESOURCES, REVEAL_SECONDS, SIGHT, SOLDIERS, START_STOCK, SUPPLIES, SUPPLIES_RETURN, TICK_RATE, WAVE, rushCost,
+  BAG, ITEM_KINDS, TOWER_KIT, itemMost, WILD, WORKER, XP, XP_CAMP, XP_ARMY_SHARE, counter, upgradeCost, xpToNext,
+  isBoss, type BossKind, type BuffKind, type BuildingKind, type Item, type ItemKind, type MercKind, type Resource, type SoldierKind, type Stock, type UpgradeKind,
 } from './balance';
-import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALFWAY_SITES, LANES, NODES, circleAt, dist, fortOf, type Point, type Team } from './map';
+import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALFWAY_SITES, LANES, NODES, SHOP_RADIUS, circleAt, dist, fortOf, shopOf, type Point, type Team } from './map';
 import { findPath, isBlocked, nearestFree } from './nav';
+import { inTheWay, isTaken, pressesInto, type InTheWay } from './bodies';
 import { canSee, isHidden, lookAround } from './sight';
-import { aroundWalls, atWall, cast, ember, fromBehind, galeAt, has, isCasting, isWindingUp, keepOffWalls, mend, landDash, leapOf, power, rammed, runBites, runFx, runShots, runZones, soak, stillBusy, thinkPet, trackPrey } from './spells';
+import { aroundWalls, atWall, cast, ember, fromBehind, galeAt, give, has, isCasting, isWindingUp, keepOffWalls, mend, landDash, leapOf, power, rammed, runBites, runFx, runShots, runZones, soak, stillBusy, thinkPet, trackPrey } from './spells';
 import { PETS, RULES, SWING, SWING_TWICE, SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, fromAfar, wardenOf, type FxKind, type PetKind, type Slot, type WardenId } from './wardens';
 
 export type MonsterKind = 'goblin' | 'brute' | 'lookout' | BossKind;
@@ -23,7 +24,7 @@ export type Order =
   | { kind: 'attack'; target: number }
   | { kind: 'gather'; node: number }
   | { kind: 'build'; building: number }
-  | { kind: 'march'; lane: Lane; next: number }
+  | { kind: 'march'; lane: Lane; next: number; wave: boolean } // `wave` keeps them at the speed of the others
   | { kind: 'raid'; target: number; home: number }; // two buildings: the camp to break, and where to go afterwards
 
 export interface Unit {
@@ -71,6 +72,7 @@ export interface Building {
   z: number;
   hp: number;
   built: number; // 0 to 1; it does nothing until it reaches 1
+  level: number; // how often it has been improved: a barracks for resources, a tower with kits
   lane: Lane; // where its units go
   queue: Array<{ unit: SoldierKind; left: number }>;
   repeat: SoldierKind | null; // keeps training this while there are resources
@@ -85,7 +87,9 @@ export interface Player {
   team: Team;
   heroId: number;
   training: number[]; // seconds left for each queued worker
-  upgrades: Record<UpgradeKind, number>;
+  ready: Array<{ unit: SoldierKind; count: number; from: number; lane: Lane }>; // squads waiting for the next wave, and the building they come from
+  hold: boolean; // keeps those squads back, for a bigger wave later
+  items: Array<Item | null>; // what their warden carries, slot by slot
   gathered: Stock;
   spent: Stock;
   kills: number;
@@ -95,6 +99,7 @@ export interface Player {
   xp: number; // towards the next level
   points: number; // spell ranks not chosen yet
   warden: WardenId;
+  mercs: MercKind[]; // the kinds they can hire
   spells: Record<Slot, number>; // rank, 0 when not learned
   cooldowns: Record<Slot, number>; // seconds left
   /** The ability they are in the middle of. No other can start until it is done. */
@@ -147,11 +152,14 @@ export type GameEvent =
   | { type: 'boom'; player: number; spell: Slot; x: number; z: number } // an area or a landing goes off
   | { type: 'reset'; player: number; spell: Slot; target: number; x: number; z: number } // an ability is ready again because it ended a warden
   | { type: 'erupt'; x: number; z: number; radius: number }
+  | { type: 'splash'; kind: UnitKind; x: number; z: number; radius: number } // a mercenary's blow that reaches several
   | { type: 'meteor'; x: number; z: number }
   | { type: 'claimed'; kind: BuildingKind; team: Building['team']; from: Building['team']; x: number; z: number }
   | { type: 'level'; player: number; level: number }
   | { type: 'xp'; player: number; amount: number; x: number; z: number } // an experience camp has been cleared
   | { type: 'recalled'; player: number }
+  | { type: 'bought'; player: number; item: ItemKind; count: number }
+  | { type: 'fitted'; player: number; id: number; level: number; x: number; z: number } // a kit has made a tower stronger
   | { type: 'buff'; player: number; buff: BuffKind }
   | { type: 'refused'; player: number; reason: string };
 
@@ -166,11 +174,15 @@ export type Command = { player: number } & (
   | { type: 'trainWorker' }
   | { type: 'build'; kind: BuildingKind; x: number; z: number; lane?: Lane }
   | { type: 'train'; building: number; unit: SoldierKind }
+  | { type: 'improve'; building: number }
+  | { type: 'hold'; on: boolean }
   | { type: 'repeat'; building: number; unit: SoldierKind | null }
   | { type: 'setLane'; building: number; lane: Lane }
-  | { type: 'hire'; building: number; unit: SoldierKind }
+  | { type: 'hire'; building: number; unit: SoldierKind; /** March at once, for more gold. */ now?: boolean }
   | { type: 'raid'; building: number; target: number }
-  | { type: 'upgrade'; kind: UpgradeKind }
+  | { type: 'buy'; item: ItemKind }
+  | { type: 'use'; slot: number; target: number }
+  | { type: 'swap'; from: number; to: number }
   | { type: 'learn'; spell: Slot }
   | { type: 'cast'; spell: Slot; x: number; z: number }
   | { type: 'recall' }
@@ -184,7 +196,7 @@ const heroStats = (id: WardenId) => {
 };
 const WARDEN_STATS = new Map<WardenId, ReturnType<typeof heroStats>>();
 export function statsOf(u: Unit) {
-  if (u.kind !== 'hero') return STATS[u.kind];
+  if (u.kind !== 'hero') return (u.team === 'neutral' && WILD[u.kind]) || STATS[u.kind];
   let st = WARDEN_STATS.get(u.warden!);
   if (!st) WARDEN_STATS.set(u.warden!, (st = heroStats(u.warden!)));
   return st;
@@ -198,10 +210,23 @@ export const isSoldier = (u: Unit): u is Unit & { kind: SoldierKind } => u.kind 
 export const isUnclaimed = (t: Unit | Building) => isBuilding(t) && t.team === 'neutral' && t.kind !== 'guardhouse';
 /** Raiders at home leave everyone alone until someone strikes them. */
 const isPeaceful = (u: Unit) => u.camp !== null && CAMPS[u.camp].kind === 'raider' && u.order.kind !== 'attack';
+/** In the air, where only towers and those with Flak can hurt them. */
+export const isFlying = (t: Unit | Building) => !!KNACKS[t.kind]?.flies;
+/** Whether someone can hurt this one at all: everyone can hurt whoever is on the ground, and only Flak reaches the air. Summoned creatures go by their warden. */
+export function reaches(s: GameState, by: Unit | Building, t: Unit | Building): boolean {
+  if (!isFlying(t) || isBuilding(by)) return true;
+  const warden = by.warden ?? (isPet(by) ? s.players[by.owner!].warden : null);
+  return warden ? fromAfar(warden) : !!KNACKS[by.kind]?.flak;
+}
+export const flakProblem = (hero: Unit) => `${wardenOf(hero.warden!).name} can't reach what flies. That takes Flak`;
 export const isPet = (u: Unit) => u.kind in PETS;
 export const isAlive = (t: Unit | Building) => t.hp > 0;
 export const radiusOf = (t: Unit | Building) => (isBuilding(t) ? BUILDINGS[t.kind].radius : statsOf(t).radius);
-export const maxHpOf = (t: Unit | Building) => (isBuilding(t) ? BUILDINGS[t.kind].hp : t.maxHp);
+/** What can be made stronger with tower kits. */
+export const takesKits = (kind: BuildingKind) => kind === 'tower' || kind === 'wizard';
+/** How many times harder a tower hits with the kits it has. */
+export const kitDamage = (b: Building) => 1 + b.level * TOWER_KIT.damage;
+export const maxHpOf = (t: Unit | Building) => (isBuilding(t) ? BUILDINGS[t.kind].hp * (takesKits(t.kind) ? 1 + t.level * TOWER_KIT.health : 1) : t.maxHp);
 export const enemyOf = (t: Team): Team => (t === 'good' ? 'evil' : 'good');
 const emptyStock = (): Stock => ({ food: 0, wood: 0, gold: 0 });
 
@@ -214,8 +239,28 @@ export const heroOf = (s: GameState, player: number) => unitById(s, s.players[pl
 export const keepOf = (s: GameState, team: Team) => s.buildings.find((b) => b.kind === 'keep' && b.team === team);
 export const workersOf = (s: GameState, player: number) => s.units.filter((u) => u.kind === 'worker' && u.owner === player);
 export const armyOf = (s: GameState, player: number) => s.units.filter((u) => isSoldier(u) && u.kind !== 'raider' && u.owner === player);
-export const armySize = (s: GameState, player: number) => armyOf(s, player).length
-  + s.buildings.reduce((n, b) => n + (b.owner === player ? b.queue.reduce((m, q) => m + SOLDIERS[q.unit].squad, 0) : 0), 0);
+export const isHired = (u: { kind: string }) => (MERCS as readonly string[]).includes(u.kind);
+/** Everyone waiting for the next wave, one entry each. */
+export const waitingOf = (s: GameState, player: number): Array<{ kind: SoldierKind }> => s.players[player].ready.flatMap((r) => Array.from({ length: r.count }, () => ({ kind: r.unit })));
+/** Seconds until all waves set out. */
+export function nextWave(s: GameState): number {
+  const since = s.tick - WAVE.after * TICK_RATE;
+  const [ticks, every] = since < 0 ? [s.tick, WAVE.every] : [since, WAVE.later];
+  return every - (ticks % (every * TICK_RATE)) / TICK_RATE;
+}
+/** Whether they set out right now. */
+const isWave = (s: GameState) => nextWave(s) === (s.tick < WAVE.after * TICK_RATE ? WAVE.every : WAVE.later);
+/** How much of the army limit is used, with those in training and those waiting. Mercenaries come on top of it. */
+export const armySize = (s: GameState, player: number) => [...armyOf(s, player), ...waitingOf(s, player)].filter((u) => !isHired(u)).length
+  + s.buildings.reduce((n, b) => n + (b.owner === player ? b.queue.reduce((m, q) => m + squadOf(b, q.unit), 0) : 0), 0);
+/** How many soldiers a building trains at once. */
+export const squadOf = (b: Building, unit: SoldierKind) => SOLDIERS[unit].squad + b.level * LEVELS.squad;
+/** How big a player's army may be. */
+export const armyMax = (s: GameState, player: number) => Math.min(LEVELS.most, ARMY_MAX + LEVELS.room * s.buildings.reduce((n, b) => n + (b.owner === player && b.kind === 'barracks' ? b.level : 0), 0));
+/** What a next level costs, or null when there is none. */
+export const levelCost = (b: Building): Stock | null => (b.kind === 'barracks' && b.built >= 1 ? LEVELS.costs[b.level] ?? null : null);
+/** How much more than at the start everything brought home is worth. */
+export const incomeOf = (s: GameState) => Math.min(INCOME.most, 1 + (INCOME.perMinute * s.tick) / TICK_RATE / 60);
 
 // ---------------------------------------------------------------- setting up
 
@@ -231,7 +276,7 @@ export function startStock(players: number): Stock {
   return { food: START_STOCK.food * share, wood: START_STOCK.wood * share, gold: START_STOCK.gold * share };
 }
 
-export function createGame(teams: Team[], wardens: readonly WardenId[] = []): GameState {
+export function createGame(teams: Team[], wardens: readonly WardenId[] = [], mercs: ReadonlyArray<readonly MercKind[]> = []): GameState {
   const s: GameState = {
     tick: 0, nextId: 1, winner: null, players: [],
     stock: { good: startStock(teams.filter((t) => t === 'good').length), evil: startStock(teams.filter((t) => t === 'evil').length) },
@@ -257,10 +302,10 @@ export function createGame(teams: Team[], wardens: readonly WardenId[] = []): Ga
     const warden = wardens[id] ?? 'brannoc';
     const hero = addUnit(s, 'hero', team, id, fountainPoint(team, seat), warden);
     s.players.push({
-      id, team, heroId: hero.id, training: [], upgrades: { weapon: 0, armor: 0, vigor: 0, boots: 0 },
+      id, team, heroId: hero.id, training: [], ready: [], hold: false, items: Array(BAG).fill(null),
       gathered: emptyStock(), spent: emptyStock(), kills: 0, deaths: 0,
       mana: HERO.mana, level: 1, xp: 0, points: 1,
-      warden, spells: { q: 0, w: 0, e: 0, r: 0 }, cooldowns: { q: 0, w: 0, e: 0, r: 0 }, busy: null, next: null, auto: false, kept: 0,
+      warden, mercs: [...(mercs[id] ?? FIRST_MERCS)], spells: { q: 0, w: 0, e: 0, r: 0 }, cooldowns: { q: 0, w: 0, e: 0, r: 0 }, busy: null, next: null, auto: false, kept: 0,
     });
     for (let i = 0; i < WORKER.startCount; i++) addWorker(s, s.players[id]);
   });
@@ -289,7 +334,7 @@ function fountainPoint(team: Team, seat: number): Point {
 }
 
 export function addUnit(s: GameState, kind: UnitKind, team: Unit['team'], owner: number | null, at: Point, warden: WardenId | null = null): Unit {
-  const { hp } = kind === 'hero' ? wardenOf(warden!) : STATS[kind];
+  const { hp } = kind === 'hero' ? wardenOf(warden!) : (team === 'neutral' && WILD[kind]) || STATS[kind];
   const u: Unit = {
     id: s.nextId++, kind, team, owner, x: at.x, z: at.z, facing: 0, hp, maxHp: hp,
     order: { kind: 'idle' }, path: [], repath: 0, goal: null, cooldown: 0, respawn: 0,
@@ -302,7 +347,7 @@ export function addUnit(s: GameState, kind: UnitKind, team: Unit['team'], owner:
 
 function addBuilding(s: GameState, kind: BuildingKind, team: Building['team'], owner: number | null, at: Point, lane: Lane): Building {
   const b: Building = {
-    id: s.nextId++, kind, team, owner, x: at.x, z: at.z, hp: BUILDINGS[kind].hp * 0.1, built: 0,
+    id: s.nextId++, kind, team, owner, x: at.x, z: at.z, hp: BUILDINGS[kind].hp * 0.1, built: 0, level: 0,
     lane, queue: [], repeat: null, cooldown: 0, charges: kind === 'mercs' ? HIRES.charges : 0, claim: null, camp: null,
   };
   s.buildings.push(b);
@@ -363,10 +408,15 @@ function earn(s: GameState, player: number, res: Resource, amount: number, at: P
 
 // ---------------------------------------------------------------- hero strength
 
-function levelOf(s: GameState, u: Unit, kind: UpgradeKind) {
-  return u.kind === 'hero' ? s.players[u.owner!].upgrades[kind] : 0;
+/** The level of something a player's warden wears, or how many of something they carry. 0 without it. */
+export function itemOf(p: Player, kind: ItemKind): number {
+  for (let i = 0; i < p.items.length; i++) { const it = p.items[i]; if (it !== null && it.kind === kind) return it.count; }
+  return 0;
 }
-export const heroMaxHp = (p: Player) => wardenOf(p.warden).hp + p.upgrades.vigor * 150;
+function levelOf(s: GameState, u: Unit, kind: UpgradeKind) {
+  return u.kind === 'hero' ? itemOf(s.players[u.owner!], kind) : 0;
+}
+export const heroMaxHp = (p: Player) => wardenOf(p.warden).hp + itemOf(p, 'vigor') * 150;
 export function damageOf(s: GameState, u: Unit): number {
   const boost = (u.buffs.power ? 0.3 : 0) + (u.buffs.ogre ? 0.3 : 0) + power(u, 'rage');
   return statsOf(u).damage * (1 + levelOf(s, u, 'weapon') * 0.25) * (1 + boost);
@@ -377,7 +427,8 @@ export function damageTaken(s: GameState, u: Unit): number {
 }
 export function speedOf(s: GameState, u: Unit): number {
   if (has(u, 'root') || has(u, 'stun')) return 0;
-  return statsOf(u).speed * (1 + levelOf(s, u, 'boots') * 0.07) * (u.buffs.haste ? 1.25 : 1) * (1 + power(u, 'speed')) * (1 - power(u, 'slow'));
+  const speed = u.order.kind === 'march' && u.order.wave && u.target === null ? WAVE.pace : statsOf(u).speed;
+  return speed * (1 + levelOf(s, u, 'boots') * 0.07) * (u.buffs.haste ? 1.25 : 1) * (1 + power(u, 'speed')) * (1 - power(u, 'slow'));
 }
 const healingOf = (s: GameState, u: Unit) => HERO.regen + levelOf(s, u, 'vigor') * 3 + (u.buffs.ogre ? 15 : 0);
 
@@ -399,6 +450,32 @@ export const gatherProblem = (s: GameState, node: number): string | null =>
 /** Whether a point is in a team's fountain, which fills its whole corner. */
 export const inFountain = (team: Team, p: Point) =>
   dist(p, FOUNTAINS[team]) < FOUNTAIN.reach;
+
+/** The shop serves whoever is in their own fountain, and whoever waits to return to life there. */
+export function atShop(s: GameState, player: number): boolean {
+  const h = heroOf(s, player);
+  return !isAlive(h) || inFountain(s.players[player].team, h);
+}
+
+/** Why a player can't buy one of these at all, or null. What it costs is another matter. */
+export function buyProblem(s: GameState, player: number, item: ItemKind): string | null {
+  const p = s.players[player];
+  if (!atShop(s, player)) return 'Return to your fountain to buy from the shop';
+  if (itemOf(p, item) >= itemMost(item)) return item === 'kit' ? `You can carry ${TOWER_KIT.stack} tower kits at most` : 'Already at the highest level';
+  if (!itemOf(p, item) && !p.items.includes(null)) return 'Your inventory is full';
+  return null;
+}
+
+/** Why a player can't use a tower kit on this building now, or null. */
+export function kitProblem(s: GameState, player: number, b: Building | undefined): string | null {
+  const hero = heroOf(s, player);
+  if (!b || !takesKits(b.kind) || b.team !== hero.team) return "Tower kits only work on your team's towers";
+  if (b.built < 1) return 'Wait until the tower is finished';
+  if (b.level >= TOWER_KIT.most) return `This tower already has ${TOWER_KIT.most} kits`;
+  if (!isAlive(hero)) return 'You have to return to life first';
+  if (dist(hero, b) - radiusOf(b) > TOWER_KIT.reach) return 'Walk up to the tower first';
+  return null;
+}
 
 /** Why a building can't go here, or null if it can. */
 export function placementProblem(s: GameState, team: Team, kind: BuildingKind, at: Point): string | null {
@@ -495,6 +572,13 @@ function apply(s: GameState, c: Command) {
       if (b) train(s, p, b, c.unit, refuse);
       return;
     }
+    case 'improve': {
+      const b = mine(c.building);
+      const price = b && levelCost(b);
+      if (b && price && pay(price)) b.level++;
+      return;
+    }
+    case 'hold': { p.hold = c.on; return; }
     case 'repeat': {
       const b = mine(c.building);
       if (b && (c.unit === null || canTrain(b, c.unit))) b.repeat = c.unit;
@@ -502,19 +586,22 @@ function apply(s: GameState, c: Command) {
     }
     case 'setLane': {
       const b = mine(c.building) ?? held(c.building, 'mercs');
-      if (b && isLane(c.lane)) b.lane = c.lane;
+      if (!b || !isLane(c.lane)) return;
+      b.lane = c.lane;
+      // Whoever still waits goes the new way too.
+      for (const r of p.ready) if (r.from === b.id) r.lane = c.lane;
       return;
     }
     case 'hire': {
       const b = held(c.building, 'mercs');
-      if (!b || !(MERCS as readonly string[]).includes(c.unit)) return;
-      const { squad, cost } = SOLDIERS[c.unit];
+      if (!b || !(p.mercs as readonly string[]).includes(c.unit)) return;
+      const cost = c.now ? rushCost(c.unit) : SOLDIERS[c.unit].cost;
       if (b.charges < 1) refuse(`Nobody left to hire here. ${HIRES.charges} new bands arrive in ${Math.ceil(b.cooldown)} seconds`);
-      else if (armySize(s, p.id) + squad > ARMY_MAX) refuse(`No room for ${squad} more. Your army holds ${ARMY_MAX}`);
       else if (pay(cost)) {
         if (b.charges === HIRES.charges) b.cooldown = HIRES.seconds;
         b.charges--;
-        for (const u of deploy(s, b, c.unit, p.id)) setOrder(u, { kind: 'march', lane: b.lane, next: firstStop(b, b.lane, p.team) });
+        if (!c.now) p.ready.push({ unit: c.unit, count: SOLDIERS[c.unit].squad, from: b.id, lane: b.lane });
+        else for (const u of deploy(s, b, c.unit, p.id)) setOrder(u, { kind: 'march', lane: b.lane, next: firstStop(b, b.lane, p.team), wave: false });
       }
       return;
     }
@@ -530,12 +617,36 @@ function apply(s: GameState, c: Command) {
       }
       return;
     }
-    case 'upgrade': {
-      if (!Object.hasOwn(UPGRADES, c.kind)) return;
-      const level = p.upgrades[c.kind];
-      if (level >= UPGRADE_MAX) return refuse('Already at the highest level');
-      if (!pay(upgradeCost(c.kind, level))) return;
-      p.upgrades[c.kind]++;
+    case 'swap': {
+      const inside = (i: number) => Number.isInteger(i) && i >= 0 && i < BAG;
+      if (inside(c.from) && inside(c.to)) [p.items[c.from], p.items[c.to]] = [p.items[c.to], p.items[c.from]];
+      return;
+    }
+    case 'use': {
+      const it = p.items[c.slot];
+      if (it?.kind !== 'kit') return;
+      const b = buildingById(s, c.target);
+      const problem = kitProblem(s, p.id, b);
+      if (problem) return refuse(problem);
+      const before = maxHpOf(b!);
+      b!.level++;
+      b!.hp += maxHpOf(b!) - before;
+      if (--it.count <= 0) p.items[c.slot] = null;
+      s.events.push({ type: 'fitted', player: p.id, id: b!.id, level: b!.level, x: b!.x, z: b!.z });
+      return;
+    }
+    case 'buy': {
+      if (!ITEM_KINDS.includes(c.item)) return;
+      const problem = buyProblem(s, p.id, c.item);
+      if (problem) return refuse(problem);
+      const have = itemOf(p, c.item);
+      if (c.item === 'kit') {
+        if (s.gems[p.team] < TOWER_KIT.gems) return refuse('Not enough gems. The boss at the center drops them');
+        s.gems[p.team] -= TOWER_KIT.gems;
+      } else if (!pay(upgradeCost(c.item, have))) return;
+      if (have) p.items.find((it) => it?.kind === c.item)!.count++;
+      else p.items[p.items.indexOf(null)] = { kind: c.item, count: 1 };
+      s.events.push({ type: 'bought', player: p.id, item: c.item, count: have + 1 });
       const gain = heroMaxHp(p) - hero.maxHp;
       hero.maxHp += gain;
       if (isAlive(hero)) hero.hp += gain;
@@ -577,7 +688,9 @@ function apply(s: GameState, c: Command) {
     case 'attack': {
       const t = targetById(s, c.target);
       // Buildings don't move, so one seen before can be attacked again through the fog.
-      if (t && isAlive(t) && t.team !== hero.team && !isUnclaimed(t) && (isBuilding(t) || canSee(s, hero.team, t))) setOrder(hero, { kind: 'attack', target: t.id });
+      if (!t || !isAlive(t) || t.team === hero.team || isUnclaimed(t) || !(isBuilding(t) || canSee(s, hero.team, t))) return;
+      if (!reaches(s, hero, t)) return refuse(flakProblem(hero));
+      setOrder(hero, { kind: 'attack', target: t.id });
       return;
     }
     case 'gather':
@@ -661,7 +774,7 @@ function dropMeteors(s: GameState) {
     s.events.push({ type: 'meteor', x: m.x, z: m.z });
     for (const u of s.units) {
       if (u.team !== enemyOf(m.team) || !isAlive(u) || dist(u, m) - radiusOf(u) * 0.5 > METEOR.radius) continue;
-      blow(by, u, u.kind === 'hero' ? u.maxHp * METEOR.heroShare : Infinity);
+      blow(by, u, u.kind === 'hero' ? u.maxHp * METEOR.heroShare * kitDamage(by) : Infinity);
     }
     return false;
   });
@@ -672,7 +785,7 @@ const canTrain = (b: Building, unit: SoldierKind) => (BUILDINGS[b.kind].trains a
 function train(s: GameState, p: Player, b: Building, unit: SoldierKind, refuse: (why: string) => void) {
   if (!canTrain(b, unit)) return;
   if (b.queue.length >= QUEUE_MAX) refuse('The queue is full');
-  else if (armySize(s, p.id) + SOLDIERS[unit].squad > ARMY_MAX) refuse(`No room for ${SOLDIERS[unit].squad} more. Your army holds ${ARMY_MAX}`);
+  else if (armySize(s, p.id) + squadOf(b, unit) > armyMax(s, p.id)) refuse(`No room for ${squadOf(b, unit)} more. Your army holds ${armyMax(s, p.id)}`);
   else if (!spend(s, p.id, SOLDIERS[unit].cost)) refuse(shortOf(s, p, SOLDIERS[unit].cost));
   else b.queue.push({ unit, left: SOLDIERS[unit].trainSeconds });
 }
@@ -706,6 +819,7 @@ export function step(s: GameState, commands: Command[] = []) {
   sendBuilders(s);
   for (const b of s.buildings) if (b.claim !== null) runClaim(s, b);
   for (const b of s.buildings) if (isAlive(b) && b.built >= 1) runBuilding(s, b);
+  if (isWave(s)) for (const team of ['good', 'evil'] as const) for (const lane of ['top', 'bottom'] as const) sendWave(s, team, lane);
 
   for (const u of s.units) {
     if (u.respawn > 0) {
@@ -732,7 +846,7 @@ export function step(s: GameState, commands: Command[] = []) {
     else if (u.kind === 'worker') thinkWorker(s, u);
     else if (u.recall > 0) runRecall(s, u);
     else if (u.kind === 'hero') thinkHero(s, u);
-    else thinkSoldier(s, u);
+    else { runAura(s, u); thinkSoldier(s, u); }
     if (u.kind === 'hero') mend(u, healingOf(s, u) * DT);
     if (u.team !== 'neutral' && inFountain(u.team, u)) {
       u.hp = Math.min(u.maxHp, u.hp + u.maxHp * FOUNTAIN.heal * DT);
@@ -824,6 +938,7 @@ function passOn(s: GameState, b: Building, team: Building['team']) {
   s.events.push({ type: 'claimed', kind: b.kind, team, from: b.team, x: b.x, z: b.z });
   b.team = team;
   b.claim = team === 'good' ? 1 : team === 'evil' ? -1 : 0;
+  b.level = 0; // kits don't survive the fall
   b.hp = BUILDINGS[b.kind].hp;
   // Who is left for hire stays with the camp, so losing and retaking it brings nobody back sooner.
   if (b.kind !== 'mercs') b.cooldown = b.kind === 'guardhouse' ? FORT_GOLD.seconds : 0;
@@ -868,7 +983,7 @@ function runBuilding(s: GameState, b: Building) {
     const t = nearestEnemy(s, b, st.range, (o) => !isBuilding(o));
     if (t) {
       b.cooldown = st.attackEvery;
-      strike(s, b, t, st.damage * counter(b.kind, t.kind), true);
+      strike(s, b, t, st.damage * (takesKits(b.kind) ? kitDamage(b) : 1) * counter(b.kind, t.kind), true);
     }
   }
   if (b.owner === null || b.team === 'neutral') return;
@@ -878,10 +993,36 @@ function runBuilding(s: GameState, b: Building) {
   b.queue[0].left -= DT;
   if (b.queue[0].left > 0) return;
   const { unit } = b.queue.shift()!;
-  for (const u of deploy(s, b, unit, b.owner)) setOrder(u, { kind: 'march', lane: b.lane, next: firstStop(b, b.lane, b.team) });
+  p.ready.push({ unit, count: squadOf(b, unit), from: b.id, lane: b.lane });
 }
 
-/** A squad steps out of a building, on the side of its lane. */
+/** Everyone on a team who waits for this lane sets out from the keep in rows, those who fight up close in front. */
+function sendWave(s: GameState, team: Team, lane: Lane) {
+  const all: Array<{ unit: SoldierKind; owner: number }> = [];
+  for (const p of s.players) {
+    if (p.team !== team || p.hold) continue;
+    for (const r of p.ready) if (r.lane === lane) for (let i = 0; i < r.count; i++) all.push({ unit: r.unit, owner: p.id });
+    p.ready = p.ready.filter((r) => r.lane !== lane);
+  }
+  if (!all.length) return;
+  const row = (k: SoldierKind) => (KNACKS[k]?.razes ? Infinity : SOLDIERS[k].range > 5 ? 1 : 0);
+  all.sort((a, b) => row(a.unit) - row(b.unit));
+  const base = BASES[team];
+  const next = firstStop(base, lane, team);
+  const toward = LANES[lane][next];
+  const d = dist(base, toward);
+  const [ahead, aside] = [(toward.x - base.x) / d, (toward.z - base.z) / d];
+  const gap = 2.4;
+  const rows = Math.ceil(all.length / WAVE.wide);
+  all.forEach(({ unit, owner }, i) => {
+    const far = BUILDINGS.keep.radius + 3 + (rows - 1 - Math.floor(i / WAVE.wide)) * gap;
+    const side = ((i % WAVE.wide) - (WAVE.wide - 1) / 2) * gap;
+    const at = nearestFree({ x: base.x + ahead * far - aside * side, z: base.z + aside * far + ahead * side });
+    setOrder(addUnit(s, unit, team, owner, at), { kind: 'march', lane, next, wave: true });
+  });
+}
+
+/** A band steps out of a camp, on the side of its lane. */
 function deploy(s: GameState, b: Building, unit: SoldierKind, owner: number): Unit[] {
   const { team } = s.players[owner];
   const toward = LANES[b.lane][firstStop(b, b.lane, team)];
@@ -911,15 +1052,16 @@ function firstStop(from: Point, lane: Lane, team: Team): number {
   return dist(from, points[next]) < dist(points[near], points[next]) ? next : near;
 }
 
+const SHOPS = [shopOf('good'), shopOf('evil')];
 /** Slide units around buildings. Building spots always leave room to pass. */
 function keepOutOfBuildings(s: GameState, u: Unit) {
+  if (isFlying(u)) return;
   const wide = statsOf(u).radius * 0.8;
-  for (const b of s.buildings) {
-    if (b.kind === 'keep') continue; // path finding already goes around these
-    const need = BUILDINGS[b.kind].radius + wide;
-    if (Math.abs(u.x - b.x) >= need || Math.abs(u.z - b.z) >= need) continue;
+  const stay = (b: Point, radius: number) => {
+    const need = radius + wide;
+    if (Math.abs(u.x - b.x) >= need || Math.abs(u.z - b.z) >= need) return;
     const d = dist(u, b);
-    if (d >= need) continue;
+    if (d >= need) return;
     const nx = d > 1e-3 ? (u.x - b.x) / d : 1;
     const nz = d > 1e-3 ? (u.z - b.z) / d : 0;
     // A small sideways nudge, so nobody gets stuck walking straight at it.
@@ -928,7 +1070,10 @@ function keepOutOfBuildings(s: GameState, u: Unit) {
     if (!isBlocked(at)) { u.x = at.x; u.z = at.z; }
     // A stop that is inside the building can never be reached, so drop it.
     while (u.path.length > 0 && dist(u.path[0], b) < need) u.path.shift();
-  }
+  };
+  // Path finding already goes around the keeps.
+  for (const b of s.buildings) if (b.kind !== 'keep') stay(b, BUILDINGS[b.kind].radius);
+  if (u.kind === 'hero') for (const at of SHOPS) stay(at, SHOP_RADIUS);
 }
 
 // ---------------------------------------------------------------- moving and fighting
@@ -940,8 +1085,18 @@ export function face(u: Unit, p: Point) {
 function walk(s: GameState, u: Unit) {
   let left = speedOf(s, u) * DT;
   while (left > 0 && u.path.length) {
-    const round = aroundWalls(s, u, u.path[0]);
-    const next = round ?? u.path[0];
+    const round = isFlying(u) ? null : aroundWalls(s, u, u.path[0]);
+    let next = round ?? u.path[0];
+    const met = inTheWay(s, u, next);
+    if (met && !round && met.gap < 0.5 && isTaken(s, u, next)) {
+      // Someone stands right where they were going. Whoever is after something goes on towards it.
+      // Otherwise that is near enough at the end of the way, and a corner can be left out.
+      const after = u.path[1] ?? (u.order.kind === 'move' ? null : u.goal);
+      if (!after || dist(after, next) < 1e-6) { u.path = []; return; }
+      next = after;
+      return sidestep(s, u, next, inTheWay(s, u, next), left);
+    }
+    if (met) return sidestep(s, u, next, met, left);
     const d = dist(u, next);
     face(u, next);
     if (d <= left) {
@@ -958,6 +1113,40 @@ function walk(s: GameState, u: Unit) {
   }
 }
 
+const TURNS = [0, 0.3, -0.3, 0.7, -0.7, 1.2, -1.2, 1.7, -1.7];
+
+/** One step past the enemies in the way, or right up to them if there is no way past. */
+function sidestep(s: GameState, u: Unit, to: Point, met: InTheWay | null, left: number) {
+  // Lane soldiers don't look for a way round: they fight whoever stops them. Only those with a prey of their own go past if they can.
+  if (met && isSoldier(u) && u.order.kind === 'march' && met.by.team !== 'neutral' && reaches(s, u, met.by)) {
+    const { razes, hunts } = KNACKS[u.kind] ?? {};
+    if (!razes && (!hunts || !met.turn) && met.gap < statsOf(u).range && u.target !== met.by.id) {
+      u.target = met.by.id;
+      u.path = [];
+      u.goal = null;
+      u.repath = 0;
+      return;
+    }
+  }
+  const d = dist(u, to);
+  const way = met?.turn ?? { x: (to.x - u.x) / d, z: (to.z - u.z) / d };
+  const go = met && !met.turn ? Math.min(left, met.gap) : Math.min(left, met ? left : d);
+  // Where even that is tight, whichever way leads out most directly.
+  for (const turn of go > 0.01 ? TURNS : []) {
+    const [c, n] = [Math.cos(turn), Math.sin(turn)];
+    const at = { x: u.x + (way.x * c - way.z * n) * go, z: u.z + (way.z * c + way.x * n) * go };
+    if ((!isFlying(u) && isBlocked(at) && !isBlocked(u)) || pressesInto(s, u, at)) continue;
+    face(u, at);
+    u.x = at.x;
+    u.z = at.z;
+    break;
+  }
+  // They are off their old way now, so look for a new one from here.
+  if (u.repath > 0 || isFlying(u)) return;
+  u.path = findPath(u, u.path[u.path.length - 1]);
+  u.repath = 0.5;
+}
+
 /** Walk until within `reach` of a point. True once there. */
 export function approach(s: GameState, u: Unit, goal: Point, reach: number): boolean {
   if (dist(u, goal) <= reach) {
@@ -968,7 +1157,7 @@ export function approach(s: GameState, u: Unit, goal: Point, reach: number): boo
   const moved = !u.goal || dist(u.goal, goal) > 0.5;
   if ((!u.path.length || moved) && u.repath <= 0) {
     // A little inside the reach, so arriving always counts as arrived.
-    u.path = findPath(u, goal, reach * 0.95);
+    u.path = isFlying(u) ? [{ x: goal.x, z: goal.z }] : findPath(u, goal, reach * 0.95);
     u.goal = { x: goal.x, z: goal.z };
     u.repath = 0.5;
   }
@@ -1041,16 +1230,57 @@ function land(s: GameState, u: Unit, target: Unit | Building) {
   // The wind takes an arrow out of the air.
   const ranged = u.warden ? fromAfar(u.warden) : st.range > 5;
   if (ranged && !isBuilding(target) && galeAt(s, u.team, target)) { u.revealed = REVEAL_SECONDS; return; }
-  strike(s, u, target, damageOf(s, u) * counter(u.kind, target.kind) * far, ranged, power(u, 'leech'));
+  strike(s, u, target, damageOf(s, u) * counter(u.kind, target.kind) * far * (isBuilding(target) ? KNACKS[u.kind]?.siege ?? 1 : 1), ranged, power(u, 'leech'));
+  if (KNACKS[u.kind]) knack(s, u, target, ranged);
   if (w && w.embers && !isBuilding(target)) ember(s, u, target);
 }
+
+/** What a mercenary's blow does on top of its damage. */
+function knack(s: GameState, u: Unit, target: Unit | Building, ranged: boolean) {
+  const { splash, slow, stun, burn, siege = 1, blast } = KNACKS[u.kind]!;
+  const hurt = (o: Unit) => {
+    if (slow) give(o, 'slow', slow.seconds, slow.power, u.id);
+    if (stun) give(o, 'stun', stun, 1, u.id);
+    if (burn) give(o, 'burn', burn.seconds, burn.each, u.id);
+  };
+  if (!isBuilding(target)) hurt(target);
+  if (splash) {
+    const at = splash.around ? u : target;
+    const near = (o: Unit | Building) => o !== target && isAlive(o) && o.team !== u.team && reaches(s, u, o) && dist(o, at) - radiusOf(o) < splash.reach;
+    const damage = damageOf(s, u) * splash.share;
+    for (const o of s.units) {
+      // Whoever leaves everyone alone, or stands on a wall, is not drawn into it.
+      if (!near(o) || isPeaceful(o) || o.kind === 'lookout' || (o.team === 'neutral' && o.order.kind !== 'attack')) continue;
+      strike(s, u, o, damage * counter(u.kind, o.kind) * (ranged ? 1 - (KNACKS[o.kind]?.wards ?? 0) : 1), false);
+      hurt(o);
+    }
+    for (const o of s.buildings) if (near(o) && !isUnclaimed(o) && o.team !== 'neutral') strike(s, u, o, damage * siege, false);
+    s.events.push({ type: 'splash', kind: u.kind, x: at.x, z: at.z, radius: splash.reach });
+  }
+  if (blast) blow(u, u, Infinity);
+}
+
+/** What someone gives to friends around them. It is renewed twice a second and lasts a little longer than that. */
+function runAura(s: GameState, u: Unit) {
+  const aura = KNACKS[u.kind]?.aura;
+  if (!aura || (s.tick + u.id) % AURA_EVERY) return;
+  for (const o of s.units) {
+    if (o.team !== u.team || !isAlive(o) || o.kind === 'worker' || dist(o, u) > aura.reach) continue;
+    if (aura.regen && o.hp < o.maxHp) give(o, 'regen', AURA_LASTS, aura.regen, u.id);
+    if (!isSoldier(o)) continue;
+    if (aura.rage) give(o, 'rage', AURA_LASTS, aura.rage, u.id);
+    if (aura.speed) give(o, 'speed', AURA_LASTS, aura.speed, u.id);
+  }
+}
+const AURA_EVERY = TICK_RATE / 2;
+const AURA_LASTS = 0.75;
 
 export function strike(s: GameState, by: Unit | Building, target: Unit | Building, damage: number, ranged: boolean, drain = 0) {
   if (!isBuilding(by)) {
     by.revealed = REVEAL_SECONDS;
     delete by.fx.hidden;
   }
-  blow(by, target, damage * (isBuilding(target) ? 1 : damageTaken(s, target) * fromBehind(by, target)), drain);
+  blow(by, target, damage * (isBuilding(target) ? 1 : damageTaken(s, target) * fromBehind(by, target) * (ranged ? 1 - (KNACKS[target.kind]?.wards ?? 0) : 1)), drain);
   s.events.push({ type: 'hit', target: target.id, by: by.id, ranged });
 }
 
@@ -1177,7 +1407,7 @@ export function nearestEnemy(s: GameState, u: Unit | Building, range: number, wa
   const consider = (o: Unit | Building) => {
     // Most things are far away, and this is the quickest way to tell. Nothing is wider than a keep.
     if (Math.abs(o.x - u.x) > bestD + BUILDINGS.keep.radius || Math.abs(o.z - u.z) > bestD + BUILDINGS.keep.radius) return;
-    if (o.team === u.team || isUnclaimed(o) || !isAlive(o) || !wanted(o)) return;
+    if (o.team === u.team || isUnclaimed(o) || !isAlive(o) || !wanted(o) || (!isBuilding(o) && !reaches(s, u, o))) return;
     const d = dist(u, o) - radiusOf(o);
     if (d < bestD && canSee(s, u.team, o)) { best = o; bestD = d; }
   };
@@ -1234,9 +1464,14 @@ function thinkSoldier(s: GameState, u: Unit) {
   const current = u.target === null ? undefined : targetById(s, u.target);
   let target = current && isAlive(current) && !isUnclaimed(current) && canSee(s, u.team, current) && dist(u, current) - radiusOf(current) < st.aggro + 6 ? current : undefined;
   // Look around a few times a second, and always prefer enemies that can fight back over walls.
-  if (!target || (isBuilding(target) && u.kind !== 'ram' && (s.tick + u.id) % 8 === 0)) {
-    const unit = u.kind === 'ram' ? undefined : nearestEnemy(s, u, st.aggro, (t) => !isBuilding(t));
+  const { razes, hunts } = KNACKS[u.kind] ?? {};
+  if (!target || (isBuilding(target) && !razes && (s.tick + u.id) % 8 === 0)) {
+    const unit = razes ? undefined : nearestEnemy(s, u, st.aggro, (t) => !isBuilding(t));
     target = unit ?? target ?? nearestEnemy(s, u, st.aggro, isBuilding);
+  }
+  // A hunter drops anyone else for its prey, but keeps the one it is after.
+  if (hunts && (s.tick + u.id) % 4 === 0) {
+    if (target?.kind !== 'hero') target = nearestEnemy(s, u, st.aggro, (t) => t.kind === 'hero') ?? target;
   }
   if ((target?.id ?? null) !== u.target) {
     u.target = target?.id ?? null;
@@ -1382,7 +1617,7 @@ function gather(s: GameState, u: Unit, node: number | null) {
   if (u.returning) {
     const home = dropOff(s, u.team as Team, u);
     if (!approach(s, u, home, home.radius + 3)) return;
-    if (u.carry) earn(s, u.owner!, u.carry.res, u.carry.amount, u);
+    if (u.carry) earn(s, u.owner!, u.carry.res, Math.round(u.carry.amount * incomeOf(s)), u);
     u.carry = null;
     u.returning = false;
     // Workers choose again after each trip, so they find new storehouses by themselves.
@@ -1405,7 +1640,7 @@ function gather(s: GameState, u: Unit, node: number | null) {
 /** A struck camp turns on whoever did it, so nobody can wear it down from out of its sight. */
 function rouse(s: GameState, camp: number, by: Unit, struck?: Unit) {
   if (struck && struck.order.kind !== 'idle') return;
-  for (const g of s.units) if (g.camp === camp && g.kind !== 'lookout' && isAlive(g) && g.order.kind === 'idle') setOrder(g, { kind: 'attack', target: by.id });
+  for (const g of s.units) if (g.camp === camp && g.kind !== 'lookout' && isAlive(g) && g.order.kind === 'idle' && reaches(s, g, by)) setOrder(g, { kind: 'attack', target: by.id });
 }
 
 /** Guards of an outpost attack everyone, other camps only heroes, and raiders only whoever struck them. All give up if led too far from home. */
@@ -1428,7 +1663,7 @@ function thinkMonster(s: GameState, u: Unit) {
   if (t && !isBuilding(t) && isAlive(t) && dist(t, home) < st.leash) {
     if (o.kind !== 'attack') {
       // The whole camp joins in.
-      for (const g of s.units) if (g.camp === u.camp && g.kind !== 'lookout' && g.order.kind === 'idle') setOrder(g, { kind: 'attack', target: t.id });
+      for (const g of s.units) if (g.camp === u.camp && g.kind !== 'lookout' && g.order.kind === 'idle' && reaches(s, g, t)) setOrder(g, { kind: 'attack', target: t.id });
     }
     fight(s, u, t);
   } else if (o.kind === 'attack') {
@@ -1450,10 +1685,12 @@ function thinkLookout(s: GameState, u: Unit) {
 function separate(s: GameState) {
   const us = s.units.filter((u) => isAlive(u) && u.kind !== 'worker' && u.kind !== 'lookout');
   const wide = us.map((u) => statsOf(u).radius);
+  const high = us.map(isFlying);
   for (let i = 0; i < us.length; i++) {
     const a = us[i];
     for (let j = i + 1; j < us.length; j++) {
       const b = us[j];
+      if (high[i] !== high[j]) continue; // they pass over and under each other
       const need = wide[i] + wide[j];
       if (Math.abs(a.x - b.x) >= need || Math.abs(a.z - b.z) >= need) continue;
       const d = dist(a, b);

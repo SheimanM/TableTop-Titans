@@ -100,7 +100,7 @@ function setUp(round: Round, only: WardenId | null = null) {
     const kind = kinds[CIRCLES.indexOf(c) % kinds.length];
     const team: Team = Math.hypot(c.x - BASES.good.x, c.z - BASES.good.z) < Math.hypot(c.x - BASES.evil.x, c.z - BASES.evil.z) ? 'good' : 'evil';
     if (s.buildings.some((b) => Math.hypot(b.x - c.x, b.z - c.z) < c.radius)) continue;
-    s.buildings.push({ id: s.nextId++, kind, team, owner: team === 'good' ? 0 : 1, x: c.x, z: c.z, hp: BUILDINGS[kind].hp, built: 1, lane: 'top', queue: [], repeat: null, cooldown: 0, charges: 0, claim: null, camp: null });
+    s.buildings.push({ id: s.nextId++, kind, team, owner: team === 'good' ? 0 : 1, x: c.x, z: c.z, hp: BUILDINGS[kind].hp, built: 1, level: 0, lane: 'top', queue: [], repeat: null, cooldown: 0, charges: 0, claim: null, camp: null });
   }
   sight.play(s, 'good');
   view.play(0, 'good');

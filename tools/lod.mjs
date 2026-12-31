@@ -7,7 +7,8 @@ import { PNG } from 'pngjs';
 import { MeshoptSimplifier as S } from 'meshoptimizer';
 await S.ready;
 const root = process.argv[2];
-const names = ['footman', 'dreadsworn', 'bram', 'brannoc', 'caelia', 'edric', 'ellewyn', 'fenra', 'grusk', 'hookmaw', 'ignara', 'isolde', 'kiru', 'lyris', 'marrow', 'morwen', 'pim', 'sythar', 'torrgar', 'vesper', 'vorgath', 'zephon'];
+const soldiers = ['footman', 'dreadsworn', 'spearman', 'spearorc', 'archer', 'archorc', 'cavalry', 'cavalorc', 'ram', 'raider', 'wolfrider', 'axethrower', 'mauler', 'bogwitch', 'frostmage', 'sapper', 'hurler', 'golem', 'stalker', 'drummer', 'shieldbearer', 'drake'];
+const names = [...soldiers, 'bram', 'brannoc', 'caelia', 'edric', 'ellewyn', 'fenra', 'grusk', 'hookmaw', 'ignara', 'isolde', 'kiru', 'lyris', 'marrow', 'morwen', 'pim', 'sythar', 'torrgar', 'vesper', 'vorgath', 'zephon'];
 const WINGED = ['caelia', 'sythar'];
 const png = (f) => PNG.sync.read(readFileSync(`${root}/src/assets/${f}.png`));
 const charts = { wardens: png('wardens'), soldiers: png('soldiers-blue') };
@@ -102,7 +103,7 @@ const bytes = [];
 const put = (x) => { x = Math.round(x) >>> 0; while (x > 127) { bytes.push((x & 127) | 128); x >>>= 7; } bytes.push(x); };
 put(names.length);
 for (const name of names) {
-  const m = read(name), warden = names.indexOf(name) > 1, total = m.idx.length / 3;
+  const m = read(name), warden = !soldiers.includes(name), total = m.idx.length / 3;
   const chart = warden ? charts.wardens : charts.soldiers;
   const share = (n) => Math.min(1, n / total);
   const levels = [

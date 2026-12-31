@@ -3,7 +3,8 @@
 
 import * as THREE from 'three';
 import { DT, HERO, METEOR, isBoss } from '../sim/balance';
-import { isAlive, radiusOf, type GameEvent, type GameState, type Unit } from '../sim/game';
+import { FLIGHT } from './knacks';
+import { isAlive, isFlying, radiusOf, type GameEvent, type GameState, type Unit } from '../sim/game';
 import type { Point, Team } from '../sim/map';
 import { abilityOf } from '../sim/spells';
 import type { Ability, FxKind } from '../sim/wardens';
@@ -60,8 +61,8 @@ const spark = (color: number, opacity: number) => {
 const flat = (geo: THREE.BufferGeometry) => geo.rotateX(-Math.PI / 2);
 const free = (root: THREE.Object3D) => root.traverse((o) => {
   if (o instanceof THREE.InstancedMesh) o.dispose();
-  if (!(o instanceof THREE.Mesh) || o.userData.kept) return;
-  if (o.geometry !== BALL) o.geometry.dispose();
+  if (!(o instanceof THREE.Mesh) || o.userData.kept === true) return;
+  if (o.geometry !== BALL && o.userData.kept !== 'shape') o.geometry.dispose();
   (o.material as THREE.Material).dispose();
 });
 
@@ -255,7 +256,7 @@ export class Magic {
   }
 
   /** A ring that runs out over the ground as far as the ability reached. */
-  private wave(at: Point, radius: number, color: number) {
+  wave(at: Point, radius: number, color: number) {
     const root = new THREE.Group();
     const [edge, fill] = [glass(color, 0.9), glass(color, 0.35)];
     root.add(new THREE.Mesh(flat(new THREE.RingGeometry(0.86, 1, 48)), edge), new THREE.Mesh(flat(new THREE.CircleGeometry(1, 48)), fill));
@@ -492,7 +493,7 @@ export class Magic {
   // ---- Vorgath, see blood.ts
 
   /** Someone's middle, for as long as they can be seen. */
-  private middle(u: Unit) { const at = this.eyes.position(u.id); return at && this.eyes.sees(at) ? new THREE.Vector3(at.x, u.kind === 'hero' ? 4 : isBoss(u.kind) ? 3.5 : 1.6, at.z) : null; }
+  private middle(u: Unit) { const at = this.eyes.position(u.id); return at && this.eyes.sees(at) ? new THREE.Vector3(at.x, u.kind === 'hero' ? 4 : isBoss(u.kind) ? 3.5 : isFlying(u) ? FLIGHT + 1.6 : 1.6, at.z) : null; }
 
   /** A blow of his cane has just met someone. */
   bleed(at: Point, high: number) { this.act(bled(), new THREE.Vector3(at.x, high, at.z)); }
@@ -668,7 +669,7 @@ export class Magic {
   }
 
   /** The ground cracks open from the hammer to the edge of the hitbox, throwing up dust on its way. */
-  private quake(at: Point, facing: number, shape: Split) {
+  quake(at: Point, facing: number, shape: Split) {
     const split = splitGround(shape.kind === 'line' ? { ...shape, from: HAMMERED } : shape);
     split.root.position.set(at.x, 0, at.z);
     split.root.rotation.y = facing;
@@ -833,7 +834,7 @@ export class Magic {
     if (friend) for (let i = 0; i < 40; i++) this.holy.rise(friend.x + jitter(1.8), 0.2 + 2 * Math.random(), friend.z + jitter(1.8), 4 + 4 * Math.random(), 0.8 + 0.6 * Math.random(), 0.14, 0.8);
   }
 
-  private cover(id: number, kind: FxKind, flash: Flash) {
+  cover(id: number, kind: FxKind, flash: Flash) {
     // A second one replaces the first.
     for (const c of this.covered) if (c.id === id && c.kind === kind && kind === 'regen') c.flash.age = c.flash.life;
     this.covered = this.covered.filter((c) => c.id !== id || c.kind !== kind);
@@ -874,7 +875,7 @@ export class Magic {
   }
 
   /** A bang that fills the whole circle and leaves the ground black. With the whole bag, the rest of it goes off all around right after. */
-  private explode(at: Point, radius: number, whole: boolean) {
+  explode(at: Point, radius: number, whole: boolean, much = whole ? 2.4 : 1) {
     const root = new THREE.Group();
     const [black, light] = [glass(0x140c08, 0), glass(0xfff0c0, 0)];
     const scorch = new THREE.Mesh(flat(new THREE.CircleGeometry(radius * 0.8, 14)), black);
@@ -882,7 +883,7 @@ export class Magic {
     scorch.position.y = 0.13;
     root.add(scorch, ball);
     root.position.set(at.x, 0, at.z);
-    blaze(at, radius, whole ? 2.4 : 1, this.fire);
+    blaze(at, radius, much, this.fire);
     this.wave(at, radius, 0xffa040);
     const life = whole ? 3.4 : 1.9;
     let popped = 0;
@@ -1143,7 +1144,7 @@ export class Magic {
 
   // ---- Brannoc, see captain.ts
 
-  private act(act: Act, at?: THREE.Vector3, facing?: number) {
+  act(act: Act, at?: THREE.Vector3, facing?: number) {
     if (at) act.root.position.copy(at);
     if (facing !== undefined) act.root.rotation.y = facing;
     let was = 0;

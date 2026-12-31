@@ -52,7 +52,7 @@ export const BOSS_CAMP = {
   queue: ['ogre'] as readonly BossKind[],
   /** Every this many seconds on the match clock the next boss arrives, unless the last one is still alive. */
   every: 120,
-  /** Gems for the team that kills one. There is nothing to spend them on yet. */
+  /** Gems for the team that kills one. They buy tower kits. */
   gems: 1,
 };
 
@@ -129,18 +129,54 @@ export const SOLDIERS = {
     name: 'Ram', about: 'Only attacks buildings', hp: 650, damage: 150, attackEvery: 2.4, range: 1.2, speed: 6, radius: 1.4,
     aggro: 16, bounty: 20, xp: 35, squad: 1, trainSeconds: 18, cost: cost(0, 80, 50),
   },
-  // Hired at mercenary camps, for gold alone and without any training. Each does the work of two or more ordinary soldiers.
+  // Hired at mercenary camps, for gold alone and without any training. Each does the work of several ordinary soldiers.
   wolfrider: {
-    name: 'Wolf rider', about: 'Fast, and hits hard up close', hp: 900, damage: 48, attackEvery: 1, range: 1.8, speed: 12.5, radius: 1.1,
-    aggro: 15, bounty: 10, xp: 20, squad: 2, trainSeconds: 0, cost: cost(0, 0, 110),
+    name: 'Wolf rider', about: 'Fast, and hits hard up close', hp: 1300, damage: 70, attackEvery: 1, range: 1.8, speed: 12.5, radius: 1.1,
+    aggro: 15, bounty: 10, xp: 20, squad: 2, trainSeconds: 0, cost: cost(0, 0, 165),
   },
   axethrower: {
-    name: 'Axe thrower', about: 'Heavy blows from a distance', hp: 550, damage: 55, attackEvery: 1.3, range: 12, speed: 8, radius: 0.9,
-    aggro: 16, bounty: 10, xp: 20, squad: 2, trainSeconds: 0, cost: cost(0, 0, 120),
+    name: 'Axe thrower', about: 'Heavy blows from a distance. Has Flak, so it can hit what flies', hp: 800, damage: 78, attackEvery: 1.3, range: 12, speed: 8, radius: 0.9,
+    aggro: 16, bounty: 10, xp: 20, squad: 2, trainSeconds: 0, cost: cost(0, 0, 180),
   },
   mauler: {
-    name: 'Ogre mauler', about: 'One huge fighter who soaks up damage', hp: 2400, damage: 95, attackEvery: 1.5, range: 2.2, speed: 7, radius: 1.7,
-    aggro: 14, bounty: 25, xp: 45, squad: 1, trainSeconds: 0, cost: cost(0, 0, 130),
+    name: 'Ogre mauler', about: 'One huge fighter who soaks up damage', hp: 3900, damage: 150, attackEvery: 1.5, range: 2.2, speed: 7, radius: 1.7,
+    aggro: 14, bounty: 25, xp: 45, squad: 1, trainSeconds: 0, cost: cost(0, 0, 195),
+  },
+  bogwitch: {
+    name: 'Bog witch', about: 'Heals wardens and soldiers around her', hp: 1800, damage: 65, attackEvery: 1.3, range: 11, speed: 8, radius: 0.9,
+    aggro: 15, bounty: 20, xp: 40, squad: 1, trainSeconds: 0, cost: cost(0, 0, 170),
+  },
+  frostmage: {
+    name: 'Frost mage', about: 'Ice bolts that burst and slow everyone they reach. Has Flak, so it can hit what flies', hp: 700, damage: 46, attackEvery: 1.4, range: 12, speed: 8, radius: 0.8,
+    aggro: 16, bounty: 10, xp: 20, squad: 2, trainSeconds: 0, cost: cost(0, 0, 185),
+  },
+  sapper: {
+    name: 'Goblin sapper', about: 'Only attacks buildings. Runs into one and blows up, along with everyone beside it', hp: 420, damage: 200, attackEvery: 1, range: 1.2, speed: 11, radius: 0.7,
+    aggro: 14, bounty: 7, xp: 13, squad: 5, trainSeconds: 0, cost: cost(0, 0, 150),
+  },
+  hurler: {
+    name: 'Boulder hurler', about: 'Throws rocks from very far away. Strong against buildings and crowds', hp: 1400, damage: 120, attackEvery: 3, range: 19, speed: 6.5, radius: 1.5,
+    aggro: 21, bounty: 25, xp: 45, squad: 1, trainSeconds: 0, cost: cost(0, 0, 200),
+  },
+  golem: {
+    name: 'Stone golem', about: 'Slow. Its slams hit everyone around it and stun them briefly', hp: 3200, damage: 85, attackEvery: 2.4, range: 2.2, speed: 6, radius: 1.6,
+    aggro: 13, bounty: 25, xp: 45, squad: 1, trainSeconds: 0, cost: cost(0, 0, 210),
+  },
+  stalker: {
+    name: 'Night stalker', about: 'Hunts wardens before anyone else, and hits them harder', hp: 1100, damage: 65, attackEvery: 0.9, range: 1.6, speed: 12, radius: 0.9,
+    aggro: 17, bounty: 10, xp: 20, squad: 2, trainSeconds: 0, cost: cost(0, 0, 175),
+  },
+  drummer: {
+    name: 'War drummer', about: 'Soldiers around the drum hit harder and march faster', hp: 2300, damage: 60, attackEvery: 1.2, range: 2, speed: 8, radius: 1.1,
+    aggro: 13, bounty: 20, xp: 40, squad: 1, trainSeconds: 0, cost: cost(0, 0, 160),
+  },
+  shieldbearer: {
+    name: 'Shieldbearer', about: 'Takes half damage from towers, arrows and anything else that flies', hp: 1700, damage: 48, attackEvery: 1.1, range: 1.8, speed: 8, radius: 1.1,
+    aggro: 14, bounty: 10, xp: 20, squad: 2, trainSeconds: 0, cost: cost(0, 0, 175),
+  },
+  drake: {
+    name: 'Fire drake', about: 'Flies, so only towers and those with Flak can hurt it. Its fire burns everyone near the target. Has Flak itself', hp: 1900, damage: 55, attackEvery: 1.5, range: 7, speed: 8.5, radius: 1.5,
+    aggro: 15, bounty: 25, xp: 45, squad: 1, trainSeconds: 0, cost: cost(0, 0, 200),
   },
   /** Holds a raider camp while it is neutral, and rides out against enemy camps for whoever captures it. Can't be trained. */
   raider: {
@@ -148,22 +184,87 @@ export const SOLDIERS = {
     aggro: 8, bounty: 15, xp: 15, squad: 4, trainSeconds: 0, cost: cost(0, 0, 0),
   },
 };
-/** What every mercenary camp sells. */
-export const MERCS = ['wolfrider', 'axethrower', 'mauler'] as const satisfies ReadonlyArray<keyof typeof SOLDIERS>;
 export type SoldierKind = keyof typeof SOLDIERS;
+/** Everyone who can be hired. */
+export const MERCS = [
+  'wolfrider', 'axethrower', 'mauler', 'bogwitch', 'frostmage', 'sapper', 'hurler', 'golem', 'stalker', 'drummer', 'shieldbearer', 'drake',
+] as const satisfies readonly SoldierKind[];
+export type MercKind = (typeof MERCS)[number];
+/** Each player brings this many kinds of them to a match, and can hire only those. */
+export const LOADOUT = 3;
+export const FIRST_MERCS: readonly MercKind[] = ['wolfrider', 'axethrower', 'mauler'];
+/** Whether this is a loadout: the right number, all of them real, and nobody twice. */
+export const isLoadout = (raw: unknown): raw is MercKind[] =>
+  Array.isArray(raw) && raw.length === LOADOUT && raw.every((k, i) => (MERCS as readonly unknown[]).includes(k) && raw.indexOf(k) === i);
+/** A loadout for everyone: what they chose, and three random ones for the rest. */
+export function draftMercs(chosen: ReadonlyArray<readonly MercKind[] | null>, random = Math.random): MercKind[][] {
+  return chosen.map((mine) => {
+    if (mine) return [...mine];
+    const free = [...MERCS];
+    return Array.from({ length: LOADOUT }, () => free.splice(Math.floor(random() * free.length), 1)[0]);
+  });
+}
+/** What a mercenary's blows and presence do on top. Lasting effects are the same ones abilities use. */
+export interface Knack {
+  /** The blow also reaches everyone this close to the target, or to whoever strikes when `around` is set, for this share of the damage. */
+  splash?: { reach: number; share: number; around?: boolean };
+  slow?: { power: number; seconds: number };
+  stun?: number;
+  burn?: { each: number; seconds: number };
+  /** Times the damage against buildings. */
+  siege?: number;
+  /** Their first blow is their last. */
+  blast?: boolean;
+  /** Picks wardens over everyone else. */
+  hunts?: boolean;
+  /** Attacks nothing but buildings, like a ram. */
+  razes?: boolean;
+  /** In the air: only towers and those with Flak can hurt it, and nothing on the ground is in its way. */
+  flies?: boolean;
+  /** Can hurt what flies. Wardens who fight from afar can too, with everything they do. */
+  flak?: boolean;
+  /** The share of damage from afar that never reaches them. */
+  wards?: number;
+  /** Given to friends this close. Several of the same kind don't add up. */
+  aura?: { reach: number; regen?: number; rage?: number; speed?: number };
+}
+export const KNACKS: Partial<Record<string, Knack>> = {
+  ram: { razes: true },
+  bogwitch: { aura: { reach: 12, regen: 45 } },
+  axethrower: { flak: true },
+  frostmage: { flak: true, splash: { reach: 3, share: 0.35 }, slow: { power: 0.35, seconds: 2 } },
+  sapper: { splash: { reach: 4.5, share: 0.7, around: true }, siege: 2, blast: true, razes: true },
+  hurler: { splash: { reach: 3.5, share: 0.6 }, siege: 1.8 },
+  golem: { splash: { reach: 4.5, share: 1, around: true }, stun: 0.5 },
+  stalker: { hunts: true },
+  drummer: { aura: { reach: 13, rage: 0.25, speed: 0.15 } },
+  shieldbearer: { wards: 0.5 },
+  drake: { flies: true, flak: true, splash: { reach: 4, share: 0.5 }, burn: { each: 10, seconds: 3 } },
+};
+/** The ones that guard experience camps are weaker than those for hire. */
+export const WILD: Partial<Record<string, typeof SOLDIERS.wolfrider>> = {
+  wolfrider: { ...SOLDIERS.wolfrider, hp: 900, damage: 48 },
+  axethrower: { ...SOLDIERS.axethrower, hp: 550, damage: 55 },
+  mauler: { ...SOLDIERS.mauler, hp: 2400, damage: 95 },
+};
 /** How many times harder an attacker hits a kind of unit. Anything not listed is 1. */
 export const COUNTERS: Record<string, Record<string, number>> = {
   footman: { archer: 1.75 },
   archer: { spearman: 1.75 },
   spearman: { footman: 1.75 },
   cavalry: { footman: 1.75, archer: 1.75, spearman: 1.75 },
+  stalker: { hero: 1.5 },
   hero: { cavalry: 1.75 },
   tower: { cavalry: 2 },
 };
 export const counter = (by: string, target: string) => COUNTERS[by]?.[target] ?? 1;
 
-/** Lane units each player may have at once, counting those in training. */
+/** Lane units each player may have at once to begin with, counting those in training and those waiting for the next wave. Mercenaries come on top. */
 export const ARMY_MAX = 24;
+/** What each further level of a barracks costs, and what it brings: more soldiers in a squad for the same price, and room for a bigger army, up to `most`. */
+export const LEVELS = { costs: [cost(0, 150, 100), cost(0, 250, 200)], squad: 2, room: 6, most: 48 };
+/** What workers and wardens bring home is worth this much more every minute, up to `most` times as much. */
+export const INCOME = { perMinute: 0.1, most: 2 };
 export const QUEUE_MAX = 5;
 
 // ---------------------------------------------------------------- buildings
@@ -223,6 +324,15 @@ export const CLAIM = { range: 12.5, seconds: 8 };
 export const CAPTURE = { range: 9, seconds: 5 };
 /** Bands a mercenary camp has for hire, whichever they are. All of them are back this many seconds after the first one left. */
 export const HIRES = { charges: 3, seconds: 180 };
+/** How many times the usual gold it takes to have a band march at once instead of with the next wave. */
+export const RUSH = { price: 1.5 };
+export const rushCost = (k: SoldierKind): Stock => ({ ...SOLDIERS[k].cost, gold: Math.round((SOLDIERS[k].cost.gold * RUSH.price) / 5) * 5 });
+/**
+ * Everyone's soldiers set out at the same moments from in front of their keep: every `every` seconds at first,
+ * and every `later` seconds once the match is `after` seconds old.
+ * Until they meet someone they all walk at one speed, so that a wave arrives together.
+ */
+export const WAVE = { every: 30, later: 20, after: 600, pace: 8, wide: 6 };
 /** Seconds before a raider camp has another party. */
 export const RAID_WAIT = 90;
 /** What a resource camp pays the team that captures it, all at once. */
@@ -255,8 +365,9 @@ export const XP = { worker: 10, goblin: 15, brute: 50, lookout: 15, ogre: 150, h
 /** Share of the experience a player gets when their soldier or tower lands the final blow instead of their hero. */
 export const XP_ARMY_SHARE = 0.5;
 
-// ---------------------------------------------------------------- hero upgrades and buffs
+// ---------------------------------------------------------------- items and buffs
 
+/** Worn by a warden once bought at the shop in their fountain. Each takes one slot, and buying it again raises its level. */
 export const UPGRADES = {
   weapon: { name: 'Sword', about: '+25% damage', base: cost(50, 0, 80) },
   armor: { name: 'Armor', about: '12% less damage taken', base: cost(0, 80, 60) },
@@ -269,6 +380,25 @@ export function upgradeCost(kind: UpgradeKind, level: number): Stock {
   const b = UPGRADES[kind].base;
   return { food: b.food * (level + 1), wood: b.wood * (level + 1), gold: b.gold * (level + 1) };
 }
+
+/** Bought with gems. Whoever carries one can use it on a tower of their team nearby, which spends it. */
+export const TOWER_KIT = {
+  name: 'Tower kit', about: 'Use it on one of your towers', gems: 1,
+  /** How much more health and damage each one gives, as a share of what the tower started with, and how many one tower can take. */
+  health: 0.4, damage: 0.3, most: 2,
+  /** How near its wall to stand. */
+  reach: 12,
+  /** The most in one slot. */
+  stack: 5,
+};
+export type ItemKind = UpgradeKind | 'kit';
+export const ITEM_KINDS: readonly ItemKind[] = [...(Object.keys(UPGRADES) as UpgradeKind[]), 'kit'];
+/** `count` is the level of something worn, and how many there are of anything else. */
+export interface Item { kind: ItemKind; count: number }
+/** Slots each warden has. */
+export const BAG = 6;
+/** The highest `count` of an item. */
+export const itemMost = (kind: ItemKind) => (kind === 'kit' ? TOWER_KIT.stack : UPGRADE_MAX);
 
 /** Three-goblin camps each give one of the first three to the hero who clears them. The last is the ogre's, see BOSSES. */
 export const BUFFS = {

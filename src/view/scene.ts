@@ -2,9 +2,9 @@
 
 import * as THREE from 'three';
 import { arrow } from './ranger';
-import { BOSSES, BUFFS, BUILDINGS, HERO, METEOR, RECALL_SECONDS, TICK_RATE, isBoss, type BuffKind, type BuildingKind } from '../sim/balance';
-import { CAMPS, CIRCLES, FORTS, FOUNTAINS, HALF, NODES, circleAt, jungleFrom, type Point, type Team } from '../sim/map';
-import { buildingById, claimOf, isAlive, isUnclaimed, maxHpOf, placementProblem, radiusOf, pauseOf, statsOf, targetById, unitById, type Building, type GameState, type Unit } from '../sim/game';
+import { BOSSES, BUFFS, BUILDINGS, HERO, KNACKS, METEOR, RECALL_SECONDS, SOLDIERS, TICK_RATE, isBoss, type BuffKind, type BuildingKind } from '../sim/balance';
+import { CAMPS, CIRCLES, FORTS, FOUNTAINS, HALF, NODES, SHOP_RADIUS, circleAt, jungleFrom, shopOf, type Point, type Team } from '../sim/map';
+import { buildingById, takesKits, claimOf, isAlive, isFlying, isUnclaimed, maxHpOf, placementProblem, radiusOf, pauseOf, statsOf, targetById, unitById, type Building, type GameEvent, type GameState, type Unit, type UnitKind } from '../sim/game';
 import { grassAt } from '../sim/sight';
 import { abilityOf, isWindingUp, power } from '../sim/spells';
 import { buzz, type Spear, type Storm } from './storm';
@@ -13,7 +13,7 @@ import { RULES, type FxKind } from '../sim/wardens';
 import type { Queen } from './frost';
 import './depth';
 import { isSmall, unitUnder, type Target } from './under';
-import { HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type Bar, type BuildingModel, type UnitModel } from './models';
+import { GEM_COLOR, HERO_TOP, RES_COLOR, TEAM_COLOR, buildingModel, mat, nodeModel, release, unitModel, type Bar, type BuildingModel, type UnitModel } from './models';
 import { Blood } from './brawler';
 import { Army } from './army';
 import { Crowd } from './crowd';
@@ -23,14 +23,17 @@ import { fizz, pop, tumble, type Bomber } from './bomber';
 import type { Back } from './paladin';
 import { WALKWAY, fortModel } from './forts';
 import { fountainModel } from './fountains';
+import { shopModel } from './shop';
 import { Magic, glass, meteorModel } from './magic';
 import { Marks } from './marks';
 import type { TeamSight } from './sight';
+import { FLIGHT, Knacks, MISSILES, type Missile } from './knacks';
 import { FALL_SECONDS, type Holder, type Troop3D } from './troops';
 import type { Around } from './extras';
 import { SUN, type Terrain } from './terrain';
 import { Smooth } from './smooth';
 
+const UP = new THREE.Vector3(0, 1, 0);
 const m4 = new THREE.Matrix4();
 const reach = new THREE.Sphere();
 /** Scenery never moves, so where it stands needs no working out each frame. */
@@ -73,7 +76,7 @@ function shows(o: THREE.Object3D): boolean {
 }
 export interface Ground { group: THREE.Group; colorAt: Terrain['colorAt'] }
 
-export type Pick = { kind: 'unit'; id: number } | { kind: 'building'; id: number } | { kind: 'node'; id: number } | { kind: 'ground'; x: number; z: number };
+export type Pick = { kind: 'unit'; id: number } | { kind: 'building'; id: number } | { kind: 'node'; id: number } | { kind: 'shop' } | { kind: 'ground'; x: number; z: number };
 
 const CHOSEN = new THREE.RingGeometry(1.05, 1.35, 28).rotateX(-Math.PI / 2);
 const CHOSEN_PAINT = new THREE.MeshBasicMaterial({ color: 0x6dff8a, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false });
@@ -107,13 +110,20 @@ const ACROSS = (() => {
 })();
 
 const TILT = 0.98; // radians above the horizon
-interface Drawn extends UnitModel { owner: number | null; from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Whether shadows fall on them, see shade(). */ shaded: boolean; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; /** Their body, for clicks. */ radius: number; high: number; warden: boolean; small: boolean; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip }
+interface Drawn extends UnitModel { kind: UnitKind; owner: number | null; from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Whether shadows fall on them, see shade(). */ shaded: boolean; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; /** Their body, for clicks. */ radius: number; high: number; warden: boolean; small: boolean; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip; /** How far off the ground they fly. */ aloft: number }
 interface Shot {
   mesh: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; age: number; life: number;
   /** An arrow follows whoever it is meant for. */
   homes?: number;
   /** How big a bolt of lightning is that shakes on its way. */
   buzz?: number;
+  /** How high it rises on its way, the flames it sheds, and what happens where it lands. */
+  arc?: number;
+  trail?: NonNullable<Missile['trail']> & { drip: Drip };
+  /** How fast it turns over on its way, and who threw it. */
+  spin?: number;
+  by?: UnitKind;
+  lands?: () => void;
   /** A dart out of a skull, and what it sheds on its way. */
   spat?: Drip;
   /** An icicle: how it stood when it left the staff. It turns towards its target on the way. */
@@ -182,7 +192,7 @@ export class SceneView {
   private markerAge = 9;
   private hover: THREE.Mesh;
   private chosen: THREE.Mesh;
-  private buildings = new Map<number, BuildingModel & { team: Building['team'] }>();
+  private buildings = new Map<number, BuildingModel & { team: Building['team']; level: number; wide: number }>();
   private claims = new Map<number, Claim>();
   private ghost: { kind: BuildingKind; root: THREE.Group; paint: THREE.MeshBasicMaterial } | null = null;
   /** Soldiers who just died, falling over. */
@@ -230,8 +240,12 @@ export class SceneView {
     top: (id) => { const d = this.units.get(id); return HERO_TOP + (d?.troop ? d.troop.high + d.troop.lift : 0); },
     orb: (id) => { const d = this.units.get(id); return d?.troop && d.seen ? d.troop.orb() : null; },
   });
+  private knacks = new Knacks(this.fire, this.blood, this.magic, (id) => this.position(id));
   private falling = new Map<number, Falling>();
   private pools = (['good', 'evil'] as const).map((t) => ({ ...fountainModel(t), at: FOUNTAINS[t] }));
+  private shops = (['good', 'evil'] as const).map((team) => ({ team, root: shopModel(team) }));
+  /** Under the towers that a kit can go on, while one is in hand. */
+  private fits: THREE.Mesh[] = [];
   private spots: THREE.Mesh[] = [];
   private me = 0;
   private team: Team = 'good';
@@ -292,6 +306,7 @@ export class SceneView {
       p.root.position.set(p.at.x, 0, p.at.z);
       s.add(p.root);
     }
+    for (const p of this.shops) { s.add(p.root); still(p.root); }
     for (const f of FORTS) s.add(fortModel(f));
     s.traverse((o) => { if (!borrowed && o instanceof THREE.Mesh && o.frustumCulled) this.unseen.push(o); });
     // Rings over the free stone circles, shown while a building is being placed.
@@ -358,8 +373,10 @@ export class SceneView {
       seen.add(u.id);
       let d = this.units.get(u.id);
       if (!d) {
-        d = { ...unitModel(u), owner: u.owner, from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, ring: null, aura: null, beam: null, shaded: true, chosen: null, seen: false, radius: radiusOf(u), high: u.kind === 'hero' ? HERO_TOP * 0.92 : Math.max(2.6, radiusOf(u) * 2.6), warden: u.kind === 'hero', small: isSmall(u.kind, radiusOf(u)), marks: new Marks(), ghost: false, down: null, age: 0, petals: new Drip() };
+        d = { ...unitModel(u), kind: u.kind, owner: u.owner, from: { x: u.x, z: u.z }, to: { x: u.x, z: u.z }, swing: 9, flash: 0, ring: null, aura: null, beam: null, shaded: true, chosen: null, seen: false, radius: radiusOf(u), high: u.kind === 'hero' ? HERO_TOP * 0.92 : Math.max(2.6, radiusOf(u) * 2.6), warden: u.kind === 'hero', aloft: isFlying(u) ? FLIGHT : 0, small: isSmall(u.kind, radiusOf(u)), marks: new Marks(), ghost: false, down: null, age: 0, petals: new Drip() };
         d.root.add(d.marks.root);
+        d.marks.root.position.y = d.aloft;
+        d.bar.group.position.y += d.aloft;
         if (u.kind === 'hero') this.addAura(u, d);
         if (u.team !== this.team) d.root.userData.pick = { kind: 'unit', id: u.id } satisfies Pick;
         this.units.set(u.id, d);
@@ -401,7 +418,9 @@ export class SceneView {
         if (by) by.gulps = GULP;
         continue;
       }
-      if (d.troop && d.seen) {
+      // Nothing is left of a sapper who got to blow up.
+      const burst = KNACKS[d.kind]?.blast && state.events.some((e) => e.type === 'splash' && e.kind === d.kind && Math.hypot(e.x - d.to.x, e.z - d.to.z) < 4);
+      if (d.troop && d.seen && !burst) {
         d.troop.fall();
         d.bar.group.visible = d.marks.root.visible = false;
         d.figure.scale.setScalar(1);
@@ -418,9 +437,10 @@ export class SceneView {
     }
     for (const b of this.sight.known.values()) {
       const old = this.buildings.get(b.id);
-      if (old?.team === b.team) continue;
+      const level = takesKits(b.kind) ? b.level : 0;
+      if (old?.team === b.team && old.level === level) continue;
       if (old) this.drop(old.root);
-      const m = { ...buildingModel(b.kind, b.team, b.camp === null ? null : CAMPS[b.camp].holds), team: b.team };
+      const m = { ...buildingModel(b.kind, b.team, b.camp === null ? null : CAMPS[b.camp].holds, level), team: b.team, level, wide: BUILDINGS[b.kind].radius };
       m.root.position.set(b.x, 0, b.z);
       m.root.userData.pick = { kind: 'building', id: b.id } satisfies Pick;
       this.buildings.set(b.id, m);
@@ -436,7 +456,9 @@ export class SceneView {
       this.magic.show(state, e);
       if (e.type === 'cast') { const by = this.units.get(state.players[e.player].heroId); if (by) { by.swing = 0; by.troop?.cast(e.spell, new THREE.Vector3(e.to.x, 0, e.to.z)); } }
       if ('x' in e && !this.sight.seesAt(e)) continue;
-      if (e.type === 'death' && e.kind !== 'footman') this.puff(e, e.kind in BUILDINGS ? 5 : e.kind === 'hero' ? 2.4 : 1.1);
+      if (e.type === 'death' && !(e.kind in SOLDIERS)) this.puff(e, e.kind in BUILDINGS ? 5 : e.kind === 'hero' ? 2.4 : 1.1, KNACKS[e.kind]?.flies ? FLIGHT + 1.5 : 0);
+      if (e.type === 'splash') this.splash(state, e);
+      if (e.type === 'fitted') { this.magic.pillar(e, GEM_COLOR, 3.4, 1.2); this.magic.wave(e, 7, GEM_COLOR); }
       if (e.type === 'claimed') this.magic.pillar(e, e.team === 'neutral' ? 0xd8cbb4 : TEAM_COLOR[e.team]);
       if (e.type === 'reset') {
         this.units.get(e.target)?.troop?.evaporate();
@@ -454,9 +476,10 @@ export class SceneView {
       if (by && swung) { by.swing = 0; by.pup?.bite(); by.troop?.strike(e.ranged); }
       const hurt = this.units.get(e.target);
       // A thrown fireball makes them flinch when it gets there.
-      if (hurt && !(e.ranged && (by?.troop?.throwing() || by?.troop?.bomber || by?.troop?.queen || by?.troop?.storm || by?.troop?.voodoo))) hurt.flash = 1;
+      if (hurt && !(e.ranged && (by?.troop?.throwing() || by?.troop?.bomber || by?.troop?.queen || by?.troop?.storm || by?.troop?.voodoo || by?.kind === 'drake' || (by && by.kind in MISSILES)))) hurt.flash = 1;
       if (hurt?.seen && swung && by?.troop?.vampire) this.magic.bleed(hurt.root.position, hurt.ring ? 3.6 : 1.4);
       else if (e.ranged && (hurt?.seen ?? this.sight.known.has(e.target))) this.shoot(e.by, e.target);
+      else if (by?.seen && swung) this.meet(by, e.target);
     }
     for (const b of state.buildings) if (b.claim !== null && claimOf(b.kind)) this.showClaim(b, b.claim, b.camp === null || b.team !== 'neutral' || state.camps[b.camp].cleared);
     for (const m of state.meteors) {
@@ -561,24 +584,92 @@ export class SceneView {
     const thrown = archer?.troop?.throwing();
     if (archer?.troop && thrown) return this.throwFire(archer.troop, thrown, target, to);
     if (archer?.troop?.bomber) return this.throwBomb(archer.troop.bomber, target, to);
-    if (archer?.troop?.gunner) return this.magic.slug(archer.troop.gunner, by, target, this.units.get(target)?.ring ? 3.6 : 1.4);
+    if (archer?.troop?.gunner) return this.magic.slug(archer.troop.gunner, by, target, this.chest(target, 3.6, 1.4));
     if (archer?.troop?.voodoo) return this.spit(archer.troop.voodoo, target, to);
     if (archer?.troop?.storm) return this.hurlBolt(archer.troop.storm, target, to);
     if (archer?.troop?.queen) return this.hurlIcicle(archer.troop.queen, target, to);
     if (archer?.troop?.ranger) return this.looseArrow(archer.troop.ranger.nock(), target, to);
-    const mesh = new THREE.Mesh(SHOT, from ? BOLT : ARROW);
-    const shot: Shot = { mesh, from: start.clone().setY(from ? from.height * 0.75 : 1.4 + start.y), to: to.clone().setY(1.3 + to.y), age: 0, life: 0 };
+    const missile = archer && MISSILES[archer.kind];
+    if (missile) return this.sendMissile(missile, archer, target, to);
+    if (archer?.kind === 'drake') return this.breathe(archer, target);
+    const mesh = archer?.kind === 'archer' || archer?.kind === 'lookout' ? arrow(false, 0.5) : new THREE.Mesh(SHOT, from ? BOLT : ARROW);
+    const shot: Shot = { mesh, from: archer?.troop?.muzzle() ?? start.clone().setY(from ? from.height * 0.75 : 1.4 + start.y), to: to.clone().setY(this.chest(target, 1.3, 1.3) + to.y), age: 0, life: 0 };
     shot.life = Math.max(0.12, shot.from.distanceTo(shot.to) / 55);
-    mesh.scale.setScalar(from ? 0.4 : 0.2);
+    const shield = this.units.get(target);
+    if (shield?.kind === 'shieldbearer') shot.lands = () => this.knacks.ward(shield.root.position, shield.figure.rotation.y);
+    if (mesh instanceof THREE.Mesh) mesh.scale.setScalar(from ? 0.4 : 0.2);
+    else mesh.lookAt(shot.to.clone().sub(shot.from)); // it stands at the middle of the board until the next line
     mesh.position.copy(shot.from);
     this.shots.push(shot);
     this.scene.add(mesh);
   }
 
+  /** How high a target is hit: wardens are taller than anyone else, and some fly. */
+  private chest(id: number, warden: number, others: number): number {
+    const d = this.units.get(id);
+    return d?.ring ? warden : others + (d?.aloft ?? 0);
+  }
+
+  /** Where a place on someone's body is on the board, as they are drawn right now. */
+  private onBody(d: Drawn, x: number, y: number, z: number): THREE.Vector3 {
+    return new THREE.Vector3(x, y, z).applyAxisAngle(UP, d.figure.rotation.y).add(d.root.position).setY(y + d.figure.position.y);
+  }
+
+  /** What a mercenary throws or casts. */
+  private sendMissile(m: Missile, by: Drawn, target: number, to: THREE.Vector3) {
+    const mesh = m.make().clone();
+    mesh.scale.setScalar(m.size);
+    const shot: Shot = { mesh, from: by.troop?.muzzle() ?? by.root.position.clone().setY(m.from), to: to.clone().setY(this.chest(target, 3, 1.4)), age: 0, life: 0, homes: target, spin: m.spin, by: by.kind };
+    const far = shot.from.distanceTo(shot.to);
+    shot.life = Math.max(0.12, far / m.speed);
+    if (m.arc) shot.arc = far * m.arc;
+    if (m.trail) shot.trail = { ...m.trail, drip: new Drip() };
+    mesh.position.copy(shot.from);
+    mesh.lookAt(shot.to);
+    this.shots.push(shot);
+    this.scene.add(mesh);
+  }
+
+  /** It has arrived. */
+  private landMissile(s: Shot) {
+    const hurt = this.units.get(s.homes!);
+    if (hurt) hurt.flash = 1;
+    this.knacks.lands(s.by!, s.to.clone(), s.to.clone().sub(s.from).setY(0).normalize(), !!hurt);
+    if (hurt?.kind === 'shieldbearer') this.knacks.ward(hurt.root.position, hurt.figure.rotation.y);
+  }
+
+  private breathe(by: Drawn, target: number) {
+    const goal = () => { const at = this.position(target); return at && new THREE.Vector3(at.x, this.chest(target, 3, 1.2), at.z); };
+    this.knacks.breathe(() => (by.root.parent ? by.troop?.muzzle() ?? this.onBody(by, 0, 2.95, 3) : null), goal, () => { const hurt = this.units.get(target); if (hurt) hurt.flash = 1; });
+  }
+
+  /** A mercenary's blow that reached several. If something is still on its way there, it waits for that. */
+  private splash(state: GameState, e: Extract<GameEvent, { type: 'splash' }>) {
+    const over = [...this.units.values()].find((d) => d.aloft && Math.hypot(d.to.x - e.x, d.to.z - e.z) < 0.05);
+    const go = this.knacks.splash(state, e, over?.aloft ?? 0);
+    if (e.kind === 'drake') { this.shots.push({ mesh: new THREE.Group(), from: new THREE.Vector3(), to: new THREE.Vector3(), age: 0, life: 0.26, lands: go }); return; }
+    const flying = e.kind in MISSILES ? this.shots.slice().reverse().find((s) => s.by === e.kind && !s.lands && Math.hypot(s.to.x - e.x, s.to.z - e.z) < 1) : undefined;
+    if (flying) flying.lands = go;
+    else go();
+  }
+
+  /** A mercenary strikes someone up close. */
+  private meet(by: Drawn, target: number) {
+    if (!(by.kind in KNACKS || by.kind === 'wolfrider' || by.kind === 'mauler')) return;
+    const [at, hurt] = [this.position(target), this.units.get(target)];
+    if (!at) return;
+    const way = new THREE.Vector3(at.x - by.root.position.x, 0, at.z - by.root.position.z);
+    const far = way.length();
+    way.normalize();
+    // A building is met at its wall and not in its middle.
+    const spot = by.root.position.clone().addScaledVector(way, Math.max(0, far - (hurt ? 0 : this.buildings.get(target)?.wide ?? 0))).setY(this.chest(target, 2.6, 1.4));
+    this.knacks.blow(by.kind, spot, way, !!hurt);
+  }
+
   /** A real arrow, from the bow to the chest of a warden or the middle of anyone else. */
   private looseArrow(from: THREE.Vector3, target: number, to: THREE.Vector3) {
     const mesh = arrow();
-    const shot: Shot = { mesh, from, to: to.clone().setY(this.units.get(target)?.ring ? 3.8 : 1.5), age: 0, life: 0, homes: target };
+    const shot: Shot = { mesh, from, to: to.clone().setY(this.chest(target, 3.8, 1.5)), age: 0, life: 0, homes: target };
     shot.life = Math.max(0.1, shot.from.distanceTo(shot.to) / 60);
     mesh.position.copy(from);
     mesh.lookAt(shot.to);
@@ -591,7 +682,7 @@ export class SceneView {
   private spit(voodoo: Voodoo, target: number, to: THREE.Vector3) {
     const mesh = voodoo.loose();
     const from = mesh.position.clone();
-    const shot: Shot = { mesh, from, to: to.clone().setY(this.units.get(target)?.ring ? 3.8 : 1.5), age: 0, life: 0, homes: target, spat: new Drip() };
+    const shot: Shot = { mesh, from, to: to.clone().setY(this.chest(target, 3.8, 1.5)), age: 0, life: 0, homes: target, spat: new Drip() };
     shot.life = Math.max(0.16, from.distanceTo(shot.to) / 42);
     this.shots.push(shot);
     this.scene.add(mesh);
@@ -600,7 +691,7 @@ export class SceneView {
   private hurlBolt(storm: Storm, target: number, to: THREE.Vector3) {
     const mesh = storm.loose();
     const from = mesh.position.clone();
-    const shot: Shot = { mesh, from, to: to.clone().setY(this.units.get(target)?.ring ? 3.8 : 1.5), age: 0, life: 0, homes: target, buzz: mesh.scale.x };
+    const shot: Shot = { mesh, from, to: to.clone().setY(this.chest(target, 3.8, 1.5)), age: 0, life: 0, homes: target, buzz: mesh.scale.x };
     shot.life = Math.max(0.12, from.distanceTo(shot.to) / 62);
     this.shots.push(shot);
     this.scene.add(mesh);
@@ -610,7 +701,7 @@ export class SceneView {
   private hurlIcicle(queen: Queen, target: number, to: THREE.Vector3) {
     const mesh = queen.loose();
     const from = mesh.position.clone();
-    const shot: Shot = { mesh, from, to: to.clone().setY(this.units.get(target)?.ring ? 3.8 : 1.5), age: 0, life: 0, homes: target, ice: mesh.quaternion.clone() };
+    const shot: Shot = { mesh, from, to: to.clone().setY(this.chest(target, 3.8, 1.5)), age: 0, life: 0, homes: target, ice: mesh.quaternion.clone() };
     shot.life = Math.max(0.16, from.distanceTo(shot.to) / 48);
     this.shots.push(shot);
     this.scene.add(mesh);
@@ -619,7 +710,7 @@ export class SceneView {
   /** The very bomb that was in his hand, tumbling over with its fuse lit. */
   private throwBomb(bomber: Bomber, target: number, to: THREE.Vector3) {
     const { mesh, from } = bomber.release();
-    const shot: Shot = { mesh, from, to: to.clone().setY(this.units.get(target)?.ring ? 3 : 1.2), age: 0, life: 0, bomb: { target, high: 0, drip: new Drip() } };
+    const shot: Shot = { mesh, from, to: to.clone().setY(this.chest(target, 3, 1.2)), age: 0, life: 0, bomb: { target, high: 0, drip: new Drip() } };
     const far = from.distanceTo(shot.to);
     shot.life = Math.max(0.14, far / 38);
     shot.bomb!.high = Math.min(2.2, far * 0.13);
@@ -646,7 +737,7 @@ export class SceneView {
   private throwFire(troop: Troop3D, { hand, wait, ramp }: { hand: Holder; wait: number; ramp: Ramp }, target: number, to: THREE.Vector3) {
     const mesh = ramp === 'petal' ? new THREE.Mesh(SEED, PETALS) : new THREE.Mesh(SHOT, ramp === 'void' ? VOIDBALL : ramp === 'murk' ? MURKBALL : FIREBALL);
     if (ramp === 'murk') { const rim = new THREE.Mesh(SHOT, MURKRIM); rim.scale.setScalar(1.35); mesh.add(rim); }
-    const high = this.units.get(target)?.ring ? 3.4 : 1.4; // only wardens have a ring, and they are tall
+    const high = this.chest(target, 3.4, 1.4); // only wardens have a ring, and they are tall
     const from = troop.hand(hand);
     mesh.position.copy(from);
     this.shots.push({ mesh, from, to: to.clone().setY(high), age: 0, life: 1, ball: { troop, hand, ramp, wait, target, drip: new Drip() } });
@@ -708,9 +799,9 @@ export class SceneView {
     if (hurt) hurt.flash = 1;
   }
 
-  private puff(at: Point, size: number) {
+  private puff(at: Point, size: number, high = 0) {
     const mesh = new THREE.Mesh(SHOT, new THREE.MeshBasicMaterial({ color: 0xd8cbb4, transparent: true }));
-    mesh.position.set(at.x, size * 0.6, at.z);
+    mesh.position.set(at.x, size * 0.6 + high, at.z);
     mesh.userData.size = size;
     this.puffs.push({ mesh, age: 0 });
     this.scene.add(mesh);
@@ -745,6 +836,8 @@ export class SceneView {
         root.scale.setScalar(1 - 0.75 * t * t);
         return true;
       }
+      // Whoever was in the air comes down first.
+      if (f.d.aloft) f.d.figure.position.y = Math.max(0, f.d.aloft - 18 * f.age * f.age);
       f.d.root.position.y = -Math.max(0, f.age - f.d.troop!.lies + 0.6) * 1.6;
       if (f.age < f.d.troop!.lies) return true;
       this.discard(f.d);
@@ -782,13 +875,22 @@ export class SceneView {
       if (moved) { s.to.setX(moved.x).setZ(moved.z); s.mesh.lookAt(s.to); }
       if (s.ice) this.turnIcicle(s, s.ice);
       if (s.buzz) buzz(s.mesh, s.buzz);
-      s.mesh.position.lerpVectors(s.from, s.to, Math.min(1, s.age / s.life));
+      const gone = Math.min(1, s.age / s.life);
+      s.mesh.position.lerpVectors(s.from, s.to, gone);
+      if (s.arc) { s.mesh.position.y += 4 * s.arc * gone * (1 - gone); s.mesh.rotation.x = s.age * 7; }
+      if (s.spin && !s.arc) s.mesh.rotateX(s.age * s.spin);
+      if (s.trail) {
+        const { x, y, z } = s.mesh.position;
+        for (let n = s.trail.drip.take(s.trail.rate, dt); n > 0; n--) this.fire.toss(x + jitter(0.25), y + jitter(0.25), z + jitter(0.25), jitter(1), 0.6, jitter(1), { size: s.trail.size, life: 0.38, ramp: s.trail.ramp });
+      }
       if (s.spat) {
         const { x, y, z } = s.mesh.position;
         for (let n = s.spat.take(170, dt); n > 0; n--) this.fire.toss(x + jitter(0.2), y + jitter(0.2), z + jitter(0.2), jitter(0.8), 0.5 + jitter(0.8), jitter(0.8), { size: 0.3, life: 0.4, ramp: 'void', lift: 1 });
       }
       if (s.age < s.life) return true;
       this.scene.remove(s.mesh);
+      if (s.by) this.landMissile(s);
+      s.lands?.();
       if (s.spat) {
         this.fire.burst(s.to, s.to.y, 26, 7, { size: 0.32, life: 0.4, ramp: 'void', lift: -4 });
         s.mesh.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); o.material.dispose(); } });
@@ -842,6 +944,16 @@ export class SceneView {
   /** Light up the stone circles that can take this kind of building. */
   showSpots(state: GameState, kind: BuildingKind | null) {
     this.spots.forEach((m, i) => { m.visible = !!kind && !placementProblem(state, this.team, kind, CIRCLES[i]); });
+  }
+
+  /** Light up the towers a kit can go on. */
+  showFits(towers: readonly Building[]) {
+    while (this.fits.length < towers.length) {
+      const m = new THREE.Mesh(new THREE.RingGeometry(3.7, 4.4, 48).rotateX(-Math.PI / 2), glass(GEM_COLOR, 0.9));
+      this.fits.push(m);
+      this.scene.add(m);
+    }
+    this.fits.forEach((m, i) => { m.visible = i < towers.length; if (m.visible) m.position.set(towers[i].x, 0.13, towers[i].z); });
   }
 
   /** A green ring under each of these workers, and nobody else. */
@@ -1169,7 +1281,7 @@ export class SceneView {
     d.troop?.soften(u.fx);
     if (d.troop?.shadow) d.troop.shadow.unseen = 'hidden' in u.fx;
     d.troop?.worn(u.hp / u.maxHp);
-    d.figure.position.y = moving && !d.troop && !d.pup ? Math.abs(Math.sin(time * 0.55 + u.id)) * 0.22 : 0;
+    d.figure.position.y = d.aloft ? d.aloft : moving && !d.troop && !d.pup ? Math.abs(Math.sin(time * 0.55 + u.id)) * 0.22 : 0;
     const tip = this.magic.tips(u, dt);
     d.figure.rotation.order = 'YXZ'; // so that they tip over the way they look
     d.figure.rotation.x = tip * 1.5;
@@ -1178,6 +1290,8 @@ export class SceneView {
     d.arm.rotation.x = u.working
       ? Math.sin(time * 0.45) * 0.7
       : d.swing < 0.35 ? Math.sin((d.swing / 0.35) * Math.PI) * 1.5 : 0;
+    if (u.kind in KNACKS && d.root.visible && Math.hypot(x - this.focus.x, z - this.focus.z) < this.zoom * 1.3
+      && this.knacks.sheds(u, d.petals, dt, moving, (px, py, pz) => this.onBody(d, px, py, pz), d.troop?.muzzle() ?? null)) d.troop?.drum();
     if (d.pup && d.root.visible) d.pup.move(dt, moving ? Math.hypot(d.to.x - d.from.x, d.to.z - d.from.z) * TICK_RATE : 0);
     if (u.kind === 'carnation') this.wobble(u, d, time / TICK_RATE, dt, moving);
     d.flash = Math.max(0, d.flash - dt * 6);
@@ -1220,7 +1334,7 @@ export class SceneView {
     const there: Target[] = [];
     for (const [id, d] of this.units) {
       if (!d.root.visible || d.down !== null || !wanted(id, !!d.root.userData.pick)) continue;
-      there.push({ id, x: d.root.position.x, z: d.root.position.z, radius: d.radius, high: d.high, warden: d.warden, small: d.small });
+      there.push({ id, x: d.root.position.x, z: d.root.position.z, radius: d.radius, high: d.aloft + d.high, low: d.aloft, warden: d.warden, small: d.small });
     }
     return unitUnder(this.ray.ray.origin, this.ray.ray.direction, there);
   }
@@ -1229,6 +1343,10 @@ export class SceneView {
     const unit = this.unitAt(clientX, clientY);
     const things: THREE.Object3D[] = this.nodes.map((n) => n.root);
     for (const b of this.buildings.values()) things.push(b.body);
+    // Only your own serves you.
+    const shop = this.shops.find((p) => p.team === this.team)!.root;
+    shop.userData.pick = { kind: 'shop' } satisfies Pick;
+    things.push(shop);
     for (const hit of this.ray.intersectObjects(things, true)) {
       if (unit && hit.distance > unit.far - 3) break; // whoever stands in front of it, or in it
       for (let o: THREE.Object3D | null = hit.object; o; o = o.parent) {
@@ -1241,18 +1359,18 @@ export class SceneView {
   }
 
   showHover(p: Pick | null, state: GameState) {
-    const at = p?.kind === 'node' ? NODES[p.id] : p && p.kind !== 'ground' ? this.position(p.id) : null;
+    const at = p?.kind === 'node' ? NODES[p.id] : p?.kind === 'shop' ? shopOf(this.team) : p && p.kind !== 'ground' ? this.position(p.id) : null;
     this.hover.visible = !!at;
     if (!at || !p) return;
     if (p.kind === 'ground') return;
     const unit = p.kind === 'unit' ? unitById(state, p.id) : undefined;
     const building = p.kind === 'building' ? buildingById(state, p.id) : undefined;
     const friendly = building?.team === this.team || (!!building && isUnclaimed(building));
-    const size = p.kind === 'node' ? NODES[p.id].radius + 1 : building ? BUILDINGS[building.kind].radius + 1.2 : unit ? statsOf(unit).radius + 0.7 : 1.3;
+    const size = p.kind === 'shop' ? SHOP_RADIUS + 1.6 : p.kind === 'node' ? NODES[p.id].radius + 1 : building ? BUILDINGS[building.kind].radius + 1.2 : unit ? statsOf(unit).radius + 0.7 : 1.3;
     this.hover.position.set(at.x, 0.08, at.z);
     this.hover.scale.setScalar(size);
     (this.hover.material as THREE.MeshBasicMaterial).color.setHex(
-      p.kind === 'node' ? RES_COLOR[NODES[p.id].res] : friendly ? 0x8dff9a : 0xff5a4a);
+      p.kind === 'node' ? RES_COLOR[NODES[p.id].res] : friendly || p.kind === 'shop' ? 0x8dff9a : 0xff5a4a);
   }
 
   mark(p: Point, color: number) {

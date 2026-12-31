@@ -40,6 +40,12 @@ const both = (list: Spots) => (WHOLE ? list.map(pt) : list.map(pt).flatMap((p) =
 
 export const BASES: Record<Team, Point> = { good: pt(L.BASE), evil: L.EVIL_BASE ? pt(L.EVIL_BASE) : turn(pt(L.BASE)) };
 
+/** The shop in each fountain, at the high ground away from the way out. Nobody can walk through it. */
+export const SHOP_RADIUS = 2.4;
+export const shopOf = (team: Team): Point => {
+  const [x, z] = team === 'good' ? [-10.6, -4.6] : [3.8, -11];
+  return { x: FOUNTAINS[team].x + x, z: FOUNTAINS[team].z + z };
+};
 /** The middle of each fountain, a circle FOUNTAIN.reach wide to every side. High ground runs around it, except towards the base. */
 export const FOUNTAINS: Record<Team, Point> = { good: pt(L.FOUNTAIN), evil: L.EVIL_FOUNTAIN ? pt(L.EVIL_FOUNTAIN) : turn(pt(L.FOUNTAIN)) };
 

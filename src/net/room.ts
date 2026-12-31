@@ -6,6 +6,7 @@
 // Nothing here knows how messages travel. peer.ts connects the links. check.ts decides what is
 // let in: either side may be a stranger with a changed copy of the game.
 
+import { FIRST_MERCS, draftMercs, isLoadout, type MercKind } from '../sim/balance';
 import { botCommands, type Skill } from '../sim/bot';
 import { TEAM_SIZES, createGame, sidesOf, step, type Command, type GameState, type TeamSize } from '../sim/game';
 import type { Team } from '../sim/map';
@@ -29,7 +30,7 @@ export interface Lobby {
   /** Wardens on each side. The first half of the seats is Good's. */
   size: TeamSize;
   /** Who sits where, and the warden they chose. Null is a surprise, drawn when the match starts. */
-  seats: Array<{ name: string; here: boolean; warden: WardenId | null } | null>;
+  seats: Array<{ name: string; here: boolean; warden: WardenId | null; mercs: MercKind[] } | null>;
   /** Computer players take the empty seats. */
   fill: boolean;
   skill: Skill;
@@ -43,6 +44,7 @@ type ToHost =
   | { t: 'hello'; name: string; token: string; v: number }
   | { t: 'seat'; seat: number }
   | { t: 'warden'; warden: WardenId | null }
+  | { t: 'mercs'; mercs: readonly MercKind[] }
   | { t: 'cmd'; list: unknown[] }
   | { t: 'load'; share: number }
   | { t: 'resync' }
@@ -58,7 +60,7 @@ type ToGuest =
   | { t: 'no'; why: string };
 
 /** Raise this whenever the rules or messages change. Two versions can't play one match. */
-export const VERSION = 17;
+export const VERSION = 26;
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest
@@ -82,10 +84,10 @@ export function checksum(s: GameState): number {
   const add = (v: number) => { h = Math.imul(h ^ Math.round(v * 50), 16777619); };
   add(s.tick);
   for (const u of s.units) { add(u.id); add(u.x); add(u.z); add(u.hp); }
-  for (const b of s.buildings) { add(b.id); add(b.hp); add(b.built); }
+  for (const b of s.buildings) { add(b.id); add(b.hp); add(b.built); add(b.level); }
   for (const t of ['good', 'evil'] as const) { add(s.stock[t].food); add(s.stock[t].wood); add(s.stock[t].gold); add(s.gems[t]); }
   add(s.bosses);
-  for (const p of s.players) { add(p.xp); add(p.mana); }
+  for (const p of s.players) { add(p.xp); add(p.mana); for (const it of p.items) add(it ? it.count : 0); }
   for (const m of [...s.shots, ...s.zones]) { add(m.id); add(m.x); add(m.z); add(m.left); add(m.wait); }
   return h >>> 0;
 }
@@ -128,7 +130,7 @@ export class HostRoom {
   private seatOfPlayer: number[] = [];
 
   constructor(code: string, name: string) {
-    this.lobby = { code, size: 2, seats: [{ name: cleanName(name), here: true, warden: null }, null, null, null], fill: true, skill: 'easy', playing: false };
+    this.lobby = { code, size: 2, seats: [{ name: cleanName(name), here: true, warden: null, mercs: [...FIRST_MERCS] }, null, null, null], fill: true, skill: 'easy', playing: false };
   }
 
   get mySeat() { return this.hostSeat; }
@@ -152,6 +154,7 @@ export class HostRoom {
       if (m.t === 'hello' && !guest) guest = this.welcome(link, m, time);
       else if (m.t === 'seat' && guest) this.move(guest, m.seat);
       else if (m.t === 'warden' && guest) this.choose(guest, m.warden);
+      else if (m.t === 'mercs' && guest) this.arm(guest, m.mercs);
       else if (m.t === 'load' && guest) this.loads(this.seatOfPlayer.indexOf(guest.seat), m.share);
       else if (m.t === 'resync' && guest) guest.wantsState = true;
       else if (m.t === 'cmd' && guest && this.match && Array.isArray(m.list)) this.queue(guest, m.list);
@@ -201,7 +204,7 @@ export class HostRoom {
     const guest: Guest = { link, token, seat, heard: now, sent: [], wantsState: false, stateAt: -RESYNC_EVERY };
     this.guests.push(guest);
     this.tokens[seat] = token;
-    seats[seat] = { name: cleanName(m.name), here: true, warden: seats[seat]?.warden ?? null };
+    seats[seat] = { name: cleanName(m.name), here: true, warden: seats[seat]?.warden ?? null, mercs: seats[seat]?.mercs ?? [...FIRST_MERCS] };
     this.changed();
     if (this.loading) this.loading[this.seatOfPlayer.indexOf(seat)] = 0;
     if (this.match) this.tellStart(guest);
@@ -258,6 +261,14 @@ export class HostRoom {
     this.changed();
   }
   chooseWarden(warden: WardenId | null) { this.choose(null, warden); }
+  /** The mercenaries someone brings. Two people may bring the same. */
+  private arm(g: Guest | null, raw: unknown) {
+    const mine = this.lobby.seats[g ? g.seat : this.hostSeat];
+    if (this.lobby.playing || !mine || (g && !this.guests.includes(g)) || !isLoadout(raw)) return;
+    mine.mercs = [...raw];
+    this.changed();
+  }
+  chooseMercs(mercs: readonly MercKind[]) { this.arm(null, mercs); }
   set(options: Partial<Pick<Lobby, 'fill' | 'skill'>>) {
     if (this.lobby.playing) return;
     Object.assign(this.lobby, options);
@@ -301,7 +312,7 @@ export class HostRoom {
     const names = this.seatOfPlayer.map((i) => this.lobby.seats[i]?.name ?? 'Computer');
     this.lobby.playing = true;
     const wardens = draft(this.seatOfPlayer.map((i) => this.lobby.seats[i]?.warden ?? null));
-    this.match = { state: createGame(this.seatOfPlayer.map((i) => sidesOf(this.lobby.size)[i]), wardens), me: this.seatOfPlayer.indexOf(this.hostSeat), names };
+    this.match = { state: createGame(this.seatOfPlayer.map((i) => sidesOf(this.lobby.size)[i]), wardens, draftMercs(this.seatOfPlayer.map((i) => this.lobby.seats[i]?.mercs ?? null))), me: this.seatOfPlayer.indexOf(this.hostSeat), names };
     this.loading = this.seatOfPlayer.map((i) => (!this.lobby.seats[i] ? 'computer' : this.lobby.seats[i]!.here ? 0 : 'away'));
     this.quiet = this.loading.map(() => 0);
     this.waited = this.untold = 0;
@@ -417,7 +428,7 @@ export class GuestRoom {
       const seats = sidesOf(lobby.size).map((_, i) => i);
       this.lobby = {
         size: lobby.size, code: cleanName(lobby.code), fill: !!lobby.fill, skill: lobby.skill === 'normal' ? 'normal' : 'easy', playing: !!lobby.playing,
-        seats: seats.map((i) => { const s = lobby.seats[i]; return s ? { name: cleanName(s.name), here: !!s.here, warden: cleanWarden(s.warden) } : null; }),
+        seats: seats.map((i) => { const s = lobby.seats[i]; return s ? { name: cleanName(s.name), here: !!s.here, warden: cleanWarden(s.warden), mercs: isLoadout(s.mercs) ? [...s.mercs] : [...FIRST_MERCS] } : null; }),
       };
       this.mySeat = seats.indexOf(m.you);
       if (!lobby.playing) { this.match = this.loading = null; this.queue = []; }
@@ -483,6 +494,7 @@ export class GuestRoom {
   }
   takeSeat(seat: number) { this.tell({ t: 'seat', seat }); }
   chooseWarden(warden: WardenId | null) { this.tell({ t: 'warden', warden }); }
+  chooseMercs(mercs: readonly MercKind[]) { this.tell({ t: 'mercs', mercs }); }
   ping() { this.tell({ t: 'ping' }); }
   close() { this.link.onClose = () => {}; this.link.close(); }
   private tell(m: ToHost) { this.link.send(JSON.stringify(m)); }

@@ -15,6 +15,8 @@ export interface Target {
   x: number; z: number;
   /** The size of their body. */
   radius: number; high: number;
+  /** How far off the ground they are, for those who fly. */
+  low?: number;
   warden: boolean; small: boolean;
 }
 /** How far from their middle clicks still count. */
@@ -35,7 +37,7 @@ export function unitUnder(o: Line, v: Line, targets: Iterable<Target>): { id: nu
   for (const t of targets) {
     // The part of the line between the feet and the top, and how close it gets to the middle of the post.
     const near = (high: number) => {
-      const [from, to] = [(high - o.y) / v.y, -o.y / v.y];
+      const [from, to] = [(high - o.y) / v.y, ((t.low ?? 0) - o.y) / v.y];
       const k = Math.min(to, Math.max(from, ((t.x - o.x) * v.x + (t.z - o.z) * v.z) / flat));
       return { k, off: Math.hypot(o.x + v.x * k - t.x, o.z + v.z * k - t.z) / t.radius };
     };

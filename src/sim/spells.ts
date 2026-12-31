@@ -3,7 +3,7 @@
 
 import { DT, HERO, REVEAL_SECONDS, counter, isBoss } from './balance';
 import {
-  addUnit, approach, blow, face, fight, heroOf, isAlive, isBuilding, isSoldier, nearestEnemy, radiusOf, setOrder, statsOf, strike, targetById, unitById,
+  addUnit, approach, blow, face, fight, heroOf, isAlive, isBuilding, isFlying, isSoldier, nearestEnemy, radiusOf, reaches, setOrder, statsOf, strike, targetById, unitById,
   type Building, type GameState, type Player, type Unit,
 } from './game';
 import { HALF, dist, type Point } from './map';
@@ -208,7 +208,7 @@ export const atWall = (s: GameState, u: Unit, at: Point) => s.zones.length > 0 &
 export function keepOffWalls(s: GameState) {
   if (!s.zones.length) return;
   for (const w of wallsOf(s)) for (const u of s.units) {
-    if (w.by === u.id || !isAlive(u) || !statsOf(u).speed || flies(u, s)) continue;
+    if (w.by === u.id || !isAlive(u) || !statsOf(u).speed || isFlying(u) || flies(u, s)) continue;
     const at = pushedOff(w, u, u);
     if (at && !isBlocked(at)) { u.x = at.x; u.z = at.z; }
   }
@@ -228,7 +228,8 @@ function runBurns(s: GameState) {
 
 // ---------------------------------------------------------------- who is hit
 
-const foesOf = (s: GameState, hero: Unit) => s.units.filter((o) => o.team !== hero.team && isAlive(o));
+/** Everyone they can hurt. A warden without Flak misses what flies with every ability. */
+const foesOf = (s: GameState, hero: Unit) => s.units.filter((o) => o.team !== hero.team && isAlive(o) && reaches(s, hero, o));
 const inside = (foes: Unit[], at: Point, radius: number) => foes.filter((o) => dist(o, at) - radiusOf(o) < radius);
 const aheadOf = (from: Point, aim: Point) => { const a = Math.atan2(aim.x - from.x, aim.z - from.z); return [Math.sin(a), Math.cos(a)]; };
 const reachTo = (from: Point, aim: Point, range: number): Point => {
@@ -702,7 +703,7 @@ export function thinkPet(s: GameState, u: Unit) {
   const hero = heroOf(s, u.owner!);
   const st = statsOf(u);
   const meant = isAlive(hero) && hero.order.kind === 'attack' ? targetById(s, hero.order.target) : undefined;
-  const helps = meant && isAlive(meant) && meant.team !== u.team && dist(meant, u) < (st.speed ? 24 : st.range + radiusOf(meant)) && canSee(s, u.team, meant) ? meant : undefined;
+  const helps = meant && isAlive(meant) && meant.team !== u.team && reaches(s, u, meant) && dist(meant, u) < (st.speed ? 24 : st.range + radiusOf(meant)) && canSee(s, u.team, meant) ? meant : undefined;
   const target = helps ?? nearestEnemy(s, u, st.aggro, (t) => !isBuilding(t));
   if (target) return fight(s, u, target);
   if (!st.speed || !isAlive(hero)) return;

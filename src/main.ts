@@ -1,15 +1,16 @@
 import './sim/today';
 import { Group } from 'three';
-import { BUFFS, BUILDABLE, BUILDINGS, DT, MERCS, RESOURCES, UPGRADES, type BuildingKind, type SoldierKind, type UpgradeKind } from './sim/balance';
+import { BUFFS, BUILDABLE, BUILDINGS, DT, RESOURCES, UPGRADES, draftMercs, type BuildingKind, type SoldierKind } from './sim/balance';
 import { botCommands, type Skill } from './sim/bot';
-import { buildingById, createGame, sidesOf, gatherProblem, heroOf, isAlive, isUnclaimed, placementProblem, step, unitById, type Command, type GameState, type TeamSize } from './sim/game';
-import { CAMPS, HALF, NODES, dist, type Point } from './sim/map';
+import { buildingById, createGame, flakProblem, sidesOf, gatherProblem, heroOf, isAlive, isUnclaimed, kitProblem, placementProblem, reaches, step, unitById, type Command, type GameState, type TeamSize } from './sim/game';
+import { CAMPS, HALF, NODES, dist, shopOf, type Point } from './sim/map';
 import { joinRoom, openRoom, cleanCode, type Hosting } from './net/peer';
 import { GuestRoom, HostRoom, type Loaded } from './net/room';
 import { loadTroops } from './view/troops';
-import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, UPGRADE_KEYS, raidTargets } from './view/hud';
+import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, ITEM_KEYS, raidTargets } from './view/hud';
 import { RULES, SLOTS, draft, wardenOf, type Slot, type WardenId } from './sim/wardens';
 import { Loading } from './view/loading';
+import { loadout } from './view/loadout';
 import { Menu } from './view/menu';
 import { RES_COLOR } from './view/models';
 import { Rehearsal } from './view/rehearse';
@@ -24,7 +25,7 @@ type Session =
   | { kind: 'host'; room: HostRoom; door: Hosting }
   | { kind: 'guest'; room: GuestRoom; code: string; name: string };
 
-const freshGame = (warden: WardenId | null = null, size: TeamSize = 2) => createGame(sidesOf(size), draft([warden, ...Array(size * 2 - 1).fill(null)]));
+const freshGame = (warden: WardenId | null = null, size: TeamSize = 2) => createGame(sidesOf(size), draft([warden, ...Array(size * 2 - 1).fill(null)]), draftMercs([loadout(), ...Array(size * 2 - 1).fill(null)]));
 let state: GameState = freshGame();
 let session: Session | null = null;
 let ME = 0;
@@ -51,6 +52,8 @@ let owed = 0; // seconds of play not yet run
 let finished = false;
 let selected: number | null = null;
 let placing: BuildingKind | null = null;
+/** The slot of the kit in hand, waiting for a tower. */
+let using: number | null = null;
 /** Your workers waiting for an order. The next right click is theirs, and after it your warden listens again. */
 const crew = new Set<number>();
 
@@ -71,7 +74,7 @@ const orderCrew = (p: Pick | ({ kind: 'ground' } & Point)) => {
     send({ player: ME, type: 'workersGather', workers, node: p.id });
     view.mark(NODES[p.id], RES_COLOR[NODES[p.id].res]);
   } else {
-    const at = p.kind === 'ground' ? p : view.position(p.id)!;
+    const at = p.kind === 'ground' ? p : p.kind === 'shop' ? shopOf(TEAM) : view.position(p.id)!;
     send({ player: ME, type: 'sendWorkers', workers, x: at.x, z: at.z });
     view.mark(at, 0x8dff9a);
   }
@@ -83,11 +86,21 @@ const walkTo = (p: Point) => {
 };
 const place = (kind: BuildingKind | null) => {
   placing = placing === kind ? null : kind;
-  if (placing) { crew.clear(); endBox(); aim.cancel(); }
+  if (placing) { crew.clear(); endBox(); aim.cancel(); using = null; }
   canvas.classList.toggle('placing', !!placing);
   if (!placing) view.showGhost(null);
 };
-const hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: (p) => (crew.size ? orderCrew({ kind: 'ground', ...p }) : walkTo(p)), place });
+/** Use what is in a slot. A kit waits in hand for a click on a tower, and the same key puts it back. */
+const useSlot = (slot: number | null) => {
+  const item = slot === null ? null : state.players[ME].items[slot];
+  const old = using;
+  if (placing) place(null);
+  using = item?.kind === 'kit' && old !== slot ? slot : null;
+  canvas.classList.toggle('placing', using !== null);
+  if (using !== null) { crew.clear(); endBox(); aim.cancel(); hud.note('Click one of your towers next to you'); }
+  else if (item && item.kind !== 'kit') hud.note(`${UPGRADES[item.kind].name}: ${UPGRADES[item.kind].about} per level. It works by itself`);
+};
+const hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: (p) => (crew.size ? orderCrew({ kind: 'ground', ...p }) : walkTo(p)), place, use: (slot) => useSlot(slot) });
 
 /** Get a match ready behind the loading screen, and take control of one of its players. */
 function begin(next: GameState, me: number, names: string[] | null) {
@@ -100,6 +113,7 @@ function begin(next: GameState, me: number, names: string[] | null) {
   endBox();
   aim.cancel();
   place(null);
+  useSlot(null);
   following = true;
   started = false;
   finished = false;
@@ -172,6 +186,7 @@ async function host(name: string) {
     const door = await openRoom((link) => room?.addLink(link));
     if (mine !== attempt) return door.close();
     room = new HostRoom(door.code, name);
+    room.chooseMercs(loadout());
     const open = room;
     session = { kind: 'host', room, door };
     room.onChange = () => {
@@ -193,6 +208,7 @@ async function join(code: string, name: string, tries = 0) {
     const link = await joinRoom(code);
     if (mine !== attempt) return link.close();
     const room = new GuestRoom(link, name, tokenFor(code));
+    room.chooseMercs(loadout());
     session = { kind: 'guest', room, code, name };
     room.onChange = () => {
       if (!room.lobby!.playing) { started = back = false; loading = null; menu.room(room.lobby!, room.mySeat, false, null); }
@@ -219,6 +235,7 @@ const menu = new Menu({
   leave: () => leave(),
   seat(seat) { if (session && session.kind !== 'solo') session.room.takeSeat(seat); },
   warden(id) { if (session && session.kind !== 'solo') session.room.chooseWarden(id); },
+  mercs(list) { if (session && session.kind !== 'solo') session.room.chooseMercs(list); },
   remove(seat) { if (session?.kind === 'host') session.room.remove(seat); },
   set(options) { if (session?.kind === 'host') session.room.set(options); },
   resize(size) { if (session?.kind === 'host') session.room.resize(size); },
@@ -260,6 +277,7 @@ const press = (spell: Slot) => {
   const p = state.players[ME];
   const a = wardenOf(p.warden).abilities[spell];
   if (placing) place(null);
+  if (using !== null) useSlot(null);
   endBox();
   aim.press(spell, a, p.spells[spell] > 0 && p.cooldowns[spell] <= 0 && p.mana >= a.mana && isAlive(heroOf(state, ME)), state, ME, pointer());
 };
@@ -290,6 +308,7 @@ canvas.addEventListener('pointerup', (e) => {
   const p = view.pick(e.clientX, e.clientY);
   const b = p?.kind === 'building' ? buildingById(state, p.id) : undefined;
   if (b && sight.sees(b)) selected = b.id;
+  if (p?.kind === 'shop') hud.toggleShop(true);
 });
 canvas.addEventListener('pointercancel', endBox);
 addEventListener('contextmenu', (e) => e.preventDefault());
@@ -309,6 +328,14 @@ canvas.addEventListener('pointerdown', (e) => {
       if (!e.shiftKey) place(null);
       return;
     }
+    if (using !== null) {
+      const p = view.pick(e.clientX, e.clientY);
+      if (p?.kind !== 'building') return;
+      const problem = kitProblem(state, ME, buildingById(state, p.id));
+      if (problem) return hud.note(problem);
+      send({ player: ME, type: 'use', slot: using, target: p.id });
+      return useSlot(null);
+    }
     drag = { x: e.clientX, y: e.clientY, pointer: e.pointerId };
     // Keep hearing about the pointer while it crosses the panels.
     canvas.setPointerCapture(e.pointerId);
@@ -316,10 +343,12 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (e.button !== 2 || aim.cancel()) return;
   if (placing) return place(null);
+  if (using !== null) return useSlot(null);
   const p = view.pick(e.clientX, e.clientY);
   if (!p) return;
   if (crew.size) return orderCrew(p);
   if (p.kind === 'ground') walkTo(p);
+  else if (p.kind === 'shop') { walkTo(shopOf(TEAM)); hud.toggleShop(true); }
   else if (p.kind === 'node') {
     send({ player: ME, type: 'gather', node: p.id });
     view.mark(NODES[p.id], RES_COLOR[NODES[p.id].res]);
@@ -328,6 +357,9 @@ canvas.addEventListener('pointerdown', (e) => {
     const site = buildingById(state, p.id);
     // Something remembered in the fog may be gone by now, so go and look.
     if (p.kind === 'building' && (!site || site.team === TEAM || isUnclaimed(site))) return walkTo(at);
+    const foe = unitById(state, p.id);
+    const hero = heroOf(state, ME);
+    if (foe && !reaches(state, hero, foe)) return hud.note(flakProblem(hero));
     send({ player: ME, type: 'attack', target: p.id });
     view.mark(at, 0xff5a4a);
   }
@@ -354,12 +386,13 @@ addEventListener('keydown', (e) => {
   const key = e.code.replace(/^(Digit|Key)/, '');
   const job = RESOURCES[['1', '2', '3'].indexOf(key)];
   const build = BUILDABLE[BUILD_KEYS.indexOf(key)];
-  const upgrade = (Object.keys(UPGRADES) as UpgradeKind[])[UPGRADE_KEYS.indexOf(key)];
+  const slot = ITEM_KEYS.indexOf(key);
   const spell = SLOTS[SPELL_KEYS.indexOf(key)];
   const site = selected === null ? undefined : buildingById(state, selected);
   if (job) send({ player: ME, type: 'assignWorker', job });
   else if (build) place(build);
-  else if (upgrade) send({ player: ME, type: 'upgrade', kind: upgrade });
+  else if (slot >= 0) useSlot(slot);
+  else if (key === 'P') hud.toggleShop();
   else if (spell) {
     if (e.shiftKey) send({ player: ME, type: 'learn', spell });
     else press(spell);
@@ -367,12 +400,14 @@ addEventListener('keydown', (e) => {
     holdB = window.setTimeout(() => { holdB = 0; send({ player: ME, type: 'recall' }); }, HOLD_MS);
   }
   else if (key === 'A' && RULES.asksToAttack) send({ player: ME, type: 'auto', on: !state.players[ME].auto });
+  else if (key === 'N') send({ player: ME, type: 'hold', on: !state.players[ME].hold });
   else if (key === 'S') send({ player: ME, type: 'stop' });
   else if (key === 'H') hud.toggleHelp();
   else if (key === 'Space') following = true;
-  else if (key === 'Escape') { aim.cancel(); place(null); endBox(); selected = null; crew.clear(); }
+  else if (key === 'Escape') { aim.cancel(); place(null); useSlot(null); hud.toggleShop(false); endBox(); selected = null; crew.clear(); }
   else if (site && key === 'L' && (site.owner === ME || (site.kind === 'mercs' && site.team === TEAM))) hud.switchLane(site);
-  else if (site?.team === TEAM && site.kind === 'mercs' && MERCS[TRAIN_KEYS.indexOf(key)]) send({ player: ME, type: 'hire', building: site.id, unit: MERCS[TRAIN_KEYS.indexOf(key)] });
+  else if (key === 'U' && site?.owner === ME && site.kind === 'barracks') send({ player: ME, type: 'improve', building: site.id });
+  else if (site?.team === TEAM && site.kind === 'mercs' && state.players[ME].mercs[TRAIN_KEYS.indexOf(key)]) send({ player: ME, type: 'hire', building: site.id, unit: state.players[ME].mercs[TRAIN_KEYS.indexOf(key)], ...(e.shiftKey ? { now: true } : {}) });
   else if (site?.team === TEAM && site.kind === 'raiders' && TRAIN_KEYS.includes(key)) {
     const target = raidTargets(state, TEAM)[TRAIN_KEYS.indexOf(key)];
     if (target) send({ player: ME, type: 'raid', building: site.id, target: target.id });
@@ -423,6 +458,8 @@ function afterStep() {
     if (e.type === 'refused' && e.player === ME) hud.note(e.reason);
     if (e.type === 'buff' && e.player === ME) hud.note(`${BUFFS[e.buff].name}: ${BUFFS[e.buff].about}`);
     if (e.type === 'level' && e.player === ME) hud.note(`Level ${e.level}. Choose a spell to raise`);
+    if (e.type === 'bought' && e.player === ME) hud.note(e.item === 'kit' ? 'Bought a tower kit' : `Bought ${UPGRADES[e.item].name}, level ${e.count}`);
+    if (e.type === 'fitted' && state.players[e.player].team === TEAM) hud.note(e.player === ME ? 'The tower is stronger now' : 'A teammate made a tower stronger');
     if (e.type === 'recalled' && e.player === ME) following = true;
     if (e.type === 'built' && e.owner === ME) hud.note(`${BUILDINGS[e.kind].name} finished`);
     if (e.type === 'claimed' && e.kind !== 'wizard') {
@@ -436,6 +473,7 @@ function afterStep() {
   }
   const chosen = selected === null ? undefined : buildingById(state, selected);
   if (!chosen || !sight.sees(chosen)) selected = null;
+  if (using !== null && state.players[ME].items[using]?.kind !== 'kit') useSlot(null);
   for (const id of crew) { const w = unitById(state, id); if (!w || !isAlive(w)) crew.delete(id); }
   if (state.winner && !finished) {
     finished = true;
@@ -443,6 +481,7 @@ function afterStep() {
     endBox();
     aim.cancel();
     place(null);
+    useSlot(null);
     const html = hud.result(state);
     if (session?.kind === 'host') {
       const { room } = session;
@@ -470,10 +509,11 @@ function draw(blend: number, dt: number) {
   aim.plays = started && !finished;
   aim.draw(state, ME, started && !finished ? pointer() : null, (id) => view.position(id));
   view.showSpots(state, placing);
+  view.showFits(using === null ? [] : state.buildings.filter((b) => !kitProblem(state, ME, b)));
   view.showHover(mouse.over && !placing ? view.pick(mouse.x, mouse.y) : null, state);
   view.showCrew(crew);
   view.render(state, blend, dt, selected);
-  hud.update(state, view.focus, view.zoom, selected, placing, crew);
+  hud.update(state, view.focus, view.zoom, selected, placing, crew, using);
 }
 
 view.sync(state);

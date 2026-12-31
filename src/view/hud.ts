@@ -1,11 +1,11 @@
 import './hud.css';
 import {
-  ARMY_MAX, BOSS_CAMP, BUFFS, BUILDABLE, BUILDINGS, CAPTURE, FORT_GOLD, HERO, HIRES, LEVEL_MAX, MERCS, RESOURCES, SOLDIERS, SUPPLIES, TICK_RATE, UPGRADES,
-  UPGRADE_MAX, WORKER, isBoss, upgradeCost, xpToNext,
-  type BuffKind, type BuildingKind, type Resource, type SoldierKind, type Stock, type UpgradeKind,
+  ARMY_MAX, BAG, ITEM_KINDS, TOWER_KIT, itemMost, INCOME, LEVELS, BOSS_CAMP, BUFFS, BUILDABLE, BUILDINGS, CAPTURE, FORT_GOLD, HERO, HIRES, LEVEL_MAX, RESOURCES, SOLDIERS, SUPPLIES, TICK_RATE, UPGRADES,
+  UPGRADE_MAX, WAVE, WORKER, isBoss, rushCost, upgradeCost, xpToNext,
+  type BuffKind, type BuildingKind, type ItemKind, type Resource, type SoldierKind, type Stock,
 } from '../sim/balance';
 import {
-  armySize, buildingById, canRaid, claimOf, enemyOf, heroOf, isAlive, isMonster, keepOf, learnProblem, maxHpOf, unitById, workersOf, type Building, type Command, type GameState,
+  atShop, buyProblem, itemOf, kitProblem, takesKits, armyMax, armyOf, armySize, incomeOf, levelCost, squadOf, buildingById, canRaid, claimOf, enemyOf, heroOf, isAlive, isHired, isMonster, keepOf, learnProblem, maxHpOf, nextWave, unitById, waitingOf, workersOf, type Building, type Command, type GameState,
 } from '../sim/game';
 import { BASES, CAMPS, FORTS, FOUNTAINS, HALF, NODES, type Point, type Team } from '../sim/map';
 import { isHidden } from '../sim/sight';
@@ -13,6 +13,7 @@ import { RULES, SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, abilityFacts, wardenOf, typ
 import { attackRange } from './aim';
 import { saved } from '../sim/spells';
 import { GEM_COLOR, RES_COLOR, TEAM_COLOR } from './models';
+import { itemPicture, metalOf } from './items';
 import type { TeamSight } from './sight';
 
 const css = (hex: number) => '#' + hex.toString(16).padStart(6, '0');
@@ -21,13 +22,18 @@ const minutes = (t: number) => `${Math.floor(t / 60)}:${String(t % 60).padStart(
 const clock = (s: GameState) => minutes(Math.floor(s.tick / TICK_RATE));
 export const BUILD_KEYS = ['Z', 'X', 'C', 'V'];
 export const TRAIN_KEYS = ['F', 'G', 'T', 'Y'];
-const PLURAL: Partial<Record<SoldierKind, string>> = { footman: 'footmen', spearman: 'spearmen', archer: 'archers', wolfrider: 'wolf riders', axethrower: 'axe throwers', raider: 'raiders' };
+const PLURAL: Partial<Record<SoldierKind, string>> = { footman: 'footmen', spearman: 'spearmen', archer: 'archers', wolfrider: 'wolf riders', axethrower: 'axe throwers', raider: 'raiders',
+  frostmage: 'frost mages', sapper: 'goblin sappers', stalker: 'night stalkers', shieldbearer: 'shieldbearers' };
 /** What one order brings, such as "4 footmen". */
-const plural = (u: SoldierKind) => `${SOLDIERS[u].squad} ${PLURAL[u] ?? SOLDIERS[u].name.toLowerCase()}`;
+export const plural = (u: SoldierKind, count: number = SOLDIERS[u].squad) => `${count} ${PLURAL[u] ?? SOLDIERS[u].name.toLowerCase()}`;
 /** Camps a team's raiders can go for now, in the order their keys and numbers follow. */
 export const raidTargets = (s: GameState, team: Team) => s.buildings.filter((b) => canRaid(b, team));
 export const SPELL_KEYS = ['Q', 'W', 'E', 'R'];
-export const UPGRADE_KEYS = ['4', '5', '6', '7'];
+/** One for each slot of the inventory. */
+export const ITEM_KEYS = ['4', '5', '6', '7', '8', '9'];
+const factsOf = (k: ItemKind) => (k === 'kit' ? TOWER_KIT : UPGRADES[k]);
+const percent = (n: number) => `${Math.round(n * 100)}%`;
+const KIT_ABOUT = `+${percent(TOWER_KIT.health)} health and +${percent(TOWER_KIT.damage)} damage for one of your team's towers. ${TOWER_KIT.most} at most on each`;
 /** What to say about each lasting effect. The others say nothing. */
 const FX_CHIPS: Partial<Record<FxKind, [string, number]>> = {
   stun: ['Stunned', 0xffe24a], root: ['Rooted', 0x6ad05a], silence: ['Silenced', 0xd08aff], slow: ['Slowed', 0x7ad0ff], weak: ['Exposed', 0x8a2ac0], burn: ['Burning', 0xff7a1a], doom: ['Storm above', 0xa8d8ff],
@@ -35,13 +41,14 @@ const FX_CHIPS: Partial<Record<FxKind, [string, number]>> = {
   blight: ['Healing halved', 0x9adf3a], tie: ['Chained', 0xc07aff], plate: ['Armor', 0xc3c8cf], honed: ['Sharpened axe', 0xe0c090], ember: ['Smoldering', 0xff7a1a], gale: ['Shots blown away', 0xdccbff], rime: ['Freezing shield', 0xa0e4ff],
   rage: ['Stronger', 0xff4a2a], frenzy: ['Faster attacks', 0xff8a4a], speed: ['Swift', 0xffffff], leech: ['Life drain', 0xff3a5a],
 };
-const UPGRADE_KINDS = Object.keys(UPGRADES) as UpgradeKind[];
 
 export interface HudActions {
   send(c: Command): void;
   look(p: Point): void;
   walk(p: Point): void;
   place(kind: BuildingKind): void;
+  /** What is in this slot of the inventory. */
+  use(slot: number): void;
 }
 
 export class Hud {
@@ -54,6 +61,8 @@ export class Hud {
   /** Numbered on the minimap while a raider camp is selected. */
   private targets: Building[] = [];
 
+  /** What the warden carries now. */
+  private bag: GameState['players'][number]['items'] = [];
   private player = 0;
   private warden: WardenId = 'brannoc';
   /** What to call each player, in player order. Null in a match against the computer. */
@@ -93,18 +102,23 @@ export class Hud {
             <div class="row"><span id="crew" class="soft"></span><button id="train">Worker <kbd>B</kbd></button></div>
             <button id="auto" aria-pressed="false" title="When it is on, your warden attacks enemies who come close while standing still. Attacks you order yourself always go on"><span>Auto attack: off</span> <kbd>A</kbd></button>
             <button id="reach" aria-pressed="false" title="Keep a circle around your warden that shows how far you can attack"><span></span> <kbd>Alt</kbd></button>
-            <div class="row"><span id="army" class="soft"></span></div>
+            <div class="row"><span id="army" class="soft"></span><span id="income" class="soft" title="How much more than at the start everything workers and wardens bring home is worth"></span></div>
+            <div class="row"><span id="waiting" class="soft" title="Trained soldiers and mercenaries who set out with the next wave"></span><button id="hold" aria-pressed="false" title="Keep everyone who waits back, to gather a bigger wave. After you let them go they set out with the next one"><span>Hold</span> <kbd>N</kbd></button></div>
             <div id="buffs"></div>
           </section>
           <section><h3>Build</h3><div class="grid">${BUILDABLE.map((k, i) => `
             <button data-build="${k}" title="${BUILDINGS[k].about}">
               <div class="row"><span>${BUILDINGS[k].name}</span><kbd>${BUILD_KEYS[i]}</kbd></div><div class="price"></div></button>`).join('')}
           </div></section>
-          <section><h3>Upgrade your warden</h3><div class="grid">${UPGRADE_KINDS.map((k, i) => `
-            <button data-upgrade="${k}" title="${UPGRADES[k].about}">
-              <div class="row"><span class="label"></span><kbd>${UPGRADE_KEYS[i]}</kbd></div><div class="price"></div></button>`).join('')}
-          </div></section>
+          <section id="bag"><div class="row"><h3>Items</h3><button id="open" title="Look through the shop from anywhere. You can buy in your fountain, or while you wait to return to life">Shop <kbd>P</kbd></button></div>
+            <div class="slots">${ITEM_KEYS.map((key, i) => `<button class="slot" data-slot="${i}"><span class="pic"></span><kbd>${key}</kbd><b></b></button>`).join('')}</div>
+          </section>
         </div>
+      </div>
+      <div id="shop" class="panel" hidden>
+        <div class="row"><h2>Shop</h2><button id="close">Close <kbd>P</kbd></button></div>
+        <p class="where"></p>
+        ${ITEM_KINDS.map((k) => `<button class="ware" data-buy="${k}"><span class="pic"></span><span class="text"><span class="row"><strong></strong><span class="level soft"></span></span><span class="soft">${k === 'kit' ? KIT_ABOUT : `${UPGRADES[k].about} per level`}</span><span class="price"></span></span></button>`).join('')}
       </div>
       <div id="help" class="panel shut">
         <h2>How to play</h2>
@@ -119,14 +133,21 @@ export class Hud {
           <dt><kbd>B</kbd></dt><dd>Tap to train a worker. Hold to return to your fountain, which restores health and mana</dd>
           <dt><kbd>Z</kbd> to <kbd>V</kbd></dt><dd>Place a building in a small stone circle on your half. Towers fit the large circles along the lanes too</dd>
           <dt>Halfway towers</dt><dd>Stand inside the circle of an unclaimed wizard tower for 8 seconds to claim it for your team. Break an enemy one and it can be claimed again</dd>
-          <dt>Mercenary camps</dt><dd>Beat the guards, then stand in the ring for ${CAPTURE.seconds} seconds to capture one. Select it to hire strong soldiers for gold. It has ${HIRES.charges} hires for your whole team, and all of them come back ${HIRES.seconds / 60} minutes after the first is used. The guards attack everyone who comes close</dd>
+          <dt>Waves</dt><dd>Trained soldiers wait inside until the next wave. All of them, on both sides, set out from their keeps at the same moment: every ${WAVE.every} seconds, and every ${WAVE.later} seconds once the match is ${WAVE.after / 60} minutes old. <kbd>N</kbd> holds yours back to gather a bigger wave, and lets them go again. They still count towards your army limit</dd>
+          <dt>Barracks levels</dt><dd>Select your barracks and press <kbd>U</kbd> to improve it, twice at most. Each level adds ${LEVELS.squad} soldiers to every squad for the same price, and room for ${LEVELS.room} more in your army, up to ${LEVELS.most}</dd>
+          <dt>Income</dt><dd>Whatever workers and wardens bring home is worth ${INCOME.perMinute * 100}% more every minute, until it is worth ${INCOME.most} times as much</dd>
+          <dt>Mercenary camps</dt><dd>Beat the guards, then stand in the ring for ${CAPTURE.seconds} seconds to capture one. Select it to hire the three kinds you chose before the match for gold. They set out with the next wave, or from the camp at once if you pay for Send now. They come on top of your army limit, which starts at ${ARMY_MAX}. It has ${HIRES.charges} hires for your whole team, and all of them come back ${HIRES.seconds / 60} minutes after the first is used. The guards attack everyone who comes close</dd>
+          <dt>Flying and Flak</dt><dd>Fire drakes fly. Towers can hurt them, and so can everyone with Flak: wardens who fight from afar, with all their abilities, and axe throwers, frost mages and fire drakes. Nobody else can</dd>
+          <dt>Standing in the way</dt><dd>Nobody can walk through an enemy, so they have to go round, and a line without gaps holds them off. Friends still let each other through. Dashes and leaps get past, and what flies passes over</dd>
           <dt>Raider camps</dt><dd>Raiders only fight back. Capture theirs the same way, then select it to send a raiding party that turns an enemy camp neutral</dd>
           <dt>Resource camps</dt><dd>Beat the guards and capture one the same way, and your team gets ${SUPPLIES.food} food, ${SUPPLIES.wood} wood or ${SUPPLIES.gold} gold at once. It pays again only after someone breaks it and beats the new guards</dd>
           ${CAMPS.some((c) => c.kind === 'xp') ? '<dt>Experience camps</dt><dd>Purple on the minimap. Clear one, and every warden of your team close by gets extra experience. It fills up again later</dd>' : ''}
           <dt>Boss camp</dt><dd>A boss waits in the lake at the center of the map. Kill it and your team gets ${BOSS_CAMP.gems} gem${BOSS_CAMP.gems === 1 ? '' : 's'} and a buff. Every ${BOSS_CAMP.every / 60} minutes the next one arrives, unless a boss is still alive</dd>
           <dt>Resources</dt><dd>Small ones are quick to gather but run out for good. Large ones never run out, at half the speed</dd>
           <dt>Gold forts</dt><dd>Go in through a gate and break the guardhouse to take the fort. It pays ${FORT_GOLD.amount} gold every ${FORT_GOLD.seconds} seconds, and its archers fight for you</dd>
-          <dt><kbd>4</kbd> to <kbd>7</kbd></dt><dd>Upgrade your warden</dd>
+          <dt>Shop</dt><dd>A merchant stands in your fountain. Click the stall or press <kbd>P</kbd> to look, and buy while you are in the fountain or waiting to return to life. Buying the same thing again raises its level, up to ${UPGRADE_MAX}</dd>
+          <dt><kbd>4</kbd> to <kbd>9</kbd></dt><dd>Use the item in that slot. Swords, armor and the like work by themselves. Drag an item to move it to another slot</dd>
+          <dt>Tower kits</dt><dd>The shop sells them for ${TOWER_KIT.gems} gem${TOWER_KIT.gems === 1 ? '' : 's'}. Walk up to one of your team's towers or wizard towers, press the key of its slot and click the tower. Each kit gives it ${percent(TOWER_KIT.health)} more health and ${percent(TOWER_KIT.damage)} more damage. A tower takes ${TOWER_KIT.most} at most, and loses them when it falls</dd>
           <dt>Counters</dt><dd>Footmen beat archers, archers beat spearmen, spearmen beat footmen. Cavalry beats all three, but wardens and towers beat cavalry</dd>
           <dt>Sight</dt><dd>You see what your team sees. The rest is gray. Nobody sees into or past tall grass from outside it, but you see out of the patch you stand in. Whoever strikes from it shows for 2 seconds</dd>
           <dt><kbd>S</kbd></dt><dd>Stop</dd>
@@ -141,7 +162,9 @@ export class Hud {
       this.get(`[data-res=${r}] button`).addEventListener('click', () => act.send({ player: this.player, type: 'assignWorker', job: r }));
     }
     for (const k of BUILDABLE) this.get(`[data-build=${k}]`).addEventListener('click', () => act.place(k));
-    for (const k of UPGRADE_KINDS) this.get(`[data-upgrade=${k}]`).addEventListener('click', () => act.send({ player: this.player, type: 'upgrade', kind: k }));
+    for (const k of ITEM_KINDS) this.get(`[data-buy=${k}]`).addEventListener('click', () => act.send({ player: this.player, type: 'buy', item: k }));
+    for (const id of ['#open', '#close']) this.get(id).addEventListener('click', () => this.toggleShop());
+    this.carryItems();
     for (const [i, k] of SLOTS.entries()) {
       // Raising is the only thing to do with a click, because a cast needs a direction.
       this.get(`[data-spell=${k}] .learn`).addEventListener('click', () => act.send({ player: this.player, type: 'learn', spell: k }));
@@ -149,6 +172,7 @@ export class Hud {
     }
     this.get('#train').addEventListener('click', () => act.send({ player: this.player, type: 'trainWorker' }));
     this.get('#auto').addEventListener('click', () => act.send({ player: this.player, type: 'auto', on: this.get('#auto').getAttribute('aria-pressed') !== 'true' }));
+    this.get('#hold').addEventListener('click', () => act.send({ player: this.player, type: 'hold', on: this.get('#hold').getAttribute('aria-pressed') !== 'true' }));
     this.get('#reach').addEventListener('click', () => { attackRange.on = !attackRange.on; });
     this.get('#toggle').addEventListener('click', () => this.toggleHelp());
     // Buttons must not keep the keyboard, or Space would press them again.
@@ -182,6 +206,86 @@ export class Hud {
     }
     this.names = names;
     this.siteKey = '';
+    this.toggleShop(false);
+  }
+
+  toggleShop(open = this.get('#shop').hidden !== false) {
+    this.get('#shop').hidden = !open;
+  }
+  get shopping() { return !this.get('#shop').hidden; }
+
+  /** A click on a slot uses what is in it, and dragging moves it to another. */
+  private carryItems() {
+    let held: { slot: number; x: number; y: number; ghost: HTMLElement | null } | null = null;
+    const under = (e: PointerEvent) => document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-slot]') ?? null;
+    const drop = () => {
+      held?.ghost?.remove();
+      this.el.querySelectorAll('.slot.lifted, .slot.over').forEach((o) => o.classList.remove('lifted', 'over'));
+      held = null;
+    };
+    for (const b of this.el.querySelectorAll<HTMLElement>('[data-slot]')) {
+      const slot = Number(b.dataset.slot);
+      b.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        held = { slot, x: e.clientX, y: e.clientY, ghost: null };
+        b.setPointerCapture(e.pointerId);
+      });
+      b.addEventListener('pointermove', (e) => {
+        if (!held) return;
+        if (!held.ghost) {
+          if (Math.hypot(e.clientX - held.x, e.clientY - held.y) < 6 || b.classList.contains('empty')) return;
+          held.ghost = document.createElement('div');
+          held.ghost.className = 'carried';
+          held.ghost.innerHTML = b.querySelector('.pic')!.innerHTML;
+          this.el.append(held.ghost);
+          b.classList.add('lifted');
+        }
+        held.ghost.style.transform = `translate(${e.clientX - 24}px, ${e.clientY - 24}px)`;
+        const over = under(e);
+        for (const o of this.el.querySelectorAll('.slot')) o.classList.toggle('over', o === over && o !== b);
+      });
+      b.addEventListener('pointerup', (e) => {
+        if (!held) return;
+        const [dragged, to] = [!!held.ghost, under(e)];
+        drop();
+        if (!dragged) this.act.use(slot);
+        else if (to && to !== b) this.act.send({ player: this.player, type: 'swap', from: slot, to: Number(to.dataset.slot) });
+      });
+      b.addEventListener('pointercancel', drop);
+      // Enter and Space reach it without a pointer.
+      b.addEventListener('click', (e) => { if (e.detail === 0) this.act.use(slot); });
+    }
+  }
+
+  private drawItems(s: GameState, using: number | null) {
+    const p = s.players[this.player];
+    const near = atShop(s, this.player);
+    for (let i = 0; i < BAG; i++) {
+      const [e, it] = [this.get(`[data-slot="${i}"]`), p.items[i]];
+      this.html(e.querySelector('.pic')!, it ? itemPicture(it.kind, it.count) : '');
+      this.html(e.querySelector('b')!, !it ? '' : it.kind === 'kit' ? String(it.count) : '<i></i>'.repeat(it.count));
+      const tip = !it ? 'Empty slot' : it.kind === 'kit' ? `Tower kit: ${KIT_ABOUT}. Press ${ITEM_KEYS[i]} next to the tower, then click it` : `${UPGRADES[it.kind].name}, level ${it.count} of ${UPGRADE_MAX}: ${UPGRADES[it.kind].about} per level`;
+      if (e.title !== tip) e.title = tip;
+      e.classList.toggle('empty', !it);
+      e.classList.toggle('on', using === i);
+      e.style.setProperty('--metal', it ? (it.kind === 'kit' ? css(GEM_COLOR) : metalOf(it.count)[1]) : 'transparent');
+    }
+    this.get('#open').classList.toggle('on', near);
+    if (!this.shopping) return;
+    this.set('#shop .where', near ? isAlive(heroOf(s, this.player)) ? 'You are in your fountain. Click an item to buy it' : 'Buy something while you wait to return to life' : 'Return to your fountain to buy. Hold B to go there');
+    for (const k of ITEM_KINDS) {
+      const e = this.get<HTMLButtonElement>(`[data-buy=${k}]`);
+      const have = itemOf(p, k);
+      const full = have >= itemMost(k);
+      this.html(e.querySelector('.pic')!, itemPicture(k, have + (full ? 0 : 1)));
+      this.set(`[data-buy=${k}] strong`, factsOf(k).name);
+      this.set(`[data-buy=${k}] .level`, k === 'kit' ? (have ? `You carry ${have}` : '') : have ? `Level ${have} of ${UPGRADE_MAX}` : 'Not bought yet');
+      const cost = k === 'kit' ? null : upgradeCost(k, have);
+      this.html(e.querySelector('.price')!, full ? `<span>${k === 'kit' ? 'You carry the most you can' : 'Highest level'}</span>` : cost ? this.price(cost, s.stock[p.team])
+        : `<span class="${s.gems[p.team] < TOWER_KIT.gems ? 'short' : ''}"><i class="dot" style="background:${css(GEM_COLOR)}"></i>${TOWER_KIT.gems} gem${TOWER_KIT.gems === 1 ? '' : 's'}</span>`);
+      e.disabled = !!buyProblem(s, this.player, k);
+      e.classList.toggle('poor', cost ? RESOURCES.some((r) => s.stock[p.team][r] < cost[r]) : s.gems[p.team] < TOWER_KIT.gems);
+    }
   }
 
   toggleHelp() {
@@ -245,9 +349,10 @@ export class Hud {
       `<span class="${stock[r] < cost[r] ? 'short' : ''}"><i class="dot" style="background:${css(RES_COLOR[r])}"></i>${cost[r]}</span>`).join('');
   }
 
-  update(s: GameState, focus: Point, zoom: number, selected: number | null, placing: BuildingKind | null, chosen: ReadonlySet<number>) {
+  update(s: GameState, focus: Point, zoom: number, selected: number | null, placing: BuildingKind | null, chosen: ReadonlySet<number>, using: number | null) {
     const p = s.players[this.player];
     const stock = s.stock[p.team];
+    this.bag = p.items;
     const hero = heroOf(s, this.player);
     const crew = workersOf(s, this.player);
     for (const r of RESOURCES) {
@@ -283,7 +388,14 @@ export class Hud {
     this.set('#auto span', `Auto attack: ${p.auto ? 'on' : 'off'}`);
     const wait = p.training.length ? ` (${Math.ceil(p.training[0])}s)` : '';
     this.set('#crew', `Workers ${crew.length} / ${WORKER.max}${wait}`);
-    this.set('#army', `Army ${armySize(s, this.player)} / ${ARMY_MAX}`);
+    this.get('#crew').title = `Everything your team brings home is worth ${Math.floor((incomeOf(s) - 1) * 100)}% more than at the start. That grows up to ${(INCOME.most - 1) * 100}%`;
+    this.set('#income', `Income +${Math.floor((incomeOf(s) - 1) * 100)}%`);
+    const waiting = waitingOf(s, this.player);
+    const hired = [...armyOf(s, this.player), ...waiting].filter(isHired).length;
+    this.set('#waiting', p.hold ? `Held back: ${waiting.length || 'nobody'}` : `Next wave: ${waiting.length || 'nobody'} ready`);
+    this.get('#hold').setAttribute('aria-pressed', String(p.hold));
+    this.set('#hold span', p.hold ? 'Let go' : 'Hold');
+    this.set('#army', `Army ${armySize(s, this.player)} / ${armyMax(s, this.player)}${hired ? ` + ${hired} hired` : ''}`);
     const train = this.get<HTMLButtonElement>('#train');
     train.disabled = crew.length + p.training.length >= WORKER.max;
     train.title = `Train a worker for ${WORKER.cost.food} food`;
@@ -298,16 +410,7 @@ export class Hud {
       b.classList.toggle('poor', RESOURCES.some((r) => stock[r] < BUILDINGS[k].cost[r]));
       b.classList.toggle('on', placing === k);
     }
-    for (const k of UPGRADE_KINDS) {
-      const b = this.get<HTMLButtonElement>(`[data-upgrade=${k}]`);
-      const level = p.upgrades[k];
-      const full = level >= UPGRADE_MAX;
-      const cost = upgradeCost(k, level);
-      this.set(`[data-upgrade=${k}] .label`, `${UPGRADES[k].name} ${level} / ${UPGRADE_MAX}`);
-      this.html(b.querySelector('.price')!, full ? '<span>Highest level</span>' : this.price(cost, stock));
-      b.disabled = full;
-      b.classList.toggle('poor', !full && RESOURCES.some((r) => stock[r] < cost[r]));
-    }
+    this.drawItems(s, using);
     this.drawSite(s, selected === null ? undefined : buildingById(s, selected), stock);
     this.drawPicked(s, chosen);
     this.drawScore(s);
@@ -349,7 +452,7 @@ export class Hud {
         ${s.players.filter((p) => p.team === t).map((p) => `<div class="who" title="Warden, level, kills / deaths"><i class="dot" style="background:${css(TEAM_COLOR[t])}"></i>
           <span>${this.name(s, p.id)}</span><span class="soft">${wardenOf(p.warden).name}, lv ${p.level}, ${p.kills} / ${p.deaths}</span></div>`).join('')}`;
     };
-    this.html(this.get('#score'), `<div class="clock">${clock(s)}</div>${team(mine)}${team(enemyOf(mine))}`);
+    this.html(this.get('#score'), `<div class="row"><div class="clock">${clock(s)}</div><div class="wave" title="Everyone's soldiers set out at the same moment: every ${WAVE.every} seconds, and every ${WAVE.later} after ${WAVE.after / 60} minutes">Next wave ${minutes(Math.ceil(nextWave(s)))}</div></div>${team(mine)}${team(enemyOf(mine))}`);
   }
 
   /** The panel for the building you have selected. */
@@ -367,7 +470,7 @@ export class Hud {
     const hires = b.kind === 'mercs' && b.team === team;
     if (b.kind === 'raiders' && b.team === team) this.targets = raidTargets(s, team);
     // Rebuild the buttons only when they change, so clicks are never lost between frames.
-    const key = [b.id, active, b.lane, b.repeat, b.team, ...this.targets.map((t) => t.id)].join();
+    const key = [b.id, active, b.lane, b.repeat, b.team, b.level, ...this.targets.map((t) => t.id)].join();
     if (key !== this.siteKey) {
       this.siteKey = key;
       site.innerHTML = `
@@ -375,21 +478,24 @@ export class Hud {
         <div class="life"><i></i><span></span></div>
         <div class="soft what"></div>
         ${active ? `<div class="acts">
-          ${trains.map((u, i) => `<div class="kind"><button data-train="${u}" title="${SOLDIERS[u].about}"><div class="row"><span>${plural(u)}</span><kbd>${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button>
+          ${trains.map((u, i) => `<div class="kind"><button data-train="${u}" title="${SOLDIERS[u].about}"><div class="row"><span>${plural(u, squadOf(b, u))}</span><kbd>${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button>
             <button data-repeat="${u}" class="${b.repeat === u ? 'on' : ''}" title="Keep training these whenever you can afford it">Repeat</button></div>`).join('')}
-          <button data-lane title="Where new units from here will march">Lane: ${b.lane}<br><kbd>L</kbd> to switch</button>
+          ${levelCost(b) ? `<button data-improve title="${LEVELS.squad} more soldiers in every squad for the same price, and room for ${LEVELS.room} more in your army, up to ${LEVELS.most}"><div class="row"><span>Level ${b.level + 2}</span><kbd>U</kbd></div><div class="price"></div></button>` : ''}
+          <button data-lane title="Where units from here will march, also those waiting for the next wave">Lane: ${b.lane}<br><kbd>L</kbd> to switch</button>
         </div>` : ''}
+        ${takesKits(b.kind) && b.team === team && b.built >= 1 ? `<div class="kits"><span class="soft">Tower kits</span>${Array.from({ length: TOWER_KIT.most }, (_, i) => `<i class="${i < b.level ? 'in' : ''}"></i>`).join('')}<button data-fit hidden>Use a kit</button></div>` : ''}
         ${hires ? `<div class="hires" title="Your whole team shares these. Every hire uses one">${'<i></i>'.repeat(HIRES.charges)}</div>
         <div class="acts">
-          ${MERCS.map((u, i) => `<button data-hire="${u}" title="${SOLDIERS[u].about}"><div class="row"><span>${SOLDIERS[u].squad} ${PLURAL[u] ?? SOLDIERS[u].name.toLowerCase()}</span><kbd>${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button>`).join('')}
-          <button data-lane title="Where hired soldiers will march">Lane: ${b.lane}<br><kbd>L</kbd> to switch</button>
+          ${s.players[this.player].mercs.map((u, i) => `<div class="kind"><button data-hire="${u}" title="${SOLDIERS[u].about}. They set out from your keep with the next wave"><div class="row"><span>${SOLDIERS[u].squad} ${PLURAL[u] ?? SOLDIERS[u].name.toLowerCase()}</span><kbd>${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button>
+            <button data-hire="${u}" data-now title="They march from this camp at once, for more gold"><div class="row"><span>Send now</span><kbd>Shift ${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button></div>`).join('')}
+          <button data-lane title="Where mercenaries from here will march, also those of yours waiting for the next wave">Lane: ${b.lane}<br><kbd>L</kbd> to switch</button>
         </div>` : ''}
         ${this.targets.length ? `<div class="acts">
           ${this.targets.map((t, i) => `<button data-raid="${t.id}" title="Send raiders here. The number is on the minimap">
             <div class="row"><span>Raid camp ${i + 1}</span>${TRAIN_KEYS[i] ? `<kbd>${TRAIN_KEYS[i]}</kbd>` : ''}</div><div class="price">${t.kind === 'raiders' ? 'Raiders' : t.kind === 'supplies' ? title(CAMPS[t.camp!].holds!) : 'Mercenaries'}, ${t.x + t.z < 0 ? 'top' : 'bottom'} side</div></button>`).join('')}
         </div>` : ''}`;
       for (const e of site.querySelectorAll<HTMLElement>('[data-hire]')) {
-        e.addEventListener('click', () => this.act.send({ player: this.player, type: 'hire', building: b.id, unit: e.dataset.hire as SoldierKind }));
+        e.addEventListener('click', () => this.act.send({ player: this.player, type: 'hire', building: b.id, unit: e.dataset.hire as SoldierKind, ...('now' in e.dataset ? { now: true } : {}) }));
       }
       for (const e of site.querySelectorAll<HTMLElement>('[data-raid]')) {
         e.addEventListener('click', () => this.act.send({ player: this.player, type: 'raid', building: b.id, target: Number(e.dataset.raid) }));
@@ -401,24 +507,42 @@ export class Hud {
         const unit = e.dataset.repeat as SoldierKind;
         e.addEventListener('click', () => this.act.send({ player: this.player, type: 'repeat', building: b.id, unit: b.repeat === unit ? null : unit }));
       }
+      site.querySelector('[data-fit]')?.addEventListener('click', () => {
+        const slot = this.bag.findIndex((it) => it?.kind === 'kit');
+        if (slot >= 0) this.act.send({ player: this.player, type: 'use', slot, target: b.id });
+      });
+      site.querySelector('[data-improve]')?.addEventListener('click', () => this.act.send({ player: this.player, type: 'improve', building: b.id }));
       site.querySelector('[data-lane]')?.addEventListener('click', () => this.switchLane(b));
+    }
+    const [fit, kit] = [site.querySelector<HTMLElement>('[data-fit]'), s.players[this.player].items.findIndex((it) => it?.kind === 'kit')];
+    if (fit) {
+      fit.hidden = kit < 0 || b.level >= TOWER_KIT.most;
+      const problem = kitProblem(s, this.player, b);
+      fit.classList.toggle('poor', !!problem);
+      fit.title = problem ?? KIT_ABOUT;
+    }
+    const [better, next] = [site.querySelector<HTMLElement>('[data-improve]'), levelCost(b)];
+    if (better && next) {
+      this.html(better.querySelector('.price')!, this.price(next, stock));
+      better.classList.toggle('poor', RESOURCES.some((r) => stock[r] < next[r]));
     }
     for (const e of site.querySelectorAll<HTMLElement>('[data-train]')) {
       this.html(e.querySelector('.price')!, this.price(SOLDIERS[e.dataset.train as SoldierKind].cost, stock));
     }
     for (const e of site.querySelectorAll<HTMLElement>('[data-hire]')) {
-      const { cost } = SOLDIERS[e.dataset.hire as SoldierKind];
+      const unit = e.dataset.hire as SoldierKind;
+      const cost = 'now' in e.dataset ? rushCost(unit) : SOLDIERS[unit].cost;
       this.html(e.querySelector('.price')!, this.price(cost, stock));
       e.classList.toggle('poor', b.charges < 1 || stock.gold < cost.gold);
     }
     site.querySelectorAll('.hires i').forEach((e, i) => e.classList.toggle('left', i < b.charges));
     for (const e of site.querySelectorAll<HTMLElement>('[data-raid]')) e.classList.toggle('poor', b.cooldown > 0);
     const hp = Math.ceil(b.hp);
-    this.get('#site .life i').style.transform = `scaleX(${hp / st.hp})`;
-    this.set('#site .life span', `${hp} / ${st.hp}`);
-    this.set('#site .state', b.built < 1 ? `Being built, ${Math.floor(b.built * 100)}%` : mine ? 'Yours' : b.team === 'neutral' ? 'Unclaimed' : `Belongs to ${owner}`);
+    this.get('#site .life i').style.transform = `scaleX(${hp / maxHpOf(b)})`;
+    this.set('#site .life span', `${hp} / ${Math.round(maxHpOf(b))}`);
+    this.set('#site .state', b.built < 1 ? `Being built, ${Math.floor(b.built * 100)}%` : mine ? (b.kind === 'barracks' ? `Yours, level ${b.level + 1}` : 'Yours') : b.team === 'neutral' ? 'Unclaimed' : `Belongs to ${owner}`);
     const queue = b.queue.length
-      ? `Training ${plural(b.queue[0].unit).toLowerCase()}, ${Math.ceil(b.queue[0].left)}s${b.queue.length > 1 ? `, then ${b.queue.length - 1} more` : ''}`
+      ? `Training ${plural(b.queue[0].unit, squadOf(b, b.queue[0].unit)).toLowerCase()}, ${Math.ceil(b.queue[0].left)}s${b.queue.length > 1 ? `, then ${b.queue.length - 1} more` : ''}`
       : b.team === 'neutral' ? this.howToTake(s, b)
       : hires && b.cooldown > 0 ? `${b.charges ? `${b.charges} of ${HIRES.charges} hires left` : 'Nobody left to hire'}. All ${HIRES.charges} are back in ${minutes(Math.ceil(b.cooldown))}`
       : hires ? `${HIRES.charges} hires ready, shared by your team`
