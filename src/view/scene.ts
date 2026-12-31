@@ -2,14 +2,14 @@
 
 import * as THREE from 'three';
 import { arrow } from './ranger';
-import { BOSSES, BUFFS, BUILDINGS, HERO, KNACKS, METEOR, RECALL_SECONDS, SOLDIERS, TICK_RATE, isBoss, type BuffKind, type BuildingKind } from '../sim/balance';
+import { POTIONS, BOSSES, BUFFS, BUILDINGS, HERO, KNACKS, METEOR, RECALL_SECONDS, SOLDIERS, TICK_RATE, isBoss, type BuffKind, type BuildingKind } from '../sim/balance';
 import { CAMPS, CIRCLES, FORTS, FOUNTAINS, HALF, NODES, SHOP_RADIUS, circleAt, jungleFrom, shopOf, type Point, type Team } from '../sim/map';
 import { buildingById, takesKits, claimOf, isAlive, isFlying, isUnclaimed, maxHpOf, placementProblem, radiusOf, pauseOf, statsOf, targetById, unitById, type Building, type GameEvent, type GameState, type Unit, type UnitKind } from '../sim/game';
 import { grassAt } from '../sim/sight';
 import { abilityOf, isWindingUp, power } from '../sim/spells';
 import { buzz, type Spear, type Storm } from './storm';
 import type { Voodoo } from './voodoo';
-import { RULES, type FxKind } from '../sim/wardens';
+import { RULES, manaOf, type FxKind } from '../sim/wardens';
 import type { Queen } from './frost';
 import './depth';
 import { isSmall, unitUnder, type Target } from './under';
@@ -79,6 +79,7 @@ export interface Ground { group: THREE.Group; colorAt: Terrain['colorAt'] }
 export type Pick = { kind: 'unit'; id: number } | { kind: 'building'; id: number } | { kind: 'node'; id: number } | { kind: 'shop' } | { kind: 'ground'; x: number; z: number };
 
 const CHOSEN = new THREE.RingGeometry(1.05, 1.35, 28).rotateX(-Math.PI / 2);
+const NEARNESS = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true });
 const CHOSEN_PAINT = new THREE.MeshBasicMaterial({ color: 0x6dff8a, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false });
 
 /** Under every hero: a ring, a glow and the light that sends them home. */
@@ -194,7 +195,7 @@ export class SceneView {
   private chosen: THREE.Mesh;
   private buildings = new Map<number, BuildingModel & { team: Building['team']; level: number; wide: number }>();
   private claims = new Map<number, Claim>();
-  private ghost: { kind: BuildingKind; root: THREE.Group; paint: THREE.MeshBasicMaterial } | null = null;
+  private ghost: { kind: BuildingKind; root: THREE.Group; paint: THREE.MeshLambertMaterial } | null = null;
   /** Soldiers who just died, falling over. */
   private fallen: Array<{ d: Drawn; age: number; /** Hookmaw, if they were swallowed. */ into?: number }> = [];
   /** Fenra's wolves after he has fallen: they run off with him, the way he went. */
@@ -467,6 +468,7 @@ export class SceneView {
       if (e.type === 'meteor') this.magic.burst(e, METEOR.radius);
       const hero = 'player' in e ? this.units.get(state.players[e.player].heroId) : undefined;
       if (e.type === 'level' && hero?.seen) this.magic.pillar(this.position(state.players[e.player].heroId), 0xffe27a);
+      if (e.type === 'drank' && hero?.seen) this.magic.rise(unitById(state, state.players[e.player].heroId)!, POTIONS[e.potion].color);
       if (e.type === 'recalled' && hero?.seen) this.magic.pillar(unitById(state, state.players[e.player].heroId)!, 0x7fe6ff);
       if (e.type !== 'hit') continue;
       const by = this.units.get(e.by);
@@ -922,9 +924,17 @@ export class SceneView {
     if (!kind) return;
     if (!this.ghost) {
       const m = buildingModel(kind, this.team);
-      const paint = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5, depthWrite: false });
+      const paint = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.6, depthWrite: false });
       m.bar.group.visible = false;
-      m.body.traverse((o) => { if (o instanceof THREE.Mesh) { o.material = paint; o.castShadow = false; } });
+      // First only how near everything is, so that just the outside shines through and not every beam behind it.
+      for (const o of [...m.body.children]) if (o instanceof THREE.Mesh) {
+        o.material = paint;
+        o.castShadow = false;
+        o.renderOrder = 2;
+        const front = new THREE.Mesh(o.geometry, NEARNESS);
+        front.renderOrder = 1;
+        m.body.add(front);
+      }
       const range = BUILDINGS[kind].range;
       if (range) {
         const circle = new THREE.Mesh(new THREE.RingGeometry(range - 0.35, range, 64).rotateX(-Math.PI / 2), paint);
@@ -1252,7 +1262,7 @@ export class SceneView {
     const prey = u.order.kind === 'attack' ? unitById(state, u.order.target) : undefined;
     return {
       foe, scent, mine: u.owner === this.me, prey: prey ? prey.hp / prey.maxHp : 1, mana: p.mana / HERO.mana,
-      ready: (['q', 'w', 'e', 'r'] as const).map((k) => p.spells[k] > 0 && p.cooldowns[k] <= 0 && p.mana >= abilityOf(p, k)!.mana),
+      ready: (['q', 'w', 'e', 'r'] as const).map((k) => p.spells[k] > 0 && p.cooldowns[k] <= 0 && p.mana >= manaOf(abilityOf(p, k)!, p.spells[k])),
       hidden: grassAt(u) > 0 || 'hidden' in u.fx, wild: 'frenzy' in u.fx && 'leech' in u.fx && 'speed' in u.fx,
     };
   }

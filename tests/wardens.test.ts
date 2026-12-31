@@ -7,7 +7,7 @@ import { addUnit, createGame, heroOf, isPet, step, workersOf, type Command, type
 import { FOUNTAINS, dist, openness } from '../src/sim/map';
 import { nearestFree } from '../src/sim/nav';
 import { has } from '../src/sim/spells';
-import { SLOTS, WARDENS, WARDEN_IDS, abilityFacts, wardenOf, type Slot, type WardenId } from '../src/sim/wardens';
+import { SLOTS, WARDENS, WARDEN_IDS, abilityFacts, manaOf, wardenOf, type Slot, type WardenId } from '../src/sim/wardens';
 
 const OPEN = { x: 57, z: 83 };
 const run = (s: GameState, seconds: number, first: Command[] = []) => {
@@ -49,7 +49,7 @@ describe('wardens', () => {
       const helps = typeof a.gives === 'object' && 'friend' in a.gives;
       step(s, [cast(slot, helps ? friend : foe)]);
       expect(s.events.find((e) => e.type === 'refused')).toBeUndefined();
-      expect(s.players[0].mana).toBeCloseTo(200 - a.mana, 0);
+      expect(s.players[0].mana).toBeCloseTo(200 - manaOf(a, rank), 0);
       expect(s.players[0].cooldowns[slot]).toBeGreaterThan(a.cooldown[rank - 1] - 0.1);
       const who = helps ? friend : me;
       if (a.boost?.hidden) expect(has(me, 'hidden')).toBe(true);

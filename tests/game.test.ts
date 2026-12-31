@@ -471,8 +471,8 @@ describe('hero strength', () => {
     const s = createGame(['good']);
     s.stock.good = { food: 1000, wood: 1000, gold: 1000 };
     const before = damageOf(s, heroOf(s, 0));
-    step(s, [{ player: 0, type: 'buy', item: 'weapon' }, { player: 0, type: 'buy', item: 'vigor' }]);
-    expect(damageOf(s, heroOf(s, 0))).toBeCloseTo(before * 1.25);
+    step(s, [{ player: 0, type: 'buy', item: 'sword' }, { player: 0, type: 'buy', item: 'helm' }]);
+    expect(damageOf(s, heroOf(s, 0))).toBeCloseTo(before + 10);
     expect(heroOf(s, 0).maxHp).toBe(WARDENS.brannoc.hp + 150);
     expect(s.stock.good.gold).toBe(1000 - 80 - 30);
   });

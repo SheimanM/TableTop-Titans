@@ -3,6 +3,7 @@
 // An idea changes the plain data in wardens.ts. The rules it needs are in spells.ts and game.ts, and do nothing without it.
 
 import { forgetStats } from './game';
+import { putNature } from './scaling';
 import { RULES, SLOTS, WARDENS, type Ability, type Ranks, type Slot, type Warden, type WardenId } from './wardens';
 
 type Change = Partial<Omit<Warden, 'abilities'>> & { abilities?: Partial<Record<Slot, Partial<Ability>>> };
@@ -64,6 +65,8 @@ export const IDEAS: readonly Idea[] = [
 
 /** The switch for the general changes. */
 export const GENERAL = 100;
+/** The switch for kinds of damage, armor and what makes abilities stronger. See scaling.ts. */
+export const NATURE = 101;
 const GENERAL_CHANGES: Partial<Record<WardenId, Change>> = {
   torrgar: { abilities: {
     w: { about: 'Cover yourself in a shell of stone that stays until it is chipped away', boost: { seconds: 1, plate: { each: [90, 140, 190, 240], most: 2 } } },
@@ -76,6 +79,16 @@ const GENERAL_CHANGES: Partial<Record<WardenId, Change>> = {
     w: { pace: 36 },
     r: { about: 'Press the red button, leap high into the air, over any wall, and ram the whole bag of bombs into the ground. It hurts you too', extra: 'costs you 25% of your full health, and can end you', recoil: 0.25, hit: { damage: [230, 335, 440, 545], push: 4 } } } },
   vorgath: { abilities: { w: { roams: true } } },
+};
+/** What a new rank and the items do for abilities that only make attacks better. They come with the shares in scaling.ts. */
+const NATURE_CHANGES: Partial<Record<WardenId, Change>> = {
+  grusk: { abilities: { e: { boost: { seconds: 4, lasts: [4, 5, 6, 7], frenzy: 0.4, leech: 0.2 } } } },
+  bram: { abilities: { e: { about: 'Pour a flask into the barrels. Every shot and every ability hits harder for a while', boost: { seconds: 5, might: [12, 18, 24, 30], frenzy: 0.15 } } } },
+  vesper: { abilities: {
+    w: { about: 'Vanish in a puff of smoke, unseen until you strike. Your first hit cuts deeper', boost: { seconds: 4, hidden: true, speed: 0.25, next: { damage: [25, 40, 55, 70], seconds: 6 } } },
+    e: { cheaper: 4, cooldown: [15, 13, 11, 9] } } },
+  ignara: { abilities: { e: { about: 'Set yourself ablaze: move faster, and throw hotter fireballs faster', boost: { seconds: 5, speed: 0.2, frenzy: 0.4, each: [4, 8, 12, 16] } } } },
+  lyris: { abilities: { e: { about: 'Step swiftly to any side without turning, shoot faster, and make your next hit count', boost: { seconds: 3, frenzy: 0.35, next: { damage: [20, 35, 50, 65], seconds: 4 } } } } },
 };
 /** Stabs and slashes in one direction all reach as far as Brannoc's Thrust. */
 const STABS: ReadonlyArray<Name> = ['brannoc w', 'kiru q', 'ignara q'];
@@ -177,9 +190,13 @@ export function useIdeas(ids: Iterable<number>) {
     Object.assign(w, from);
   }
   for (const i of IDEAS) if (active.has(i.id)) { put(i.warden, i.change); putAll(i.others); }
-  if (!active.has(GENERAL)) return;
-  putAll(GENERAL_CHANGES);
-  for (const id of Object.keys(originals) as WardenId[]) stretch(id, WARDENS[id] as unknown as Warden);
+  const everyone = Object.keys(originals) as WardenId[];
+  if (active.has(GENERAL)) {
+    putAll(GENERAL_CHANGES);
+    for (const id of everyone) stretch(id, WARDENS[id] as unknown as Warden);
+  }
+  if (active.has(NATURE)) putAll(NATURE_CHANGES);
+  if (active.has(NATURE)) for (const id of everyone) putNature(id, WARDENS[id] as unknown as Warden);
 }
 /** Everything there is to try. */
-export const EVERYTHING: readonly number[] = [...IDEAS.map((i) => i.id), GENERAL];
+export const EVERYTHING: readonly number[] = [...IDEAS.map((i) => i.id), GENERAL, NATURE];

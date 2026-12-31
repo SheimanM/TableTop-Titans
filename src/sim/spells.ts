@@ -3,13 +3,14 @@
 
 import { DT, HERO, REVEAL_SECONDS, counter, isBoss } from './balance';
 import {
-  addUnit, approach, blow, face, fight, heroOf, isAlive, isBuilding, isFlying, isSoldier, nearestEnemy, radiusOf, reaches, setOrder, statsOf, strike, targetById, unitById,
+  addUnit, approach, blow, face, fight, heroOf, mightOf, through, isAlive, isBuilding, isFlying, isSoldier, nearestEnemy, radiusOf, reaches, setOrder, statsOf, strike, targetById, unitById,
   type Building, type GameState, type Player, type Unit,
 } from './game';
 import { HALF, dist, type Point } from './map';
 import { isBlocked, nearestFree } from './nav';
 import { canSee } from './sight';
-import { PET_GROWTH, RULES, wardenOf, type Ability, type Boost, type FxKind, type Hit, SLOTS, type Shape, type Slot } from './wardens';
+import { NO_MIGHT, worthOf, type Might } from './scaling';
+import { PET_GROWTH, RULES, manaOf, wardenOf, type Ability, type Boost, type FxKind, type Hit, SLOTS, type Shape, type Slot } from './wardens';
 
 const PUSH_SPEED = 45;
 /** How far lightning and spirits leap to the next enemy. */
@@ -82,21 +83,38 @@ const STACKS = 3;
 /** What the ability that spends it does on top, with what a player has saved up. */
 export function saved(p: Player): number {
   const from = SLOTS.find((k) => abilityOf(p, k).keeps === 'stacks');
-  return from ? (p.kept / STACKS) * (abilityOf(p, from).boost!.heal![Math.max(1, p.spells[from]) - 1]) : p.kept;
+  if (!from) return p.kept;
+  const { boost: b, scales } = abilityOf(p, from);
+  return (p.kept / STACKS) * (b!.heal![Math.max(1, p.spells[from]) - 1] + worthOf(scales?.heal, mightOf(p)));
 }
 /** Armor has no time limit, so it gets one longer than any fight. */
 const AGES = 900;
 
-function boost(u: Unit, b: Boost, rank: number, by = 0) {
-  if (b.immune) give(u, 'immune', b.seconds);
-  if (b.heal) mend(u, b.heal[rank - 1]);
-  if (b.shield) give(u, 'shield', b.seconds, b.shield[rank - 1], by);
-  if (b.plate) u.fx.plate = { left: AGES, power: Math.min(b.plate.each[rank - 1] * b.plate.most, power(u, 'plate') + b.plate.each[rank - 1]), by };
-  if (b.rime) give(u, 'rime', b.seconds, b.rime[rank - 1]);
-  if (b.gale) give(u, 'gale', b.seconds, b.gale);
-  if (b.regen) give(u, 'regen', b.seconds, b.regen[rank - 1]);
-  for (const k of ['speed', 'rage', 'frenzy', 'tough', 'leech'] as const) if (b[k]) give(u, k, b.seconds, b[k]);
-  if (b.hidden) { give(u, 'hidden', b.seconds); u.revealed = 0; }
+/** `more` is what makes it stronger, and `m` what the caster has of that. */
+function boost(u: Unit, b: Boost, rank: number, by = 0, more: Ability['scales'] = {}, m: Might = NO_MIGHT) {
+  const seconds = b.lasts?.[rank - 1] ?? b.seconds;
+  if (b.immune) give(u, 'immune', seconds);
+  if (b.heal) mend(u, b.heal[rank - 1] + worthOf(more.heal, m));
+  if (b.shield) give(u, 'shield', seconds, b.shield[rank - 1] + worthOf(more.shield, m), by);
+  if (b.plate) {
+    const each = b.plate.each[rank - 1] + worthOf(more.shield, m);
+    u.fx.plate = { left: AGES, power: Math.min(each * b.plate.most, power(u, 'plate') + each), by };
+  }
+  if (b.rime) give(u, 'rime', seconds, b.rime[rank - 1]);
+  if (b.gale) give(u, 'gale', seconds, b.gale);
+  if (b.regen) give(u, 'regen', seconds, b.regen[rank - 1] + worthOf(more.regen, m));
+  for (const k of ['speed', 'rage', 'frenzy', 'tough', 'leech'] as const) if (b[k]) give(u, k, seconds, b[k]);
+  if (b.might) give(u, 'primed', seconds, b.might[rank - 1]);
+  if (b.each) give(u, 'flame', seconds, b.each[rank - 1] + worthOf(more.each, m));
+  if (b.next) give(u, 'edge', b.next.seconds, b.next.damage[rank - 1] + worthOf(more.next, m));
+  if (b.hidden) { give(u, 'hidden', seconds); u.revealed = 0; }
+}
+
+/** What the next hit does on top. It is used up by asking. */
+export function takeEdge(u: Unit): number {
+  const more = power(u, 'edge');
+  if (more) delete u.fx.edge;
+  return more;
 }
 
 /** `from` is the middle of the blast, or the caster: pushes go away from it and pulls towards it. */
@@ -104,11 +122,12 @@ function applyHit(s: GameState, by: Unit, t: Unit, hit: Hit, rank: number, from:
   const i = rank - 1;
   const near = hit.falloff && Math.min(1, Math.max(0, dist(by, t) - radiusOf(by) - radiusOf(t)) / hit.falloff.over);
   if (hit.falloff) scale *= hit.falloff.near + (hit.falloff.far - hit.falloff.near) * near!;
-  const damage = ((hit.damage?.[i] ?? 0) * counter('hero', t.kind) + (hit.share ?? 0) * t.maxHp + (hit.missing?.[i] ?? 0) * (t.maxHp - t.hp)) * scale + extra;
+  const m = mightOf(s.players[by.owner!], by);
+  const damage = (((hit.damage?.[i] ?? 0) + worthOf(hit.scale, m)) * counter('hero', t.kind) + (hit.share ?? 0) * t.maxHp + (hit.missing?.[i] ?? 0) * (t.maxHp - t.hp)) * scale + extra;
   // The killing blow ignores armor.
   if (hit.below && t.hp < t.maxHp * hit.below) blow(by, t, Infinity);
   else if (hit.dooms) give(t, 'doom', hit.dooms, damage, by.id);
-  else if (damage) strike(s, by, t, damage, false, hit.drain);
+  else if (damage) strike(s, by, t, damage + takeEdge(by) * counter('hero', t.kind), false, hit.drain, hit.deals);
   if (hit.stun && (!hit.kindled || t.fx.burn?.by === by.id)) give(t, 'stun', hit.stun[i], 1, by.id);
   if (hit.blight) give(t, 'blight', hit.blight.seconds, hit.blight.by);
   if (hit.tie) tie(s, by, t, hit.tie);
@@ -122,7 +141,7 @@ function applyHit(s: GameState, by: Unit, t: Unit, hit: Hit, rank: number, from:
   if (hit.silence) give(t, 'silence', hit.silence[i]);
   if (hit.slow) give(t, 'slow', hit.slow.seconds, hit.slow.by);
   if (hit.weak) give(t, 'weak', hit.weak.seconds, hit.weak.by, by.id);
-  if (hit.burn) give(t, 'burn', hit.burn.seconds, hit.burn.each[i], by.id);
+  if (hit.burn) give(t, 'burn', hit.burn.seconds, (hit.burn.each[i] + worthOf(hit.burn.scale, m)) * through(s, t, hit.deals ?? 'true'), by.id);
   if (!hit.push || isBoss(t.kind) || !statsOf(t).speed || has(t, 'immune')) return;
   const d = dist(from, t);
   const away = hit.push > 0 ? 1 : -1;
@@ -144,7 +163,7 @@ export function ember(s: GameState, by: Unit, t: Unit) {
   const n = power(t, 'ember') + 1;
   if (n < 3) { t.fx.ember = { left: 4, power: n, by: by.id }; return; }
   delete t.fx.ember;
-  const damage = e.base + e.each * s.players[by.owner!].level;
+  const damage = e.base + e.each * s.players[by.owner!].level + worthOf(e.scale, mightOf(s.players[by.owner!], by));
   for (const o of inside(foesOf(s, by), t, e.radius)) strike(s, by, o, damage * counter('hero', o.kind), false);
   s.events.push({ type: 'erupt', x: t.x, z: t.z, radius: e.radius });
 }
@@ -298,6 +317,12 @@ const walksOn = (s: GameState, u: Unit) => {
   return !!p?.busy && abilityOf(p, p.busy.slot).kind === 'instant';
 };
 
+/** One of several blows that share out the damage of a hit. */
+const shared = (h: Hit, n: number): Hit => ({
+  ...h, damage: h.damage?.map((d) => d / n) as unknown as Hit['damage'], share: h.share && h.share / n,
+  scale: h.scale && { ad: (h.scale.ad ?? 0) / n, ap: (h.scale.ap ?? 0) / n },
+});
+
 /** Three swings and a bash, each where they face by then. A stunned arm hits nobody. */
 function runCombo(s: GameState, p: Player, a: Ability, rank: number) {
   const hero = unitById(s, p.heroId);
@@ -306,8 +331,7 @@ function runCombo(s: GameState, p: Player, a: Ability, rank: number) {
   const age = a.takes - p.busy!.left;
   const due = (t: number) => age < t - 1e-9 && age + DT >= t - 1e-9;
   const ahead = { x: hero.x + Math.sin(hero.facing), z: hero.z + Math.cos(hero.facing) };
-  const share = a.hit!.damage!.map((d) => d / at.length) as unknown as Hit['damage'];
-  if (at.some(due)) for (const o of shapeHits(s, hero, a.shape, ahead)) applyHit(s, hero, o, { ...a.hit, damage: share }, rank, hero);
+  if (at.some(due)) for (const o of shapeHits(s, hero, a.shape, ahead)) applyHit(s, hero, o, shared(a.hit!, at.length), rank, hero);
   if (due(bash.at)) for (const o of shapeHits(s, hero, { kind: 'arc', range: bash.range, arc: bash.arc }, ahead)) applyHit(s, hero, o, bash.hit, rank, hero);
 }
 
@@ -328,8 +352,8 @@ export function runBites(s: GameState, p: Player) {
   }
   // Those who can't be held may walk away from it. What isn't meant to hold them finds them anywhere.
   if (!hero || !isAlive(hero) || !target || !isAlive(target) || a.shape?.kind !== 'one' || (!!a.hit!.stun && dist(hero, target) - radiusOf(target) - radiusOf(hero) > a.shape.range + 2)) { p.busy!.prey = null; return; }
-  const { damage, share, below, drain } = a.hit!;
-  const each: Hit = a.behind || a.late ? a.hit! : { damage: damage?.map((d) => d / a.bites!.length) as unknown as Hit['damage'], share: share && share / a.bites!.length, below, drain };
+  const { damage, share, below, drain, scale, deals } = shared(a.hit!, a.bites!.length);
+  const each: Hit = a.behind || a.late ? a.hit! : { damage, share, below, drain, scale, deals };
   for (const at of a.bites!) if (age < at - 1e-9 && age + DT >= at - 1e-9) applyHit(s, hero, target, each, p.spells[slot], hero);
 }
 
@@ -347,7 +371,7 @@ function feast(s: GameState, p: Player, hero: Unit, a: Ability, age: number, pre
   if (n < 0 || a.shape?.kind !== 'nova') return;
   const target = unitById(s, prey);
   if (n === 0 && target && isAlive(target) && dist(target, hero) - radiusOf(target) < a.shape.radius) give(target, 'stun', a.pounce!.holds, 1, hero.id);
-  const each: Hit = { ...a.hit, damage: a.hit!.damage?.map((d) => d / a.bites!.length) as unknown as Hit['damage'] };
+  const each = shared(a.hit!, a.bites!.length);
   for (const o of shapeHits(s, hero, a.shape, hero)) applyHit(s, hero, o, each, rank, hero);
 }
 
@@ -386,7 +410,7 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   if (slowed(hero) && moving(a)) return refuse('You can\'t do that while slowed');
   if (has(hero, 'root') && moving(a)) return refuse('Something holds your feet');
   if (p.cooldowns[slot] > 0) return refuse(`${a.name} is not ready`);
-  if (p.mana < a.mana) return refuse('Not enough mana');
+  if (p.mana < manaOf(a, rank)) return refuse('Not enough mana');
   if (a.health && hero.hp <= a.health) return refuse('Not enough health');
   const pounced = a.pounce && pouncedOn(s, hero, a.pounce.reach);
   const chosen = a.pounce ? (pounced ? [pounced] : []) : shape && (shape.kind === 'one' || a.hit?.dooms) ? shapeHits(s, hero, shape, aim) : null;
@@ -398,11 +422,11 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
 
   const { facing } = hero;
   const walking = RULES.standStill && a.kind === 'instant' && hero.order.kind === 'move';
-  p.mana -= a.mana;
+  p.mana -= manaOf(a, rank);
   if (a.health) hero.hp -= a.health;
   let extra = a.spends ? saved(p) : 0;
   if (a.spends) p.kept = 0;
-  if (a.drops && hero.fx.honed) { extra += a.hit!.damage![rank - 1] * hero.fx.honed.power; delete hero.fx.honed; }
+  if (a.drops && hero.fx.honed) { extra += (a.hit!.damage![rank - 1] + worthOf(a.hit!.scale, mightOf(p, hero))) * hero.fx.honed.power; delete hero.fx.honed; }
   p.cooldowns[slot] = a.cooldown[rank - 1];
   p.busy = { slot, left: a.takes, prey: a.bites ? chosen![0].id : null };
   if (friend !== hero && a.gives !== 'self') face(hero, ((shape?.kind === 'one' || a.pounce) && chosen?.[0]) || friend || aim);
@@ -414,7 +438,8 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   s.events.push({ type: 'cast', player: p.id, spell: slot, rank, x: hero.x, z: hero.z, facing: hero.facing, to: { x: to.x, z: to.z } });
 
   const made = { by: hero.id, player: p.id, slot, rank };
-  if (a.eats) swallow(s, hero, a.eats, rank);
+  const might = mightOf(p, hero);
+  if (a.eats) swallow(s, hero, a.eats, rank, worthOf(a.scales?.heal, might));
   const moves = !!(a.dash || a.blink);
   // Those that strike where they land stop at the pointer. The others always go all the way.
   const lands = shape?.kind === 'nova' && !shape.start;
@@ -444,19 +469,19 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
     } else if (!a.combo && (shape.kind !== 'nova' || !moves || shape.start)) {
       let from: Point = start;
       for (const o of shapeHits(s, hero, shape, aim)) {
-        applyHit(s, hero, o, a.behind || a.late ? {} : a.bites ? { ...a.hit, damage: undefined, share: undefined, below: undefined } : a.hit, rank, hero);
+        applyHit(s, hero, o, a.behind || a.late ? {} : a.bites ? { ...a.hit, damage: undefined, share: undefined, below: undefined, scale: undefined } : a.hit, rank, hero);
         if (shape.kind === 'one') s.events.push({ type: 'zap', player: p.id, spell: slot, x: from.x, z: from.z, to: { x: o.x, z: o.z } });
         from = { x: o.x, z: o.z };
       }
     }
   }
   if (a.boost) {
-    if (a.gives === 'self') boost(hero, a.boost, rank);
+    if (a.gives === 'self') boost(hero, a.boost, rank, 0, a.scales, might);
     else if (friend) {
-      boost(friend, a.boost, rank, a.keeps === 'blocked' ? hero.id : 0);
+      boost(friend, a.boost, rank, a.keeps === 'blocked' ? hero.id : 0, a.scales, might);
       if (a.keeps === 'stacks') p.kept = Math.min(STACKS, p.kept + 1);
     }
-    else if (typeof a.gives === 'object' && 'friends' in a.gives) for (const o of friendsNear(s, hero, hero, a.gives.friends)) boost(o, a.boost, rank);
+    else if (typeof a.gives === 'object' && 'friends' in a.gives) for (const o of friendsNear(s, hero, hero, a.gives.friends)) boost(o, a.boost, rank, 0, a.scales, might);
   }
   // What comes down first lies there from then on. See runZones().
   if (a.zone && shape?.kind !== 'area') {
@@ -497,19 +522,19 @@ export const isCasting = (s: GameState, u: Unit) => {
 };
 const moving = (a: Ability) => !!(a.dash || a.blink || a.leap || a.behind || a.pounce);
 /** Whether they have what it costs, with some health to spare for computer players. */
-export const canPay = (p: Player, hero: Unit, a: Ability, spare = 0) => p.mana >= a.mana && (!a.health || hero.hp > a.health + spare) && !(slowed(hero) && moving(a)) && (!a.recoil || hero.hp > hero.maxHp * (a.recoil + 0.1));
+export const canPay = (p: Player, hero: Unit, a: Ability, rank: number, spare = 0) => p.mana >= manaOf(a, rank) && (!a.health || hero.hp > a.health + spare) && !(slowed(hero) && moving(a)) && (!a.recoil || hero.hp > hero.maxHp * (a.recoil + 0.1));
 
 /** Whom Hookmaw would eat: a soldier of his own team, so that enemies can keep him hungry. */
 export const mealOf = (s: GameState, hero: Unit, reach: number): Unit | undefined =>
   s.units.filter((o) => o.team === hero.team && isAlive(o) && isSoldier(o) && dist(o, hero) - radiusOf(o) - HERO.radius < reach).sort((a, b) => dist(a, hero) - dist(b, hero))[0];
 
 /** That soldier is gone, and whoever ate it is healthier. */
-function swallow(s: GameState, hero: Unit, { reach, heal }: NonNullable<Ability['eats']>, rank: number) {
+function swallow(s: GameState, hero: Unit, { reach, heal }: NonNullable<Ability['eats']>, rank: number, more: number) {
   const prey = mealOf(s, hero, reach);
   if (!prey) return;
   face(hero, prey);
   blow(hero, prey, Infinity);
-  mend(hero, heal[rank - 1]);
+  mend(hero, heal[rank - 1] + more);
 }
 
 /** They appear around the caster. */
@@ -689,7 +714,7 @@ export function runZones(s: GameState) {
         met.add(once);
         applyHit(s, hero, o, a.zone.hit, z.rank, z);
       }
-      if (a.zone.boost) for (const o of friendsNear(s, hero, z, a.zone.radius)) boost(o, a.zone.boost, z.rank);
+      if (a.zone.boost) for (const o of friendsNear(s, hero, z, a.zone.radius)) boost(o, a.zone.boost, z.rank, 0, a.scales, mightOf(s.players[z.player], hero));
     }
     return z.left > 1e-9;
   });

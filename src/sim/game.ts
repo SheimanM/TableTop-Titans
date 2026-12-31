@@ -5,14 +5,15 @@
 import {
   ARMY_MAX, INCOME, LEVELS, BOSSES, BOSS_CAMP, BRUTE, BUFFS, BUILDABLE, BUILDINGS, BUILD_GAP, CAMP_RESPAWN, CAPTURE, CLAIM, DT, FORT_GOLD, FOUNTAIN, GOBLIN, GUARDS_RETURN,
   GUARD_RADIUS, FIRST_MERCS, HERO, HIRES, KNACKS, LARGE_NODE, LEVEL_MAX, LOOKOUT, MERCS, METEOR, QUEUE_MAX, RAID_WAIT, RECALL_SECONDS, RESOURCES, REVEAL_SECONDS, SIGHT, SOLDIERS, START_STOCK, SUPPLIES, SUPPLIES_RETURN, TICK_RATE, WAVE, rushCost,
-  BAG, ITEM_KINDS, TOWER_KIT, itemMost, WILD, WORKER, XP, XP_CAMP, XP_ARMY_SHARE, counter, upgradeCost, xpToNext,
-  isBoss, type BossKind, type BuffKind, type BuildingKind, type Item, type ItemKind, type MercKind, type Resource, type SoldierKind, type Stock, type UpgradeKind,
+  BODY, GEAR, GEAR_MAX, ITEM_KINDS, POTIONS, TOWER_KIT, gearCost, tradeIn, WILD, WORKER, XP, XP_CAMP, XP_ARMY_SHARE, counter, xpToNext,
+  isBoss, type BossKind, type BuffKind, type BuildingKind, type BodySlot, type Gains, type GearKind, type ItemKind, type MercKind, type Resource, type SoldierKind, type Stock,
 } from './balance';
 import { BASES, CAMPS, FOUNTAINS, GATE_SITES, HALFWAY_SITES, LANES, NODES, SHOP_RADIUS, circleAt, dist, fortOf, shopOf, type Point, type Team } from './map';
 import { findPath, isBlocked, nearestFree } from './nav';
 import { inTheWay, isTaken, pressesInto, type InTheWay } from './bodies';
 import { canSee, isHidden, lookAround } from './sight';
-import { aroundWalls, atWall, cast, ember, fromBehind, galeAt, give, has, isCasting, isWindingUp, keepOffWalls, mend, landDash, leapOf, power, rammed, runBites, runFx, runShots, runZones, soak, stillBusy, thinkPet, trackPrey } from './spells';
+import { aroundWalls, atWall, cast, ember, fromBehind, galeAt, give, has, isCasting, isWindingUp, keepOffWalls, mend, landDash, leapOf, power, rammed, runBites, runFx, runShots, runZones, soak, stillBusy, thinkPet, takeEdge, trackPrey } from './spells';
+import { getsThrough, NO_MIGHT, worthOf, type DamageKind, type Might } from './scaling';
 import { PETS, RULES, SWING, SWING_TWICE, SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, fromAfar, wardenOf, type FxKind, type PetKind, type Slot, type WardenId } from './wardens';
 
 export type MonsterKind = 'goblin' | 'brute' | 'lookout' | BossKind;
@@ -89,7 +90,9 @@ export interface Player {
   training: number[]; // seconds left for each queued worker
   ready: Array<{ unit: SoldierKind; count: number; from: number; lane: Lane }>; // squads waiting for the next wave, and the building they come from
   hold: boolean; // keeps those squads back, for a bigger wave later
-  items: Array<Item | null>; // what their warden carries, slot by slot
+  gear: Record<BodySlot, { kind: GearKind; level: number } | null>; // what their warden wears
+  potions: number[]; // same order as POTIONS: seconds until each is full again, 0 when it is
+  kits: number; // tower kits in the slot for consumables
   gathered: Stock;
   spent: Stock;
   kills: number;
@@ -159,6 +162,7 @@ export type GameEvent =
   | { type: 'xp'; player: number; amount: number; x: number; z: number } // an experience camp has been cleared
   | { type: 'recalled'; player: number }
   | { type: 'bought'; player: number; item: ItemKind; count: number }
+  | { type: 'drank'; player: number; potion: number }
   | { type: 'fitted'; player: number; id: number; level: number; x: number; z: number } // a kit has made a tower stronger
   | { type: 'buff'; player: number; buff: BuffKind }
   | { type: 'refused'; player: number; reason: string };
@@ -181,8 +185,9 @@ export type Command = { player: number } & (
   | { type: 'hire'; building: number; unit: SoldierKind; /** March at once, for more gold. */ now?: boolean }
   | { type: 'raid'; building: number; target: number }
   | { type: 'buy'; item: ItemKind }
-  | { type: 'use'; slot: number; target: number }
-  | { type: 'swap'; from: number; to: number }
+  /** Put a tower kit on a tower. */
+  | { type: 'use'; target: number }
+  | { type: 'drink'; potion: number }
   | { type: 'learn'; spell: Slot }
   | { type: 'cast'; spell: Slot; x: number; z: number }
   | { type: 'recall' }
@@ -302,7 +307,7 @@ export function createGame(teams: Team[], wardens: readonly WardenId[] = [], mer
     const warden = wardens[id] ?? 'brannoc';
     const hero = addUnit(s, 'hero', team, id, fountainPoint(team, seat), warden);
     s.players.push({
-      id, team, heroId: hero.id, training: [], ready: [], hold: false, items: Array(BAG).fill(null),
+      id, team, heroId: hero.id, training: [], ready: [], hold: false, gear: { head: null, chest: null, legs: null, feet: null, main: null, off: null }, potions: POTIONS.map(() => 0), kits: 0,
       gathered: emptyStock(), spent: emptyStock(), kills: 0, deaths: 0,
       mana: HERO.mana, level: 1, xp: 0, points: 1,
       warden, mercs: [...(mercs[id] ?? FIRST_MERCS)], spells: { q: 0, w: 0, e: 0, r: 0 }, cooldowns: { q: 0, w: 0, e: 0, r: 0 }, busy: null, next: null, auto: false, kept: 0,
@@ -408,29 +413,62 @@ function earn(s: GameState, player: number, res: Resource, amount: number, at: P
 
 // ---------------------------------------------------------------- hero strength
 
-/** The level of something a player's warden wears, or how many of something they carry. 0 without it. */
+/** The level of something a player's warden wears, or how many kits they carry. 0 without it. */
 export function itemOf(p: Player, kind: ItemKind): number {
-  for (let i = 0; i < p.items.length; i++) { const it = p.items[i]; if (it !== null && it.kind === kind) return it.count; }
-  return 0;
+  if (kind === 'kit') return p.kits;
+  const g = p.gear[GEAR[kind].slot];
+  return g?.kind === kind ? g.level : 0;
 }
-function levelOf(s: GameState, u: Unit, kind: UpgradeKind) {
-  return u.kind === 'hero' ? itemOf(s.players[u.owner!], kind) : 0;
+/** How much everything a player's warden wears adds of one thing. */
+export function wornOf(p: Player, what: keyof Gains): number {
+  let sum = 0;
+  for (let i = 0; i < BODY.length; i++) { const g = p.gear[BODY[i]]; if (g !== null) sum += ((GEAR[g.kind].gives as Gains)[what] ?? 0) * g.level; }
+  return sum;
 }
-export const heroMaxHp = (p: Player) => wardenOf(p.warden).hp + itemOf(p, 'vigor') * 150;
+const worn = (s: GameState, u: Unit, what: keyof Gains) => (u.kind === 'hero' ? wornOf(s.players[u.owner!], what) : 0);
+export const heroMaxHp = (p: Player) => wardenOf(p.warden).hp + wornOf(p, 'health');
 export function damageOf(s: GameState, u: Unit): number {
   const boost = (u.buffs.power ? 0.3 : 0) + (u.buffs.ogre ? 0.3 : 0) + power(u, 'rage');
-  return statsOf(u).damage * (1 + levelOf(s, u, 'weapon') * 0.25) * (1 + boost);
+  return (statsOf(u).damage + addedTo(s, u)) * (1 + boost);
 }
-/** The share of incoming damage that gets through. */
-export function damageTaken(s: GameState, u: Unit): number {
-  return (1 - levelOf(s, u, 'armor') * 0.12) * (u.buffs.armor ? 0.75 : 1) * (1 - power(u, 'tough')) * (1 + power(u, 'weak'));
+/** What the items of a warden add to each blow of theirs, or of the creatures they called. */
+function addedTo(s: GameState, u: Unit): number {
+  if (u.kind !== 'hero' && !isPet(u)) return 0;
+  const p = s.players[u.owner!];
+  const m = mightOf(p, u.kind === 'hero' ? u : undefined);
+  const w = wardenOf(p.warden);
+  if (u.kind === 'hero') return m.ad + m.ap * (w.spirit ?? 0) + power(u, 'flame');
+  return worthOf(SLOTS.map((k) => w.abilities[k]).find((a) => a.summon?.kind === u.kind)?.scales?.pets, m);
+}
+/** Bonus attack damage and ability power. It comes from items, and from what is at work on their warden. */
+export function mightOf(p: Player, hero?: Unit): Might {
+  const [ad, ap] = [wornOf(p, 'ad') + (hero ? power(hero, 'primed') : 0), wornOf(p, 'ap')];
+  return ad || ap ? { ad, ap } : NO_MIGHT;
+}
+export const armorOf = (p: Player) => (wardenOf(p.warden).armor ?? 0) + wornOf(p, 'armor');
+export const resistOf = (p: Player) => (wardenOf(p.warden).resist ?? 0) + wornOf(p, 'resist');
+/** The kind of damage someone's blows do. Soldiers and mercenaries do true damage, and towers and monsters physical. */
+export function dealsOf(s: GameState, by: Unit | Building): DamageKind {
+  if (isBuilding(by)) return 'physical';
+  if (by.kind === 'hero' || isPet(by)) return wardenOf(s.players[by.owner!].warden).deals ?? 'physical';
+  return isSoldier(by) ? 'true' : 'physical';
+}
+/** The share of a kind of damage that gets through someone's armor or magic resistance. Only wardens have any. */
+export function through(s: GameState, u: Unit, kind: DamageKind): number {
+  if (u.kind !== 'hero' || kind === 'true') return 1;
+  const p = s.players[u.owner!];
+  return getsThrough(kind === 'physical' ? armorOf(p) : resistOf(p));
+}
+/** The share of incoming damage that gets through everything but armor and magic resistance. */
+export function damageTaken(u: Unit): number {
+  return (u.buffs.armor ? 0.75 : 1) * (1 - power(u, 'tough')) * (1 + power(u, 'weak'));
 }
 export function speedOf(s: GameState, u: Unit): number {
   if (has(u, 'root') || has(u, 'stun')) return 0;
   const speed = u.order.kind === 'march' && u.order.wave && u.target === null ? WAVE.pace : statsOf(u).speed;
-  return speed * (1 + levelOf(s, u, 'boots') * 0.07) * (u.buffs.haste ? 1.25 : 1) * (1 + power(u, 'speed')) * (1 - power(u, 'slow'));
+  return speed * (1 + worn(s, u, 'speed')) * (u.buffs.haste ? 1.25 : 1) * (1 + power(u, 'speed')) * (1 - power(u, 'slow'));
 }
-const healingOf = (s: GameState, u: Unit) => HERO.regen + levelOf(s, u, 'vigor') * 3 + (u.buffs.ogre ? 15 : 0);
+const healingOf = (s: GameState, u: Unit) => HERO.regen + worn(s, u, 'heal') + (u.buffs.ogre ? 15 : 0);
 
 // ---------------------------------------------------------------- commands
 
@@ -461,10 +499,26 @@ export function atShop(s: GameState, player: number): boolean {
 export function buyProblem(s: GameState, player: number, item: ItemKind): string | null {
   const p = s.players[player];
   if (!atShop(s, player)) return 'Return to your fountain to buy from the shop';
-  if (itemOf(p, item) >= itemMost(item)) return item === 'kit' ? `You can carry ${TOWER_KIT.stack} tower kits at most` : 'Already at the highest level';
-  if (!itemOf(p, item) && !p.items.includes(null)) return 'Your inventory is full';
+  if (item === 'kit') return p.kits >= TOWER_KIT.stack ? `You can carry ${TOWER_KIT.stack} tower kits at most` : null;
+  if (itemOf(p, item) >= GEAR_MAX) return 'Already at the highest level';
   return null;
 }
+
+/** What buying this takes off, if something else is worn in its place, and what comes back for it. */
+export function replacedBy(p: Player, item: ItemKind): { slot: BodySlot; kind: GearKind; level: number; back: Stock } | null {
+  if (item === 'kit') return null;
+  const { slot } = GEAR[item];
+  const g = p.gear[slot];
+  return g && g.kind !== item ? { slot, ...g, back: tradeIn(g.kind, g.level) } : null;
+}
+
+/** Whoever falls gets nothing more out of what they drank. It still fills up again. */
+function spill(p: Player) {
+  for (let i = 0; i < POTIONS.length; i++) p.potions[i] = Math.min(p.potions[i], POTIONS[i].refill - POTIONS[i].seconds);
+}
+
+/** Whether a potion is at work. */
+export const drinking = (p: Player, i: number) => p.potions[i] > POTIONS[i].refill - POTIONS[i].seconds;
 
 /** Why a player can't use a tower kit on this building now, or null. */
 export function kitProblem(s: GameState, player: number, b: Building | undefined): string | null {
@@ -617,21 +671,25 @@ function apply(s: GameState, c: Command) {
       }
       return;
     }
-    case 'swap': {
-      const inside = (i: number) => Number.isInteger(i) && i >= 0 && i < BAG;
-      if (inside(c.from) && inside(c.to)) [p.items[c.from], p.items[c.to]] = [p.items[c.to], p.items[c.from]];
+    case 'drink': {
+      if (!POTIONS[c.potion]) return;
+      const { kind, name, refill } = POTIONS[c.potion];
+      if (!isAlive(hero)) return refuse('You have to return to life first');
+      if (p.potions[c.potion] > 0) return refuse(`The ${name.toLowerCase()} fills up again in ${Math.ceil(p.potions[c.potion])} seconds`);
+      if (kind === 'health' ? hero.hp >= hero.maxHp : p.mana >= HERO.mana) return refuse(`Your ${kind} is full`);
+      p.potions[c.potion] = refill;
+      s.events.push({ type: 'drank', player: p.id, potion: c.potion });
       return;
     }
     case 'use': {
-      const it = p.items[c.slot];
-      if (it?.kind !== 'kit') return;
+      if (!p.kits) return;
       const b = buildingById(s, c.target);
       const problem = kitProblem(s, p.id, b);
       if (problem) return refuse(problem);
       const before = maxHpOf(b!);
       b!.level++;
       b!.hp += maxHpOf(b!) - before;
-      if (--it.count <= 0) p.items[c.slot] = null;
+      p.kits--;
       s.events.push({ type: 'fitted', player: p.id, id: b!.id, level: b!.level, x: b!.x, z: b!.z });
       return;
     }
@@ -639,17 +697,22 @@ function apply(s: GameState, c: Command) {
       if (!ITEM_KINDS.includes(c.item)) return;
       const problem = buyProblem(s, p.id, c.item);
       if (problem) return refuse(problem);
-      const have = itemOf(p, c.item);
+      const count = itemOf(p, c.item) + 1;
       if (c.item === 'kit') {
         if (s.gems[p.team] < TOWER_KIT.gems) return refuse('Not enough gems. The boss at the center drops them');
         s.gems[p.team] -= TOWER_KIT.gems;
-      } else if (!pay(upgradeCost(c.item, have))) return;
-      if (have) p.items.find((it) => it?.kind === c.item)!.count++;
-      else p.items[p.items.indexOf(null)] = { kind: c.item, count: 1 };
-      s.events.push({ type: 'bought', player: p.id, item: c.item, count: have + 1 });
+        p.kits++;
+      } else {
+        // What comes back for the old one is not there to pay with.
+        const old = replacedBy(p, c.item);
+        if (!pay(gearCost(c.item, count - 1))) return;
+        if (old) for (const r of RESOURCES) { s.stock[p.team][r] += old.back[r]; p.spent[r] -= old.back[r]; }
+        p.gear[GEAR[c.item].slot] = { kind: c.item, level: count };
+      }
+      s.events.push({ type: 'bought', player: p.id, item: c.item, count });
       const gain = heroMaxHp(p) - hero.maxHp;
       hero.maxHp += gain;
-      if (isAlive(hero)) hero.hp += gain;
+      if (isAlive(hero)) hero.hp = Math.max(1, hero.hp + gain);
       return;
     }
     case 'learn': {
@@ -809,12 +872,19 @@ export function step(s: GameState, commands: Command[] = []) {
   }
   for (const p of s.players) {
     for (const k of SLOTS) p.cooldowns[k] = Math.max(0, p.cooldowns[k] - DT);
+    for (let i = 0; i < p.potions.length; i++) p.potions[i] = Math.max(0, p.potions[i] - DT);
     if (p.busy) runBites(s, p);
     if (p.busy && (p.busy.left -= DT) <= 1e-9) p.busy = null;
     const h = heroOf(s, p.id);
-    if (!isAlive(h)) { p.busy = p.next = h.swing = null; continue; }
+    if (!isAlive(h)) { p.busy = p.next = h.swing = null; spill(p); continue; }
     const share = inFountain(p.team, h) ? FOUNTAIN.heal * HERO.mana : 0;
     p.mana = Math.min(HERO.mana, p.mana + (HERO.manaRegen + share) * DT);
+    for (let i = 0; i < POTIONS.length; i++) {
+      if (!drinking(p, i)) continue;
+      const { kind, share: part, seconds } = POTIONS[i];
+      if (kind === 'health') mend(h, (h.maxHp * part * DT) / seconds);
+      else p.mana = Math.min(HERO.mana, p.mana + (HERO.mana * part * DT) / seconds);
+    }
   }
   sendBuilders(s);
   for (const b of s.buildings) if (b.claim !== null) runClaim(s, b);
@@ -1230,7 +1300,8 @@ function land(s: GameState, u: Unit, target: Unit | Building) {
   // The wind takes an arrow out of the air.
   const ranged = u.warden ? fromAfar(u.warden) : st.range > 5;
   if (ranged && !isBuilding(target) && galeAt(s, u.team, target)) { u.revealed = REVEAL_SECONDS; return; }
-  strike(s, u, target, damageOf(s, u) * counter(u.kind, target.kind) * far * (isBuilding(target) ? KNACKS[u.kind]?.siege ?? 1 : 1), ranged, power(u, 'leech'));
+  const edge = u.warden ? takeEdge(u) : 0;
+  strike(s, u, target, (damageOf(s, u) * far + edge) * counter(u.kind, target.kind) * (isBuilding(target) ? KNACKS[u.kind]?.siege ?? 1 : 1), ranged, power(u, 'leech'));
   if (KNACKS[u.kind]) knack(s, u, target, ranged);
   if (w && w.embers && !isBuilding(target)) ember(s, u, target);
 }
@@ -1275,12 +1346,12 @@ function runAura(s: GameState, u: Unit) {
 const AURA_EVERY = TICK_RATE / 2;
 const AURA_LASTS = 0.75;
 
-export function strike(s: GameState, by: Unit | Building, target: Unit | Building, damage: number, ranged: boolean, drain = 0) {
+export function strike(s: GameState, by: Unit | Building, target: Unit | Building, damage: number, ranged: boolean, drain = 0, kind = dealsOf(s, by)) {
   if (!isBuilding(by)) {
     by.revealed = REVEAL_SECONDS;
     delete by.fx.hidden;
   }
-  blow(by, target, damage * (isBuilding(target) ? 1 : damageTaken(s, target) * fromBehind(by, target) * (ranged ? 1 - (KNACKS[target.kind]?.wards ?? 0) : 1)), drain);
+  blow(by, target, damage * (isBuilding(target) ? 1 : damageTaken(target) * through(s, target, kind) * fromBehind(by, target) * (ranged ? 1 - (KNACKS[target.kind]?.wards ?? 0) : 1)), drain);
   s.events.push({ type: 'hit', target: target.id, by: by.id, ranged });
 }
 

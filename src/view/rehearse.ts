@@ -7,6 +7,7 @@ import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type 
 import type { Point, Team } from '../sim/map';
 import { give } from '../sim/spells';
 import { SLOTS, WARDEN_IDS } from '../sim/wardens';
+import { buildAhead } from './buildings';
 import { SceneView, type Ground } from './scene';
 import { TeamSight } from './sight';
 
@@ -95,6 +96,7 @@ export class Rehearsal {
 
   /** Does a little more. Call it before the real picture is drawn, because that covers it up. False once all is done. */
   next(): boolean {
+    buildAhead(1);
     const { s, view, renderer } = this;
     if (s.tick >= ENDS) {
       if (this.drawing) { this.stop(); return false; }

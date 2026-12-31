@@ -3,7 +3,7 @@ import { isGameState } from '../src/net/check';
 import { TICK_RATE } from '../src/sim/balance';
 import { botCommands } from '../src/sim/bot';
 import { addUnit, createGame, heroOf, isAlive, step, strike, type Command, type GameState, type Unit } from '../src/sim/game';
-import { EVERYTHING, useIdeas } from '../src/sim/ideas';
+import { EVERYTHING, NATURE, useIdeas } from '../src/sim/ideas';
 import { FOUNTAINS, dist } from '../src/sim/map';
 import { has } from '../src/sim/spells';
 import { WARDENS, WARDEN_IDS, fromAfar, type Ability, type Slot, type WardenId } from '../src/sim/wardens';
@@ -28,7 +28,8 @@ const refused = (s: GameState) => s.events.find((e) => e.type === 'refused');
 const lost = (u: Unit, f: () => void) => { const was = u.hp; f(); return was - u.hp; };
 const soldier = (s: GameState, at: { x: number; z: number }) => { const u = addUnit(s, 'footman', 'evil', 1, at); u.cooldown = 99; return u; };
 
-beforeEach(() => useIdeas(EVERYTHING));
+// Armor and kinds of damage have tests of their own, in scaling.test.ts. Without them the numbers here are the plain ones.
+beforeEach(() => useIdeas(EVERYTHING.filter((i) => i !== NATURE)));
 afterEach(() => useIdeas([]));
 
 describe('ideas', () => {

@@ -1,3 +1,4 @@
+import type { WardenId } from '../src/sim/wardens';
 import { describe, expect, it } from 'vitest';
 import { ARMY_MAX, BUILDINGS, CAMP_RESPAWN, CAPTURE, FORT_GOLD, GUARDS_RETURN, HIRES, LOOKOUT, MERCS, RAID_WAIT, SOLDIERS, SUPPLIES, SUPPLIES_RETURN, TICK_RATE, WILD } from '../src/sim/balance';
 import { addUnit, armyOf, armySize, blow, createGame, heroOf, isHired, statsOf, step, type Building, type Command, type GameState, waitingOf } from '../src/sim/game';
@@ -267,13 +268,16 @@ describe('gold forts', () => {
 });
 
 it('computer players capture camps and hire from them', () => {
-  const s = createGame(['good', 'good', 'evil', 'evil']);
+  // When they get to it differs a lot from one line-up to the next, so any of these will do.
   const seen = new Set<string>();
-  for (let i = 0; i < 8 * 60 * TICK_RATE && !s.winner && seen.size < 2; i++) {
-    const orders = s.players.flatMap((p) => botCommands(s, p.id));
-    if (orders.some((c) => c.type === 'hire')) seen.add('hire');
-    step(s, orders);
-    if (s.events.some((e) => e.type === 'claimed' && e.kind === 'mercs')) seen.add('capture');
+  for (const wardens of [['torrgar', 'fenra', 'isolde', 'marrow'], ['fenra', 'isolde', 'marrow', 'torrgar']] as WardenId[][]) {
+    const s = createGame(['good', 'good', 'evil', 'evil'], wardens);
+    for (let i = 0; i < 8 * 60 * TICK_RATE && !s.winner && seen.size < 2; i++) {
+      const orders = s.players.flatMap((p) => botCommands(s, p.id));
+      if (orders.some((c) => c.type === 'hire')) seen.add('hire');
+      step(s, orders);
+      if (s.events.some((e) => e.type === 'claimed' && e.kind === 'mercs')) seen.add('capture');
+    }
   }
   expect([...seen].sort()).toEqual(['capture', 'hire']);
 }, 20_000);

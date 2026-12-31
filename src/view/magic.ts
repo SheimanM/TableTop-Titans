@@ -269,7 +269,7 @@ export class Magic {
   }
 
   /** Light that rises from someone's feet: a heal, a shield or a surge of strength. */
-  private rise(at: Point, color: number) {
+  rise(at: Point, color: number) {
     const paint = glass(color, 0.8);
     const mesh = new THREE.Mesh(new THREE.TorusGeometry(2.3, 0.22, 6, 28).rotateX(Math.PI / 2), paint);
     this.flash(mesh, 0.7, (t) => {

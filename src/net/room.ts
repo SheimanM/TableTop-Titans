@@ -6,7 +6,7 @@
 // Nothing here knows how messages travel. peer.ts connects the links. check.ts decides what is
 // let in: either side may be a stranger with a changed copy of the game.
 
-import { FIRST_MERCS, draftMercs, isLoadout, type MercKind } from '../sim/balance';
+import { BODY, FIRST_MERCS, GEAR_KINDS, draftMercs, isLoadout, type MercKind } from '../sim/balance';
 import { botCommands, type Skill } from '../sim/bot';
 import { TEAM_SIZES, createGame, sidesOf, step, type Command, type GameState, type TeamSize } from '../sim/game';
 import type { Team } from '../sim/map';
@@ -60,7 +60,7 @@ type ToGuest =
   | { t: 'no'; why: string };
 
 /** Raise this whenever the rules or messages change. Two versions can't play one match. */
-export const VERSION = 26;
+export const VERSION = 29;
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest
@@ -87,7 +87,7 @@ export function checksum(s: GameState): number {
   for (const b of s.buildings) { add(b.id); add(b.hp); add(b.built); add(b.level); }
   for (const t of ['good', 'evil'] as const) { add(s.stock[t].food); add(s.stock[t].wood); add(s.stock[t].gold); add(s.gems[t]); }
   add(s.bosses);
-  for (const p of s.players) { add(p.xp); add(p.mana); for (const it of p.items) add(it ? it.count : 0); }
+  for (const p of s.players) { add(p.xp); add(p.mana); for (const k of BODY) { const g = p.gear[k]; add(g ? GEAR_KINDS.indexOf(g.kind) * 10 + g.level : 0); } for (const left of p.potions) add(left); add(p.kits); }
   for (const m of [...s.shots, ...s.zones]) { add(m.id); add(m.x); add(m.z); add(m.left); add(m.wait); }
   return h >>> 0;
 }

@@ -147,7 +147,7 @@ export class Menu {
       // The bars compare with the strongest of all wardens.
       const bar = (label: string, v: number, most: number) => `<span>${label}</span><div class="xp"><i style="transform:scaleX(${(v / most).toFixed(2)})"></i></div>`;
       this.el.querySelector('.about')!.innerHTML = `
-        ${w ? `<div class="who"><img alt="" src="${portrait(shown!)}"><div><h2>${esc(w.name)}</h2><div>${esc(w.title)}</div><div class="soft">${w.role}, ${fromAfar(shown!) ? 'fights from afar. Has Flak, so abilities and attacks can hit what flies' : 'fights up close'}</div></div></div>
+        ${w ? `<div class="who"><img alt="" src="${portrait(shown!)}"><div><h2>${esc(w.name)}</h2><div>${esc(w.title)}</div><div class="soft">${w.class ? `${w.class} damage` : ''}. ${w.role}, ${fromAfar(shown!) ? 'fights from afar. Has Flak, so abilities and attacks can hit what flies' : 'fights up close'}</div></div></div>
         <p>${esc(w.about)}.</p>
         <div class="bars">${bar('Health', w.hp, 760)}${bar('Attack', w.damage / w.attackEvery, 60)}${bar('Reach', w.range, 13.5)}</div>
         <dl>${SLOTS.map((k) => { const a = w.abilities[k]; return `<dt><kbd>${k.toUpperCase()}</kbd></dt><dd><strong>${esc(a.name)}</strong> ${esc(a.about)}.<div class="soft">${esc(abilityFacts(a))}</div></dd>`; }).join('')}</dl>`

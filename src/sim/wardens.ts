@@ -2,6 +2,8 @@
 // Everything here is plain data. spells.ts turns it into rules, so a new warden needs no new code.
 // Lists hold one number per rank.
 
+import type { DamageKind, Might } from './scaling';
+
 export type Slot = 'q' | 'w' | 'e' | 'r';
 export const SLOTS: readonly Slot[] = ['q', 'w', 'e', 'r'];
 export const SPELL_RANKS = 4;
@@ -13,14 +15,21 @@ export const FX = [
   'stun', 'root', 'silence', 'slow', 'weak', 'burn', 'doom', // harmful
   'speed', 'rage', 'frenzy', 'tough', 'shield', 'regen', 'leech', 'hidden', 'immune', // helpful
   'blight', 'tie', 'thawed', 'marked', 'ember', 'rime', 'gale', 'plate', 'honed', // from ideas.ts
+  'primed', 'flame', 'edge', // more attack damage, more for each attack, and more for the next hit
   'life', // summoned creatures: how long they stay
 ] as const;
 export type FxKind = (typeof FX)[number];
 export type Ranks = readonly [number, number, number, number];
 
+/** Shares of a warden's bonus attack damage and of their ability power. scaling.ts has them all. */
+export interface Scale { ad?: number; ap?: number }
 /** What happens to an enemy. */
 export interface Hit {
   damage?: Ranks;
+  /** On top of `damage`. */
+  scale?: Scale;
+  /** The kind of damage, burning included. */
+  deals?: DamageKind;
   /** Share of the target's full health, on top. */
   share?: number;
   /** Share of the health the target is missing, on top. */
@@ -34,7 +43,7 @@ export interface Hit {
   /** The target takes this share more damage. */
   weak?: { by: number; seconds: number };
   /** Damage each second. */
-  burn?: { each: Ranks; seconds: number };
+  burn?: { each: Ranks; seconds: number; scale?: Scale };
   /** The damage comes this many seconds later, as a bolt out of a cloud that follows them until then. */
   dooms?: number;
   /** Units of distance away from the caster, or towards them when negative. */
@@ -59,6 +68,14 @@ export interface Hit {
 /** What happens to the caster or a friend. Everything but the heal lasts `seconds`. */
 export interface Boost {
   seconds: number;
+  /** Instead of `seconds`, when it lasts longer with each rank. */
+  lasts?: Ranks;
+  /** Bonus attack damage, which makes abilities stronger just as that of items does. */
+  might?: Ranks;
+  /** Damage on top of every attack. */
+  each?: Ranks;
+  /** Damage on top of the next attack or ability, for the first enemy it hits. That has to be within so many seconds. */
+  next?: { damage: Ranks; seconds: number };
   heal?: Ranks;
   shield?: Ranks;
   regen?: Ranks;
@@ -105,7 +122,10 @@ export interface Ability {
   takes: number;
   about: string;
   color: number;
+  /** At the first rank. See manaOf(). */
   mana: number;
+  /** So much less mana for each rank after the first. */
+  cheaper?: number;
   cooldown: Ranks;
   /** Seconds the caster stands still before an `arc`, `line` or `nova` strikes, a `shot` leaves or a dash that ends in a `nova` sets off. */
   windup?: number;
@@ -143,6 +163,8 @@ export interface Ability {
   summon?: { kind: PetKind; count: Ranks; seconds: number };
   /** Paid in health. */
   health?: number;
+  /** What makes its healing, its shield or armor and the attacks of its creatures stronger. */
+  scales?: { heal?: Scale; shield?: Scale; /** Each second. */ regen?: Scale; pets?: Scale; each?: Scale; next?: Scale };
   /** Said after the other facts. */
   extra?: string;
   /** The area waits, unseen by enemies, for the first of them to step on it. */
@@ -192,7 +214,15 @@ export interface Warden {
   /** Share of extra damage to those who face away. */
   backstab?: number;
   /** Every third hit erupts, for this much and this much more per level. */
-  embers?: { base: number; each: number; radius: number };
+  embers?: { base: number; each: number; radius: number; scale?: Scale };
+  /** The kind of damage they are about, and the kind their attacks do. */
+  class?: 'Physical' | 'Magical' | 'Hybrid';
+  deals?: DamageKind;
+  /** Lessen physical and magical damage. */
+  armor?: number;
+  resist?: number;
+  /** Share of ability power that each attack does on top. */
+  spirit?: number;
   abilities: Record<Slot, Ability>;
 }
 
@@ -495,6 +525,8 @@ export function draft(chosen: ReadonlyArray<WardenId | null>, random = Math.rand
   return chosen.map((id) => id ?? free.splice(Math.floor(random() * free.length), 1)[0]);
 }
 export const wardenOf = (id: WardenId): Warden => WARDENS[id];
+/** What an ability costs at a rank. */
+export const manaOf = (a: Ability, rank: number) => a.mana - (a.cheaper ?? 0) * (Math.max(1, rank) - 1);
 
 /** How much of the time between two attacks goes into the swing, and into coming back from it. Who shoots or throws is free to walk once it has left them. */
 export const SWING = { before: 0.4, after: 0.25 };
@@ -524,14 +556,23 @@ export const PETS = {
 export const PET_GROWTH = 1 / 3;
 
 const list = (v: readonly number[], unit = '') => (new Set(v).size === 1 ? `${v[0]}${unit}` : `${v.join(' / ')}${unit}`);
+const title = (v: string) => `${v[0].toUpperCase()}${v.slice(1)}`;
 const percent = (v: number) => `${Math.round(v * 100)}%`;
-const hitText = (h: Hit, every?: number): string[] => {
+/** Such as " (+80% bonus AD)", or with what someone has, " (+80% bonus AD, now 24)". */
+const shareText = (c: Scale | undefined, m?: Might) => {
+  if (!c) return '';
+  const parts = [...(c.ad ? [`+${percent(c.ad)} bonus AD`] : []), ...(c.ap ? [`+${percent(c.ap)} AP`] : [])].join(' ');
+  const now = m ? (c.ad ?? 0) * m.ad + (c.ap ?? 0) * m.ap : 0;
+  return parts && ` (${parts}${now ? `, now +${Math.round(now * 10) / 10}` : ''})`;
+};
+const hitText = (h: Hit, m?: Might, every?: number): string[] => {
   const out: string[] = [];
-  if (h.damage) out.push(`Damage ${list(h.damage)}${every ? ` every ${every} s` : ''}`);
-  if (h.share) out.push(`${percent(h.share)} of their full health`);
-  if (h.missing) out.push(`plus ${list(h.missing.map((m) => Math.round(m * 100)), '%')} of the health they are missing`);
+  const kind = h.deals ? `${title(h.deals)} damage` : 'Damage';
+  if (h.damage) out.push(`${kind} ${list(h.damage)}${shareText(h.scale, m)}${every ? ` every ${every} s` : ''}`);
+  if (h.share) out.push(`${h.deals ? `${title(h.deals)} damage, ` : ''}${percent(h.share)} of their full health${h.damage ? '' : shareText(h.scale, m)}`);
+  if (h.missing) out.push(`plus ${list(h.missing.map((v) => Math.round(v * 100)), '%')} of the health they are missing`);
   if (h.below) out.push(`kills below ${percent(h.below)} health`);
-  if (h.burn) out.push(`${list(h.burn.each)} more each second for ${h.burn.seconds} s`);
+  if (h.burn) out.push(`${list(h.burn.each)}${shareText(h.burn.scale, m)} more each second for ${h.burn.seconds} s`);
   if (h.stun) out.push(`stuns ${list(h.stun, ' s')}`);
   if (h.root) out.push(`roots ${list(h.root, ' s')}`);
   if (h.silence) out.push(`silences ${list(h.silence, ' s')}`);
@@ -541,34 +582,39 @@ const hitText = (h: Hit, every?: number): string[] => {
   if (h.drain) out.push(`heals you for ${percent(h.drain)} of it`);
   return out;
 };
-const boostText = (b: Boost): string[] => {
+const boostText = (b: Boost, c: Ability['scales'], m?: Might): string[] => {
   const out: string[] = [];
-  if (b.heal) out.push(`Heals ${list(b.heal)}`);
-  if (b.shield) out.push(`shield of ${list(b.shield)}`);
-  if (b.plate) out.push(`armor of ${list(b.plate.each)} that lasts until it is used up, ${b.plate.most} times that at most`);
-  if (b.regen) out.push(`heals ${list(b.regen)} each second`);
+  if (b.heal) out.push(`Heals ${list(b.heal)}${shareText(c?.heal, m)}`);
+  if (b.shield) out.push(`shield of ${list(b.shield)}${shareText(c?.shield, m)}`);
+  if (b.plate) out.push(`stone shell of ${list(b.plate.each)}${shareText(c?.shield, m)} that lasts until it is used up, ${b.plate.most} times that at most`);
+  if (b.regen) out.push(`heals ${list(b.regen)}${shareText(c?.regen, m)} each second`);
   if (b.tough) out.push(`${percent(b.tough)} less damage taken`);
   if (b.speed) out.push(`${percent(b.speed)} faster walking`);
+  if (b.might) out.push(`${list(b.might)} bonus AD`);
   if (b.rage) out.push(`${percent(b.rage)} harder attacks`);
   if (b.frenzy) out.push(`${percent(b.frenzy)} faster attacks`);
+  if (b.each) out.push(`each attack does ${list(b.each)}${shareText(c?.each, m)} more`);
   if (b.leech) out.push(`attacks heal you for ${percent(b.leech)}`);
   if (b.immune) out.push('can\'t be stunned, held or slowed');
-  if (b.seconds > 1 && !b.plate) out.push(`for ${b.seconds} s`);
+  if (b.lasts) out.push(`for ${list(b.lasts, ' s')}`);
+  else if (b.seconds > 1 && !b.plate) out.push(`for ${b.seconds} s`);
+  if (b.next) out.push(`your next attack or ability within ${b.next.seconds} s does ${list(b.next.damage)}${shareText(c?.next, m)} more to the first enemy it hits`);
   return out;
 };
-/** The numbers behind an ability, in words. */
-export function abilityFacts(a: Ability): string {
+/** The numbers behind an ability, in words. With what a warden's items bring, also what that adds now. */
+export function abilityFacts(a: Ability, m?: Might): string {
   const facts = [
     ...(a.shape?.kind === 'shot' && a.shape.fan ? [`${a.shape.fan.count} arrows`] : []),
-    ...(a.hit ? hitText(a.hit) : []), ...(a.zone?.hit ? hitText(a.zone.hit, a.zone.every) : []), ...(a.boost ? boostText(a.boost) : []),
-    ...(a.zone?.boost ? boostText(a.zone.boost) : []), ...(a.zone ? [`lasts ${a.zone.seconds} s`] : []),
+    ...(a.hit ? hitText(a.hit, m) : []), ...(a.zone?.hit ? hitText(a.zone.hit, m, a.zone.every) : []), ...(a.boost ? boostText(a.boost, a.scales, m) : []),
+    ...(a.zone?.boost ? boostText(a.zone.boost, a.scales, m) : []), ...(a.zone ? [`lasts ${a.zone.seconds} s`] : []),
     ...(a.dash ?? a.blink ? [`distance ${list((a.dash ?? a.blink)!)}`] : []),
     ...(a.pounce ? [`leaps up to ${a.pounce.reach} and stuns the one it lands on for ${a.pounce.holds} s`] : []),
-    ...(a.summon ? [`${list(a.summon.count)} for ${a.summon.seconds} s, stronger with each rank`] : []),
-    ...(a.extra ? [a.extra] : []),
+    ...(a.summon ? [`${list(a.summon.count)} for ${a.summon.seconds} s, stronger with each rank${a.scales?.pets ? `, and each of their attacks does more${shareText(a.scales.pets, m)}` : ''}`] : []),
+    ...(a.combo && a.combo.bash.hit.damage ? [`the bash does ${list(a.combo.bash.hit.damage)}${shareText(a.combo.bash.hit.scale, m)}`] : []),
+    ...(a.extra ? [`${a.extra}${a.eats ? shareText(a.scales?.heal, m) : ''}`] : []),
   ].join(', ');
   const how = a.kind === 'regular' ? 'Regular cast' : a.kind === 'instant' && RULES.standStill ? 'Instant, usable while walking' : '';
   const kind = how || `${a.kind[0].toUpperCase()}${a.kind.slice(1)}${a.kind === 'channeled' ? `, ${a.takes} s` : ''}`;
-  return `${kind}. ${facts[0].toUpperCase()}${facts.slice(1)}. ${a.mana} mana, ${list(a.cooldown, ' s')} wait`;
+  return `${kind}. ${facts[0].toUpperCase()}${facts.slice(1)}. ${list(([1, 2, 3, 4] as const).map((r) => manaOf(a, r)))} mana, ${list(a.cooldown, ' s')} wait`;
 }
 

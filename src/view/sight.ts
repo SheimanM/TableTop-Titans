@@ -9,7 +9,7 @@ import { SIGHT_SIZE, canSee, isWall, seesPoint, viewerSees, viewersOf } from '..
 export interface Remembered extends Point { id: number; kind: BuildingKind; team: Building['team']; owner: number | null; built: number; level: number; camp: number | null }
 
 /** Shared by every material that stands on the board, so they all gray out together. */
-const seenMap = { value: null as THREE.DataTexture | null };
+export const seenMap = { value: null as THREE.DataTexture | null };
 
 /** Make a material gray out where the team can't see. */
 export function fogged<T extends THREE.Material>(m: T): T {

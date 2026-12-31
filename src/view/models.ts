@@ -2,10 +2,11 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BUILDINGS, HERO, OGRE, SOLDIERS, type BuildingKind, type MercKind, type Resource, type SoldierKind } from '../sim/balance';
+import { HERO, OGRE, SOLDIERS, type BuildingKind, type MercKind, type Resource, type SoldierKind } from '../sim/balance';
 import type { Building, Unit } from '../sim/game';
 import type { NodeSpot, Team } from '../sim/map';
 import { PETS, type PetKind, type WardenId } from '../sim/wardens';
+import { buildingBody, buildingHeight, isBuilt } from './buildings';
 import { buildPet } from './figures';
 import { Pup } from './pack';
 import { fogged } from './sight';
@@ -53,7 +54,7 @@ export function part(
 const SHARED = new Set<THREE.BufferGeometry>(Object.values(G));
 /** Frees the shapes that belong to this model alone. Call it once the model is gone for good. */
 export const release = (root: THREE.Object3D) => root.traverse((o) => {
-  if (o instanceof THREE.Mesh && !SHARED.has(o.geometry)) o.geometry.dispose();
+  if (o instanceof THREE.Mesh && !SHARED.has(o.geometry) && !isBuilt(o.geometry)) o.geometry.dispose();
 });
 
 /** Paint that reads its color, shine and glow from the shape it is on, so that parts with different paints can be one shape. */
@@ -430,180 +431,13 @@ export function nodeModel(n: NodeSpot): { root: THREE.Group; full: THREE.Group; 
 
 export interface BuildingModel { root: THREE.Group; body: THREE.Group; bar: Bar; height: number }
 
-/** `holds` is what lies in a resource camp. */
-/** What tower kits add: iron bands and spikes with the first, then gold ones and crystals. */
-function fitted(body: THREE.Group, kind: 'tower' | 'wizard', level: number, evil: boolean) {
-  const iron = mat(0x59616c, { metalness: 0.55, roughness: 0.45 });
-  const best = level > 1 ? mat(0xe8b23a, { metalness: 0.5, roughness: 0.4 }) : iron;
-  const gem = mat(GEM_COLOR, { emissive: GEM_COLOR, emissiveIntensity: 0.8 });
-  const [foot, top, wide] = kind === 'tower' ? [2.35, 6.2, 1.62] : [2.55, 7.1, 1.75];
-  part(body, 'tube', best, [foot - 0.35, 0.5, foot - 0.35], [0, 1.7, 0]);
-  part(body, 'tube', best, [wide, 0.45, wide], [0, top, 0]);
-  for (let i = 0; i < 4; i++) {
-    const a = Math.PI / 4 + (i * Math.PI) / 2;
-    const [x, z] = [Math.cos(a), Math.sin(a)];
-    // Buttresses, with a spike on each.
-    part(body, 'box', iron, [0.7, 3.4, 0.7], [x * foot, 1.7, z * foot], [z * 0.12, -a, -x * 0.12]);
-    part(body, 'cone', best, [0.42, evil ? 1.8 : 1.2, 0.42], [x * foot, evil ? 4.1 : 3.8, z * foot]);
-    if (level > 1) part(body, 'rock', gem, [0.42, 0.72, 0.42], [x * (wide + 0.35), top + 0.1, z * (wide + 0.35)]);
-  }
-}
-
+/** `holds` is what lies in a resource camp. The shapes are in buildings.ts. */
 export function buildingModel(kind: BuildingKind, team: Building['team'], holds: Resource | null = null, level = 0): BuildingModel {
   const root = new THREE.Group();
   const body = new THREE.Group();
-  const evil = team === 'evil';
-  const stone = mat(evil ? 0x4b4048 : 0xcfc8b8);
-  const dark = mat(evil ? 0x3a3138 : 0xa9a294);
-  const free = team === 'neutral';
-  const roof = mat(free ? 0x8d8779 : TEAM_COLOR[team]);
-  const wood = mat(evil ? 0x4d3a30 : 0x8a6440);
-  const glowColor = evil ? 0xff5a3a : 0xffe9a0;
-  const glow = mat(glowColor, { emissive: glowColor, emissiveIntensity: 0.9 });
-  let height = 6;
-  if (kind === 'keep') {
-    const r = 6;
-    part(body, 'tube', dark, [r, 0.8, r], [0, 0.4, 0]);
-    part(body, 'body', stone, [r * 0.55, 6, r * 0.55], [0, 3.6, 0]);
-    part(body, 'cone', roof, [r * 0.55, 3.6, r * 0.55], [0, 8.4, 0]);
-    for (let i = 0; i < 4; i++) {
-      const a = Math.PI / 4 + (i * Math.PI) / 2;
-      const x = Math.cos(a) * r * 0.72;
-      const z = Math.sin(a) * r * 0.72;
-      part(body, 'tube', stone, [0.9, 4, 0.9], [x, 2.4, z]);
-      part(body, 'cone', roof, [1.2, evil ? 3 : 1.8, 1.2], [x, evil ? 5.9 : 5.3, z]);
-    }
-    part(body, 'ball', glow, [0.6, 0.6, 0.6], [0, 10.7, 0]);
-    height = 17;
-  } else if (kind === 'tower') {
-    part(body, 'tube', dark, [2.6, 0.7, 2.6], [0, 0.35, 0]);
-    part(body, 'body', stone, [2, 6.4, 2], [0, 3.6, 0]);
-    part(body, 'tube', dark, [2, 0.9, 2], [0, 7, 0]);
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      part(body, 'box', stone, [0.7, 0.9, 0.7], [Math.cos(a) * 1.6, 7.8, Math.sin(a) * 1.6], [0, -a, 0]);
-    }
-    part(body, 'cone', roof, [1.4, evil ? 3 : 2, 1.4], [0, evil ? 9.6 : 9.2, 0]);
-    part(body, 'ball', glow, [0.45, 0.45, 0.45], [0, evil ? 11.2 : 10.4, 0]);
-    height = 12.4;
-  } else if (kind === 'wizard') {
-    // An open platform, with the wizard standing on top.
-    const robe = mat(evil ? 0x5a1f3a : 0x3a3f9a);
-    part(body, 'tube', dark, [3, 0.8, 3], [0, 0.4, 0]);
-    part(body, 'body', stone, [2.1, 7.4, 2.1], [0, 4.2, 0]);
-    part(body, 'tube', roof, [1.75, 0.5, 1.75], [0, 5.6, 0]);
-    part(body, 'tube', dark, [2.5, 0.6, 2.5], [0, 8.1, 0]);
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2;
-      part(body, 'cone', evil ? dark : stone, [0.35, evil ? 1.7 : 1, 0.35], [Math.cos(a) * 2.2, evil ? 9.2 : 8.9, Math.sin(a) * 2.2]);
-    }
-    // An unclaimed tower only has its crystal. The wizard arrives with whoever claims it.
-    if (free) part(body, 'rock', glow, [0.9, 1.5, 0.9], [0, 10.2, 0]);
-    else {
-      part(body, 'body', robe, [1, 2.4, 1], [0, 9.6, 0]);
-      part(body, 'ball', mat(evil ? 0x8aa06a : 0xe2b48c), [0.5, 0.5, 0.5], [0, 11.1, 0]);
-      part(body, 'cone', mat(0xf0ece0), [0.36, 0.9, 0.3], [0, 10.6, 0.4], [Math.PI, 0, 0]);
-      part(body, 'tube', robe, [1, 0.12, 1], [0, 11.45, 0]);
-      part(body, 'cone', robe, [0.62, 1.7, 0.62], [0, 12.3, 0]);
-      part(body, 'tube', wood, [0.1, 3.6, 0.1], [1.15, 10.3, 0.4]);
-      part(body, 'ball', glow, [0.5, 0.5, 0.5], [1.15, 12.4, 0.4]);
-    }
-    height = 14.6;
-  } else if (kind === 'mercs' || kind === 'raiders') {
-    // Tents around a fire, under the flag of whoever holds the camp.
-    const hide = mat(kind === 'mercs' ? 0xb08a5a : 0x7a3f30);
-    const flag = free ? mat(0xd8cbb4) : roof;
-    part(body, 'tube', mat(0x6b5a44), [3, 0.16, 3], [0, 0.08, 0]);
-    for (const [x, z, s, a] of kind === 'mercs' ? [[-1.2, -0.9, 1.5, 0.5], [1.5, -0.8, 1.15, 2.1]] : [[0, -1.2, 1.5, 0], [-1.9, 0.5, 0.9, 1.9], [1.9, 0.5, 0.9, 1]]) {
-      part(body, 'cone', hide, [s, s * 2, s], [x, s, z], [0, a, 0]);
-      part(body, 'cone', flag, [s * 0.42, s * 0.8, s * 0.42], [x, s * 1.64, z], [0, a, 0]);
-      for (const t of [0, 2.1, 4.2]) part(body, 'tube', wood, [0.07, 0.9, 0.07], [x + Math.cos(t) * 0.14, s * 2.15, z + Math.sin(t) * 0.14], [Math.sin(t) * 0.35, 0, -Math.cos(t) * 0.35]);
-    }
-    part(body, 'ball', mat(0xff8a3a, { emissive: 0xff6a1a, emissiveIntensity: 1 }), [0.4, 0.55, 0.4], [0.1, 0.45, 1.5]);
-    for (const a of [0.3, 1.8]) part(body, 'tube', wood, [0.14, 1.6, 0.14], [0.1, 0.25, 1.5], [Math.PI / 2, 0, a]);
-    part(body, 'tube', wood, [0.12, 6.4, 0.12], [kind === 'mercs' ? 0.3 : 0, 3.2, -0.2]);
-    if (kind === 'mercs') {
-      part(body, 'box', flag, [1.9, 1.2, 0.08], [1.3, 5.6, -0.2]);
-      part(body, 'ball', mat(RES_COLOR.gold, { metalness: 0.5, roughness: 0.35 }), [0.34, 0.34, 0.1], [1.3, 5.6, -0.15]);
-      part(body, 'box', wood, [1.2, 0.7, 0.8], [2, 0.5, 1.4]);
-    } else {
-      // Horns and crossed blades instead of a coin.
-      const bone = mat(0xe8dcc0);
-      part(body, 'ball', bone, [0.5, 0.5, 0.45], [0, 6.2, -0.1]);
-      for (const side of [-1, 1]) {
-        part(body, 'cone', bone, [0.18, 1.3, 0.18], [side * 0.85, 6.6, -0.1], [0, 0, -side * 0.9]);
-        part(body, 'box', flag, [0.55, 2, 0.08], [side * 0.45, 4.7, 0], [0, 0, side * 0.12]);
-      }
-    }
-    height = 7.6;
-  } else if (kind === 'supplies') {
-    // An open shed with its goods piled in front. They are gone once a team has been paid.
-    const flag = free ? mat(0xd8cbb4) : roof;
-    const goods = mat(RES_COLOR[holds ?? 'food'], holds === 'gold' ? { metalness: 0.5, roughness: 0.35, emissive: 0x7a5200, emissiveIntensity: 0.5 } : {});
-    part(body, 'tube', mat(0x6b5a44), [3, 0.16, 3], [0, 0.08, 0]);
-    for (const x of [-1, 1]) for (const z of [-2.1, -0.3]) part(body, 'tube', wood, [0.15, z < -1 ? 2.6 : 3.2, 0.15], [x * 1.8, z < -1 ? 1.3 : 1.6, z]);
-    part(body, 'box', flag, [4.4, 0.2, 2.8], [0, 3.05, -1.2], [-0.3, 0, 0]);
-    part(body, 'box', wood, [3.6, 1.6, 0.15], [0, 0.9, -2.1]);
-    part(body, 'tube', wood, [0.12, 6.4, 0.12], [2.3, 3.2, 0.4]);
-    part(body, 'box', flag, [0.08, 1.2, 1.9], [2.3, 5.6, 1.4]);
-    part(body, 'ball', goods, [0.1, 0.4, 0.4], [2.36, 5.6, 1.4]);
-    for (const [x, z] of [[-1.3, -1.2], [0, -1.3], [1.2, -1.1]]) part(body, 'box', wood, [1, 0.8, 0.9], [x, 0.55, z]);
-    if (free) {
-      if (holds === 'wood') for (const [x, y] of [[-0.9, 0.5], [0, 0.5], [0.9, 0.5], [-0.45, 1.2], [0.45, 1.2], [0, 1.9]]) part(body, 'tube', goods, [0.42, 2.4, 0.42], [x, y, 1.1], [Math.PI / 2, 0, 0]);
-      else for (let i = 0; i < 11; i++) {
-        const ring = i < 6 ? 0 : i < 10 ? 1 : 2;
-        const a = i * 1.1 + ring;
-        const r = [1.05, 0.6, 0][ring];
-        part(body, holds === 'gold' ? 'rock' : 'ball', goods, [0.52, 0.5, 0.52], [Math.cos(a) * r, 0.5 + ring * 0.65, 1.1 + Math.sin(a) * r]);
-      }
-    }
-    height = 7.6;
-  } else if (kind === 'guardhouse') {
-    const timber = mat(evil ? 0x5d463c : 0x7b5836);
-    const flag = free ? mat(0xd8cbb4) : roof;
-    part(body, 'tube', dark, [3.2, 0.5, 3.2], [0, 0.25, 0]);
-    part(body, 'box', stone, [4, 2.6, 4], [0, 1.6, 0]);
-    part(body, 'box', timber, [4.6, 2, 4.6], [0, 3.8, 0]);
-    part(body, 'cone', flag, [3.9, 2.4, 3.9], [0, 6, 0]);
-    for (const x of [-1, 1]) for (const z of [-1, 1]) part(body, 'tube', timber, [0.26, 5.2, 0.26], [x * 2.1, 2.7, z * 2.1]);
-    for (const a of [0, 1, 2, 3]) {
-      const [x, z] = [Math.sin((a * Math.PI) / 2), Math.cos((a * Math.PI) / 2)];
-      part(body, 'box', glow, [0.7, 0.7, 0.7], [x * 2.05, 3.9, z * 2.05]);
-      part(body, 'box', a % 2 ? stone : timber, [a % 2 ? 0.4 : 1.4, 1.9, a % 2 ? 1.4 : 0.4], [x * 1.95, 1.4, z * 1.95]);
-    }
-    part(body, 'tube', timber, [0.13, 3.4, 0.13], [0, 8.4, 0]);
-    part(body, 'box', flag, [2.2, 1.3, 0.08], [1.15, 9.3, 0]);
-    part(body, 'ball', mat(RES_COLOR.gold, { metalness: 0.5, roughness: 0.35 }), [0.38, 0.38, 0.1], [1.15, 9.3, 0]);
-    height = 10.6;
-  } else if (kind === 'barracks') {
-    part(body, 'box', dark, [7.4, 0.6, 6.4], [0, 0.3, 0]);
-    part(body, 'box', stone, [6.4, 3, 5.2], [0, 2, 0]);
-    for (const side of [-1, 1]) part(body, 'box', roof, [4.2, 0.4, 6], [side * 1.7, 4.3, 0], [0, 0, -side * 0.62]);
-    part(body, 'box', wood, [1.6, 2.1, 0.3], [0, 1.6, 2.65]);
-    part(body, 'tube', wood, [0.12, 4.5, 0.12], [3, 5, 2.4]);
-    part(body, 'box', roof, [0.1, 1.2, 1.8], [3, 6.5, 1.4]);
-    height = 8;
-  } else if (kind === 'workshop') {
-    part(body, 'box', dark, [7.4, 0.6, 6.4], [0, 0.3, 0]);
-    part(body, 'box', wood, [5.8, 2.8, 4.6], [-0.4, 1.9, -0.4]);
-    part(body, 'box', roof, [6.6, 0.4, 5.6], [-0.4, 3.7, -0.4], [0.18, 0, 0]);
-    part(body, 'tube', stone, [0.75, 4.6, 0.75], [2.4, 3, -1.8]);
-    part(body, 'ball', glow, [0.5, 0.35, 0.5], [2.4, 5.4, -1.8]);
-    part(body, 'tube', wood, [1.3, 0.3, 1.3], [2.9, 1.7, 2.6], [Math.PI / 2, 0, 0.3]);
-    height = 7.4;
-  } else {
-    part(body, 'tube', dark, [3.2, 0.5, 3.2], [0, 0.25, 0]);
-    part(body, 'box', wood, [4, 2.2, 3.2], [0, 1.5, -0.3]);
-    for (const side of [-1, 1]) part(body, 'box', roof, [2.7, 0.3, 3.8], [side * 1.05, 3.1, -0.3], [0, 0, -side * 0.6]);
-    part(body, 'ball', mat(RES_COLOR.food), [0.5, 0.5, 0.5], [-1.4, 0.8, 1.9]);
-    part(body, 'tube', mat(RES_COLOR.wood), [0.35, 1.8, 0.35], [0, 0.8, 2], [0, 0, Math.PI / 2]);
-    part(body, 'rock', mat(RES_COLOR.gold), [0.5, 0.5, 0.5], [1.5, 0.8, 1.9]);
-    height = 5.8;
-  }
-  if (level && (kind === 'tower' || kind === 'wizard')) fitted(body, kind, level, evil);
-  bake(body);
-  if (kind === 'keep') body.scale.setScalar(BUILDINGS.keep.radius / 6);
-  const bar = healthBar(kind === 'keep' ? 10 : 5, evil ? 0xe0524a : 0x5fd06c);
+  body.add(buildingBody(kind, team, holds, level));
+  const height = buildingHeight(kind);
+  const bar = healthBar(kind === 'keep' ? 10 : 5, team === 'evil' ? 0xe0524a : 0x5fd06c);
   bar.group.position.y = height;
   root.add(body, bar.group);
   return { root, body, bar, height };
