@@ -61,7 +61,7 @@ type ToGuest =
   | { t: 'no'; why: string };
 
 /** Raise this whenever the rules or messages change. Two versions can't play one match. */
-export const VERSION = 30;
+export const VERSION = 31;
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest

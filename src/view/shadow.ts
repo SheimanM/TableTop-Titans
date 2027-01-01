@@ -10,8 +10,9 @@ const { clamp, lerp, smoothstep } = THREE.MathUtils;
 /** Seconds into R at which both daggers land, and into Q at which the dagger leaves the hand. They fit the moves in vesper.py. */
 export const REAPS = 0.36;
 
-const GLASS = hues(0xffffff, 0xf0dcff, 0xd9a8ff, 0xb46bff, 0x9340f0);
-const SMOKE = hues(0x2a1048, 0x3d1a6b, 0x55259a, 0x6d35c4, 0x8a4be0);
+/** Her colors: splinters of light, and dark flakes. */
+export const GLASS = hues(0xffffff, 0xf0dcff, 0xd9a8ff, 0xb46bff, 0x9340f0);
+export const SMOKE = hues(0x2a1048, 0x3d1a6b, 0x55259a, 0x6d35c4, 0x8a4be0);
 const VIOLET: Tint = { wet: 0xa63cff, lands: 0x7420c0, dries: 0x33105c };
 
 const spot = new THREE.Vector3();

@@ -2,10 +2,11 @@
 // bombs, Torrgar's cracked ground, Grusk's thrown axe and blood, Marrow's poison and Vesper's shadows.
 
 import * as THREE from 'three';
-import { KNACKS } from '../sim/balance';
+import { KNACKS, type BossKind } from '../sim/balance';
 import { isAlive, radiusOf, type GameEvent, type GameState, type Unit, type UnitKind } from '../sim/game';
 import type { Point } from '../sim/map';
 import { slash, type Blood } from './brawler';
+import { arcane } from './bosses';
 import type { Act } from './captain';
 import { Drip, jitter, type Fire, type Ramp } from './fire';
 import { icicle, rimePatch } from './frost';
@@ -94,6 +95,11 @@ function cut(color: number, size: number, tilt: number): Act {
   } };
 }
 
+/** What comes out of someone's mouth: the drake's fire, the dragon's golden fire or the whelp's specks. They are named after the moves. */
+export type Breath = 'Breath' | 'Gout' | 'Arcane';
+/** Seconds into the fall of each boss at which they hit the ground. */
+export const THUDS: Record<BossKind, number> = { ogre: 0.75, whelp: 0.44, dragon: 0.78 };
+
 /** How long flames are on their way, and for how long they keep coming. */
 const [REACHES, BREATHES] = [0.26, 0.34];
 
@@ -105,22 +111,25 @@ export class Knacks {
 
   constructor(private fire: Fire, private blood: Blood, private magic: Magic, private position: (id: number) => Point | null) {}
 
-  /** A stream of flames out of the drake's mouth, which follows whoever it is meant for. */
-  breathe(mouth: () => THREE.Vector3 | null, goal: () => THREE.Vector3 | null, arrived: () => void) {
+  /** A stream of flames out of someone's mouth, which follows whoever it is meant for. */
+  breathe(mouth: () => THREE.Vector3 | null, goal: () => THREE.Vector3 | null, arrived: () => void, how: Breath = 'Breath') {
+    if (how === 'Arcane') { this.magic.act(arcane(mouth, goal, arrived)); return; }
+    const big = how === 'Gout';
     const [from, to, drip] = [mouth() ?? new THREE.Vector3(), goal() ?? new THREE.Vector3(), new Drip()];
     let hit = false;
     this.magic.act({ root: new THREE.Group(), life: BREATHES + REACHES, move: (age, dt) => {
       if (age < BREATHES) {
         from.copy(mouth() ?? from);
         to.copy(goal() ?? to);
-        for (let n = drip.take(250, dt); n > 0; n--) {
+        for (let n = drip.take(big ? 420 : 250, dt); n > 0; n--) {
           const life = REACHES * (0.85 + 0.3 * Math.random());
-          const wide = 1.1 / life;
-          this.fire.toss(from.x + jitter(0.15), from.y + jitter(0.15), from.z + jitter(0.15), (to.x - from.x) / life + jitter(wide), (to.y - from.y) / life + jitter(wide), (to.z - from.z) / life + jitter(wide), { size: 0.62, life: life * 1.15, lift: 4 });
+          const wide = (big ? 1.7 : 1.1) / life;
+          this.fire.toss(from.x + jitter(0.15), from.y + jitter(0.15), from.z + jitter(0.15), (to.x - from.x) / life + jitter(wide), (to.y - from.y) / life + jitter(wide), (to.z - from.z) / life + jitter(wide), { size: big ? 0.85 : 0.62, life: life * (big ? 1.5 : 1.15), lift: 4, ramp: big && Math.random() < 0.65 ? 'sun' : 'fire' });
         }
       }
       if (hit || age < REACHES) return;
       hit = true;
+      if (big) this.fire.burst(to, to.y, 30, 9, { size: 0.5, life: 0.45, ramp: 'sun', lift: -6 });
       arrived();
     } });
   }
@@ -217,14 +226,31 @@ export class Knacks {
         return this.wound(at, way, soft, 4);
       }
       case 'mauler':
+      case 'brute':
         this.magic.wave(at, 2.7, 0xb8ab96);
         return this.fire.burst(at, 0.4, 18, 7.5, { size: 0.5, life: 0.5, ramp: 'dust', lift: -4 });
+      case 'ogre':
+        this.magic.wave(at, 4.6, 0xb8ab96);
+        return this.fire.burst(at, 0.5, 34, 11, { size: 0.7, life: 0.6, ramp: 'dust', lift: -4 });
+      case 'dragon':
+        this.magic.act(cut(0xffe08a, 2.3, 0.6), near.setY(3), facing);
+        this.fire.burst(at, 2, 18, 8, { size: 0.3, life: 0.45, ramp: 'sun', lift: -12 });
+        this.fire.burst(at, 0.5, 20, 9, { size: 0.55, life: 0.5, ramp: 'dust', lift: -4 });
+        return this.wound(at, way, soft, 8);
       case 'drummer':
         return this.fire.burst(near, at.y, 9, 5, { size: 0.26, life: 0.4, ramp: 'sun', lift: -6 });
       case 'shieldbearer':
         this.fire.burst(at, at.y, 8, 6, { size: 0.2, life: 0.35, ramp: 'sun', lift: -12 });
         return this.fire.burst(at, 0.4, 7, 4, { size: 0.36, life: 0.4, ramp: 'dust' });
     }
+  }
+
+  /** A boss comes down for good. */
+  thud(kind: BossKind, at: Point) {
+    if (kind === 'whelp') return this.fire.burst(at, 0.5, 20, 7, { size: 0.5, life: 0.5, ramp: 'void', lift: 1 });
+    this.magic.wave(at, 7, kind === 'dragon' ? 0xffd76a : 0xb8ab96);
+    this.fire.burst(at, 0.6, 48, 13, { size: 0.9, life: 0.8, ramp: 'dust', lift: -3 });
+    if (kind === 'dragon') this.fire.burst(at, 2, 40, 11, { size: 0.34, life: 0.9, ramp: 'sun', lift: -8 });
   }
 
   /** Something bounces off the shield: a flash of light in front of it. */

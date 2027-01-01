@@ -27,8 +27,8 @@ import { shopModel } from './shop';
 import { Magic, glass, meteorModel } from './magic';
 import { Marks } from './marks';
 import type { TeamSight } from './sight';
-import { FLIGHT, Knacks, MISSILES, type Missile } from './knacks';
-import { FALL_SECONDS, type Holder, type Troop3D } from './troops';
+import { FLIGHT, Knacks, MISSILES, THUDS, type Breath, type Missile } from './knacks';
+import { FALL_SECONDS, isGuard, type Holder, type Troop3D } from './troops';
 import type { Around } from './extras';
 import { SUN, type Terrain } from './terrain';
 import { Smooth } from './smooth';
@@ -165,7 +165,8 @@ function nextBlow(state: GameState, u: Unit): number | null {
   if (!isAlive(u) || u.dash || 'stun' in u.fx || isWindingUp(state, u)) return null;
   // It is under way, or there is none.
   if (RULES.swings && u.warden) return u.swing && !u.swing.struck ? u.swing.left / hasteOf(state, u) : null;
-  const id = u.kind === 'hero' ? (u.order.kind === 'attack' ? u.order.target : null) : u.target;
+  // Wardens and those who wait in a camp go by their orders.
+  const id = u.kind === 'hero' || u.camp !== null ? (u.order.kind === 'attack' ? u.order.target : null) : u.target;
   const target = id === null ? undefined : targetById(state, id);
   if (!target || !isAlive(target)) return null;
   const st = statsOf(u);
@@ -424,7 +425,7 @@ export class SceneView {
       if (d.troop && d.seen && !burst) {
         d.troop.fall();
         d.bar.group.visible = d.marks.root.visible = false;
-        d.figure.scale.setScalar(1);
+        d.figure.scale.setScalar(isBoss(d.kind) ? BOSSES[d.kind].scale : 1);
         this.fallen.push({ d, age: 0 });
         continue;
       }
@@ -457,7 +458,7 @@ export class SceneView {
       this.magic.show(state, e);
       if (e.type === 'cast') { const by = this.units.get(state.players[e.player].heroId); if (by) { by.swing = 0; by.troop?.cast(e.spell, new THREE.Vector3(e.to.x, 0, e.to.z)); } }
       if ('x' in e && !this.sight.seesAt(e)) continue;
-      if (e.type === 'death' && !(e.kind in SOLDIERS)) this.puff(e, e.kind in BUILDINGS ? 5 : e.kind === 'hero' ? 2.4 : 1.1, KNACKS[e.kind]?.flies ? FLIGHT + 1.5 : 0);
+      if (e.type === 'death' && !(e.kind in SOLDIERS) && !isGuard(e.kind) && e.kind !== 'lookout' && !isBoss(e.kind)) this.puff(e, e.kind in BUILDINGS ? 5 : e.kind === 'hero' ? 2.4 : 1.1, KNACKS[e.kind]?.flies ? FLIGHT + 1.5 : 0);
       if (e.type === 'splash') this.splash(state, e);
       if (e.type === 'fitted') { this.magic.pillar(e, GEM_COLOR, 3.4, 1.2); this.magic.wave(e, 7, GEM_COLOR); }
       if (e.type === 'claimed') this.magic.pillar(e, e.team === 'neutral' ? 0xd8cbb4 : TEAM_COLOR[e.team]);
@@ -640,9 +641,9 @@ export class SceneView {
     if (hurt?.kind === 'shieldbearer') this.knacks.ward(hurt.root.position, hurt.figure.rotation.y);
   }
 
-  private breathe(by: Drawn, target: number) {
+  private breathe(by: Drawn, target: number, how: Breath = 'Breath') {
     const goal = () => { const at = this.position(target); return at && new THREE.Vector3(at.x, this.chest(target, 3, 1.2), at.z); };
-    this.knacks.breathe(() => (by.root.parent ? by.troop?.muzzle() ?? this.onBody(by, 0, 2.95, 3) : null), goal, () => { const hurt = this.units.get(target); if (hurt) hurt.flash = 1; });
+    this.knacks.breathe(() => (by.root.parent ? by.troop?.muzzle() ?? this.onBody(by, 0, 2.95, 3) : null), goal, () => { const hurt = this.units.get(target); if (hurt) hurt.flash = 1; }, how);
   }
 
   /** A mercenary's blow that reached several. If something is still on its way there, it waits for that. */
@@ -657,7 +658,9 @@ export class SceneView {
 
   /** A mercenary strikes someone up close. */
   private meet(by: Drawn, target: number) {
-    if (!(by.kind in KNACKS || by.kind === 'wolfrider' || by.kind === 'mauler')) return;
+    if (!(by.kind in KNACKS || by.kind === 'wolfrider' || by.kind === 'mauler' || by.kind === 'brute' || isBoss(by.kind))) return;
+    const blow = by.troop?.blow;
+    if (blow === 'Gout' || blow === 'Arcane') return this.breathe(by, target, blow);
     const [at, hurt] = [this.position(target), this.units.get(target)];
     if (!at) return;
     const way = new THREE.Vector3(at.x - by.root.position.x, 0, at.z - by.root.position.z);
@@ -823,6 +826,7 @@ export class SceneView {
     for (const p of this.pools) p.move(performance.now() / 1000);
     this.fallen = this.fallen.filter((f) => {
       f.age += dt;
+      if (isBoss(f.d.kind) && f.age >= THUDS[f.d.kind] && f.age - dt < THUDS[f.d.kind]) this.knacks.thud(f.d.kind, f.d.root.position);
       f.d.troop?.move(dt, false);
       if (f.into !== undefined) {
         const { root } = f.d;

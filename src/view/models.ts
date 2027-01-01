@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { HERO, OGRE, SOLDIERS, type BuildingKind, type MercKind, type Resource, type SoldierKind } from '../sim/balance';
+import { HERO, SOLDIERS, isBoss, type BuildingKind, type MercKind, type Resource, type SoldierKind } from '../sim/balance';
 import type { Building, Unit } from '../sim/game';
 import type { NodeSpot, Team } from '../sim/map';
 import { PETS, type PetKind, type WardenId } from '../sim/wardens';
@@ -10,7 +10,7 @@ import { buildingBody, buildingHeight, isBuilt } from './buildings';
 import { buildPet } from './figures';
 import { Pup } from './pack';
 import { fogged } from './sight';
-import { soldierLook, Troop3D } from './troops';
+import { isGuard, soldierLook, Troop3D } from './troops';
 
 export const TEAM_COLOR: Record<Team, number> = { good: 0x3f78d8, evil: 0xb8323a };
 export const GEM_COLOR = 0x5ff0d0;
@@ -200,7 +200,7 @@ const HERO_BAR = { width: 5.6, high: 0.56, height: HERO_TOP + 0.3 };
 
 export function unitModel(u: Unit): UnitModel {
   const kind = u.kind === 'lookout' ? 'archer' : u.kind;
-  const look = u.kind === 'hero' ? u.warden : kind in SOLDIERS ? soldierLook(kind as SoldierKind, u.team) : null;
+  const look = u.kind === 'hero' ? u.warden : isBoss(kind) || isGuard(kind) ? kind : kind in SOLDIERS ? soldierLook(kind as SoldierKind, u.team) : null;
   if (look) {
     const hero = u.kind === 'hero';
     const troop = new Troop3D(look, u.team, u.id);
@@ -258,11 +258,10 @@ function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
   arm.name = 'arm';
   figure.add(body, arm);
   const evil = team === 'evil';
-  const cloth = mat(team === 'neutral' ? kind === 'raider' || kind === 'brute' ? 0x8a3a2a : 0x5a4030 : TEAM_COLOR[team]);
+  const cloth = mat(team === 'neutral' ? 0x5a4030 : TEAM_COLOR[team]);
   const skin = mat(evil ? 0x8aa06a : 0xe2b48c);
   const wood = mat(0x7a5a36);
   const steel = mat(evil ? 0x6d6a78 : 0xc9ced8, { metalness: 0.45, roughness: 0.4 });
-  const bone = mat(0xe8dcc0);
   const sack = (size: number, at: [number, number, number]) => {
     part(figure, 'ball', new THREE.MeshStandardMaterial({ roughness: 0.8, flatShading: true }), [size, size, size], at).name = 'sack';
   };
@@ -271,48 +270,7 @@ function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
   let barWidth = 1.5;
   let barHeight = 2.8;
 
-  if (kind === 'goblin') {
-    const green = mat(0x6f9a3a);
-    part(body, 'body', cloth, [0.6, 0.9, 0.5], [0, 0.65, 0]);
-    part(body, 'ball', green, [0.5, 0.45, 0.45], [0, 1.4, 0]);
-    part(body, 'cone', green, [0.16, 0.7, 0.16], [0.65, 1.5, 0], [0, 0, -1.3]);
-    part(body, 'cone', green, [0.16, 0.7, 0.16], [-0.65, 1.5, 0], [0, 0, 1.3]);
-    arm.position.set(-0.65, 0.95, 0.1);
-    part(arm, 'body', wood, [0.2, 1.3, 0.2], [0, 0.3, 0.45], [0.9, 0, 0]);
-  } else if (kind === 'ogre') {
-    const hide = mat(0xa8744a);
-    part(body, 'body', mat(0x4a3428), [1.7, 1.6, 1.4], [0, 1, 0]);
-    part(body, 'ball', hide, [1.65, 1.5, 1.35], [0, 2.7, 0]);
-    part(body, 'ball', hide, [0.75, 0.75, 0.75], [0, 4.2, 0.5]);
-    part(body, 'cone', bone, [0.16, 0.6, 0.16], [0.35, 4.2, 1.1]);
-    part(body, 'cone', bone, [0.16, 0.6, 0.16], [-0.35, 4.2, 1.1]);
-    part(body, 'ball', hide, [0.55, 1.2, 0.55], [1.75, 2.4, 0.2]);
-    arm.position.set(-1.75, 3, 0.2);
-    part(arm, 'ball', hide, [0.55, 1.1, 0.55], [0, -0.5, 0.2]);
-    part(arm, 'body', mat(0x6b4a2f), [0.7, 3.4, 0.7], [0, 0.2, 1.7], [-2, 0, 0]);
-    barWidth = 7;
-    barHeight = 5.6 * OGRE.scale;
-  } else if (kind === 'brute') {
-    // Armored keepers of a fort: broad, with a horned helmet and a great maul.
-    const hide = mat(0x7d8a5a);
-    const iron = mat(0x5b5a62, { metalness: 0.5, roughness: 0.45 });
-    part(body, 'body', cloth, [1.05, 1.3, 0.9], [0, 0.85, 0]);
-    part(body, 'ball', iron, [1.15, 1.05, 0.95], [0, 2.1, 0]);
-    for (const side of [-1, 1]) {
-      part(body, 'ball', iron, [0.6, 0.5, 0.6], [side * 1.15, 2.75, 0]);
-      part(body, 'cone', bone, [0.2, 0.8, 0.2], [side * 1.25, 3.3, 0], [0, 0, -side * 0.3]);
-      part(body, 'cone', bone, [0.16, 0.9, 0.16], [side * 0.65, 3.75, 0.1], [0, 0, -side * 0.8]);
-    }
-    part(body, 'ball', hide, [0.55, 0.55, 0.55], [0, 3.2, 0.25]);
-    part(body, 'ball', iron, [0.6, 0.42, 0.6], [0, 3.5, 0.15]);
-    part(body, 'ball', hide, [0.4, 0.8, 0.4], [1.3, 1.9, 0.2]);
-    arm.position.set(-1.3, 2.5, 0.2);
-    part(arm, 'ball', hide, [0.42, 0.8, 0.42], [0, -0.4, 0.15]);
-    part(arm, 'tube', wood, [0.13, 3.4, 0.13], [0, 0, 1.1], [1.25, 0, 0]);
-    part(arm, 'box', iron, [1.5, 0.95, 0.95], [0, 0.5, 2.7], [1.25, 0, 0]);
-    barWidth = 3;
-    barHeight = 5.1;
-  } else if (kind === 'worker') {
+  if (kind === 'worker') {
     part(body, 'body', cloth, [0.5, 0.9, 0.42], [0, 0.6, 0]);
     part(body, 'ball', skin, [0.36, 0.36, 0.36], [0, 1.35, 0]);
     part(body, 'cone', mat(evil ? 0x6a5a48 : 0xcdb26a), [0.62, 0.35, 0.62], [0, 1.68, 0]);

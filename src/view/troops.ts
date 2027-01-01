@@ -1,4 +1,4 @@
-// The real 3D models and their moves: the soldiers, the mercenaries and the 20 wardens. Some soldiers are someone else on the evil side, like the footman's Dreadsworn.
+// The real 3D models and their moves: the soldiers, the mercenaries, the goblins and brutes at the camps, the bosses and the 20 wardens. Some soldiers are someone else on the evil side, like the footman's Dreadsworn.
 // The skeleton and moves are from KayKit Adventurers by Kay Lousberg (CC0). The shapes are our own.
 
 import * as THREE from 'three';
@@ -29,6 +29,11 @@ import stalker from '../assets/stalker.glb.gz?inline';
 import drummer from '../assets/drummer.glb.gz?inline';
 import shieldbearer from '../assets/shieldbearer.glb.gz?inline';
 import drake from '../assets/drake.glb.gz?inline';
+import goblin from '../assets/goblin.glb.gz?inline';
+import brute from '../assets/brute.glb.gz?inline';
+import ogre from '../assets/ogre.glb.gz?inline';
+import whelp from '../assets/whelp.glb.gz?inline';
+import dragon from '../assets/dragon.glb.gz?inline';
 import brannoc from '../assets/brannoc.glb.gz?inline';
 import hookmaw from '../assets/hookmaw.glb.gz?inline';
 import torrgar from '../assets/torrgar.glb.gz?inline';
@@ -83,7 +88,8 @@ import pup from '../assets/pup.glb.gz?inline';
 import { Hollow } from './hollow';
 import { Dryad } from './dryad';
 import { HotOrb } from './orb';
-import { HERO, type SoldierKind } from '../sim/balance';
+import { BOSSES, HERO, isBoss, type BossKind, type SoldierKind } from '../sim/balance';
+import { Mist } from './bosses';
 import { Hop, TOES, paceOf, type Footprints } from './grove';
 import { Drip, blazeAround, jitter, livingFire, type Fire, type Ramp } from './fire';
 import { fogged } from './sight';
@@ -119,7 +125,7 @@ interface Move {
 }
 interface Look {
   model: string; scale: number; stand: string; strikes: string[];
-  /** Soldiers only: how wide their health bar is, and how high it hangs. */
+  /** Soldiers and bosses only: how wide their health bar is, and how high it hangs. */
   bar?: [width: number, height: number];
   /** Where what they shoot, breathe or shed comes from: a bone, and the place in the model as it was made, arms spread. */
   muzzle?: [bone: string, x: number, y: number, z: number]; spells?: Record<Slot, Move>;
@@ -169,6 +175,8 @@ interface Look {
   butchers?: boolean;
   /** A round shield, and a scimitar with a phantom of its own. See captain.ts. */
   captains?: boolean;
+  /** Vesper's specks come off them all the time, and they fall apart into them in the end. See bosses.ts. */
+  mists?: boolean;
   /** Purple footsteps, and a dagger that can be thrown. See shadow.ts. */
   shades?: boolean;
   /** Claws that burn, and a skin that turns red. See pack.ts. */
@@ -210,6 +218,8 @@ export const MEETS: Record<string, number> = {
   Icicle: 0.5, Skull_Bolt: 0.5, Hurl_R: 0.5, Hurl_L: 0.5,
   // The mercenaries and the soldiers with bows, lances and rams.
   Throw: 0.7, Spellcast_Shoot: 0.29, Loose: 0.42, Lance: 0.35, Hew: 0.42, Batter: 0.68, Breath: 0.44,
+  // The whelp and the dragon at the center.
+  Arcane: 0.5, Swipe: 0.56, Gout: 0.6,
   Tap: 0.3, Shoot: 0.32, Toss_R: TOSSED, Toss_L: TOSSED, Dig_R: DUG, Dig_L: DUG,
 };
 const SWING_SPEED = 1.5;
@@ -243,6 +253,13 @@ export const LOOKS = {
   drummer: { model: drummer, scale: 1.55, bar: [2.4, 4.9], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Chop'] },
   shieldbearer: { model: shieldbearer, scale: 1.35, bar: [1.9, 4], stand: 'Idle', strikes: [CHOP] },
   drake: { model: drake, scale: 1.5, bar: [2.8, 5], stand: 'Idle', strikes: ['Breath'], muzzle: ['head', 0, 2.02, 1.95] },
+  // Those who wait at the camps and in the gold forts.
+  goblin: { model: goblin, scale: 1.22, bar: [1.6, 3.8], stand: 'Idle', strikes: [CHOP, SLICE] },
+  brute: { model: brute, scale: 2.05, bar: [3.2, 5.7], stand: 'Idle', strikes: [CHOP, SLICE], strides: { clip: 'Running_A', speed: 1.52 } },
+  // The bosses. Their size comes on top of BOSSES in balance.ts.
+  ogre: { model: ogre, scale: 2, bar: [7, 11.6], stand: 'Idle', strikes: [CHOP, SLICE], lies: 3, strides: { clip: 'Running_A', speed: 1.52 } },
+  whelp: { model: whelp, scale: 2.1, bar: [7, 12.2], stand: 'Idle', strikes: ['Arcane'], lies: 2.9, mists: true, muzzle: ['head', 0, 1.68, 1.02] },
+  dragon: { model: dragon, scale: 1.42, bar: [7, 11.6], stand: 'Idle', strikes: ['Swipe', 'Gout'], lies: 3.2, muzzle: ['head', 0, 2.5, 2.2], strides: { clip: 'Running_A', speed: 1.75 } },
   brannoc: {
     model: brannoc, scale: 1.9, tall: 0.6, stand: 'Idle', captains: true, strides: { clip: 'Charge', speed: 3.29 }, strikes: [SLICE, CHOP],
     spells: {
@@ -448,7 +465,10 @@ export const LOOKS = {
       r: { clip: 'Feast', from: 0, speed: 1, lasts: 2.1 },
     },
   },
-} satisfies Record<SoldierKind | EvilTwin | WardenId, Look>;
+} satisfies Record<SoldierKind | EvilTwin | GuardKind | BossKind | WardenId, Look>;
+/** Camp monsters with a body of their own. The lookouts of a fort are archers. */
+export type GuardKind = 'goblin' | 'brute';
+export const isGuard = (kind: string): kind is GuardKind => kind === 'goblin' || kind === 'brute';
 type EvilTwin = 'dreadsworn' | 'spearorc' | 'archorc' | 'cavalorc';
 export type LookId = keyof typeof LOOKS;
 /** Those who are someone else on the evil side. The rest only change their colors. */
@@ -691,6 +711,7 @@ export class Troop3D {
   readonly butcher: Butcher | null = null;
   readonly captain: Captain | null = null;
   readonly shadow: Shadow | null = null;
+  private readonly mist: Mist | null = null;
   readonly wolfman: Wolfman | null = null;
   readonly queen: Queen | null = null;
   readonly gunner: Gunner | null = null;
@@ -744,6 +765,7 @@ export class Troop3D {
     if (this.look.prays && this.skin) this.paladin = new Paladin(this.body, this.skin, material);
     if (this.look.butchers && this.skin) this.butcher = new Butcher(this.body, this.skin, material);
     if (this.look.captains && this.skin) this.captain = new Captain(this.body, this.skin, material);
+    if (this.look.mists && this.skin) this.mist = new Mist(this.body, this.skin);
     if (this.look.shades && this.skin) this.shadow = new Shadow(this.body, this.skin);
     if (this.look.prowls && this.skin) this.wolfman = new Wolfman(this.body, this.skin, material);
     if (this.look.chills && this.skin) this.queen = new Queen(this.body, this.skin, material);
@@ -756,7 +778,7 @@ export class Troop3D {
     const box = new THREE.Mesh(this.look.spells ? BIG_CLICK_BOX : CLICK_BOX, UNSEEN);
     box.name = 'clicks';
     // As much of a target as they look.
-    if (this.look.bar) box.scale.setScalar(Math.max(1, (this.look.bar[1] - 0.4) / 3));
+    if (this.look.bar) box.scale.setScalar(Math.max(1, (this.look.bar[1] / (isBoss(id) ? BOSSES[id].scale : 1) - 0.4) / 3));
     this.root.add(this.body, box);
     this.body.traverse((o) => { if ((o as THREE.Bone).isBone && !(o.parent as THREE.Bone).isBone) quiet(o); });
     const cloth = this.look.bar && this.body.getObjectByName('flag');
@@ -899,7 +921,10 @@ export class Troop3D {
     return bone ? bone.getWorldPosition(out) : this.root.getWorldPosition(out);
   }
 
-  /** How wide their health bar is, and how high it hangs. For soldiers. */
+  /** The move they strike with, while they do. */
+  get blow(): string { return this.now.upper!.getClip().name.replace(/ upper$/, ''); }
+
+  /** How wide their health bar is, and how high it hangs. For soldiers and bosses. */
   get bar(): [number, number] { return this.look.bar ?? [1.5, 3.4]; }
 
   /** Where what they shoot or shed comes from, in the pose they are in. Null for those who fight up close. */
@@ -1141,6 +1166,7 @@ export class Troop3D {
     this.vampire?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
     this.storm?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
     this.queen?.move(quick, this.down, this.now.upper!.getClip().name, this.now.upper!.time);
+    this.mist?.move(dt, this.down, moving);
     if (this.captain) this.captain.down = this.down;
     if (this.shadow) { this.shadow.down = this.down; this.shadow.move(dt, moving ? this.striding() : null); }
     if (!this.down) this.age += dt;
@@ -1352,6 +1378,7 @@ export class Troop3D {
     this.vampire?.dispose();
     this.energy?.dispose();
     this.captain?.dispose();
+    this.mist?.dispose();
     this.ruin?.dispose();
     this.extras?.dispose();
     this.stars?.dispose();

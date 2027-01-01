@@ -43,14 +43,15 @@ export const OGRE = {
   aggro: 8, leash: 17, bounty: 150, buff: 'ogre',
 } as const;
 
-/** Everyone who can turn up at the boss camp. A new one needs its numbers here, experience in XP and a model in view/models.ts. */
-export const BOSSES = { ogre: OGRE };
+/** Everyone who can turn up at the boss camp. A new one needs its numbers here, experience in XP and a look in view/troops.ts.
+ * All three are equally strong and give the same, so no team is better off for the one it gets. */
+export const BOSSES = { ogre: OGRE, whelp: OGRE, dragon: OGRE };
 export type BossKind = keyof typeof BOSSES;
 export const isBoss = (kind: string): kind is BossKind => Object.hasOwn(BOSSES, kind);
 /** The camp in the lake at the centre of the map. */
 export const BOSS_CAMP = {
   /** Bosses arrive in this order, and after the last it starts again from the first. The first one is there when the match begins. */
-  queue: ['ogre'] as readonly BossKind[],
+  queue: ['ogre', 'whelp', 'dragon'] as readonly BossKind[],
   /** Every this many seconds on the match clock the next boss arrives, unless the last one is still alive. */
   every: 120,
   /** Gems for the team that kills one. They buy tower kits. */
@@ -362,7 +363,7 @@ export const METEOR = {
 export const LEVEL_MAX = SLOTS.length * SPELL_RANKS;
 /** Experience to go from this level to the next. */
 export const xpToNext = (level: number) => 50 + 35 * (level - 1);
-export const XP = { worker: 10, goblin: 15, brute: 50, lookout: 15, ogre: 150, hero: 100, pet: 8 };
+export const XP = { worker: 10, goblin: 15, brute: 50, lookout: 15, ogre: 150, whelp: 150, dragon: 150, hero: 100, pet: 8 };
 /** Share of the experience a player gets when their soldier or tower lands the final blow instead of their hero. */
 export const XP_ARMY_SHARE = 0.5;
 
@@ -388,11 +389,11 @@ export const TOWER_KIT = {
 export type ItemKind = GearKind | 'kit';
 export const ITEM_KINDS: readonly ItemKind[] = [...GEAR_KINDS, 'kit'];
 
-/** Three-goblin camps each give one of the first three to the hero who clears them. The last is the ogre's, see BOSSES. */
+/** Three-goblin camps each give one of the first three to the hero who clears them. The last comes from every boss, see BOSSES. */
 export const BUFFS = {
   armor: { name: 'Stone skin', about: '25% less damage taken', seconds: 90, color: 0xff8a3a },
   haste: { name: 'Haste', about: '+25% walking speed', seconds: 90, color: 0x4a8cff },
   power: { name: 'Power', about: '+30% damage', seconds: 90, color: 0x4fd06a },
-  ogre: { name: "Ogre's might", about: '+30% damage and fast healing', seconds: 120, color: 0xff4a3a },
+  ogre: { name: "Boss's might", about: '+30% damage and fast healing', seconds: 120, color: 0xff4a3a },
 };
 export type BuffKind = keyof typeof BUFFS;

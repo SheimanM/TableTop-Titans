@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BOSS_CAMP, OGRE, TICK_RATE, isBoss, type BossKind } from '../src/sim/balance';
+import { BOSS_CAMP, OGRE, TICK_RATE, isBoss } from '../src/sim/balance';
 import { addUnit, blow, createGame, heroOf, step, type GameState } from '../src/sim/game';
 import { CAMPS } from '../src/sim/map';
 import { checksum } from '../src/net/room';
@@ -46,19 +46,20 @@ describe('the boss camp', () => {
   });
 
   it('works through the queue in order and then starts again', () => {
-    const was = BOSS_CAMP.queue;
-    // Any monster will do to tell them apart, until there is a second boss.
-    BOSS_CAMP.queue = ['ogre', 'brute' as BossKind];
-    try {
-      const s = match();
-      const seen = [bosses(s)[0].kind];
-      for (let i = 1; i < 4; i++) {
-        kill(s, 0);
-        until(s, BOSS_CAMP.every * i);
-        seen.push(bosses(s)[0].kind);
-      }
-      expect(seen).toEqual(['ogre', 'brute', 'ogre', 'brute']);
-    } finally { BOSS_CAMP.queue = was; }
+    const s = match();
+    const seen = [bosses(s)[0].kind];
+    for (let i = 1; i < 5; i++) {
+      // Whoever it is gives the same, and other players' pages take it for a real match.
+      const [gold, gems] = [s.stock.good.gold, s.gems.good];
+      expect(isGameState(JSON.parse(JSON.stringify(s)))).toBe(true);
+      kill(s, 0);
+      expect(s.stock.good.gold - gold).toBeGreaterThanOrEqual(OGRE.bounty);
+      expect(s.gems.good).toBe(gems + 1);
+      expect(heroOf(s, 1).buffs.ogre).toBeGreaterThan(0);
+      until(s, BOSS_CAMP.every * i);
+      seen.push(bosses(s)[0].kind);
+    }
+    expect(seen).toEqual(['ogre', 'whelp', 'dragon', 'ogre', 'whelp']);
   });
 });
 

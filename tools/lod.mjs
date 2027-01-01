@@ -1,5 +1,6 @@
 // lod.mjs <game folder>: makes simpler versions of every skinned model in src/assets and writes them to src/assets/simpler.bin.gz.
 // Run it again whenever a model has changed.
+// The bosses are not in it: there is only ever one of them, and it is large on screen.
 // They are only lists of triangles between points the model already has, so colors and moves fit by themselves.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -7,7 +8,7 @@ import { PNG } from 'pngjs';
 import { MeshoptSimplifier as S } from 'meshoptimizer';
 await S.ready;
 const root = process.argv[2];
-const soldiers = ['footman', 'dreadsworn', 'spearman', 'spearorc', 'archer', 'archorc', 'cavalry', 'cavalorc', 'ram', 'raider', 'wolfrider', 'axethrower', 'mauler', 'bogwitch', 'frostmage', 'sapper', 'hurler', 'golem', 'stalker', 'drummer', 'shieldbearer', 'drake'];
+const soldiers = ['footman', 'dreadsworn', 'spearman', 'spearorc', 'archer', 'archorc', 'cavalry', 'cavalorc', 'ram', 'raider', 'wolfrider', 'axethrower', 'mauler', 'bogwitch', 'frostmage', 'sapper', 'hurler', 'golem', 'stalker', 'drummer', 'shieldbearer', 'drake', 'goblin', 'brute'];
 const names = [...soldiers, 'bram', 'brannoc', 'caelia', 'edric', 'ellewyn', 'fenra', 'grusk', 'hookmaw', 'ignara', 'isolde', 'kiru', 'lyris', 'marrow', 'morwen', 'pim', 'sythar', 'torrgar', 'vesper', 'vorgath', 'zephon'];
 const WINGED = ['caelia', 'sythar'];
 const png = (f) => PNG.sync.read(readFileSync(`${root}/src/assets/${f}.png`));
