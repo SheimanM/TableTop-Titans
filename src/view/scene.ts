@@ -2,14 +2,14 @@
 
 import * as THREE from 'three';
 import { arrow } from './ranger';
-import { POTIONS, BOSSES, BUFFS, BUILDINGS, HERO, KNACKS, METEOR, RECALL_SECONDS, SOLDIERS, TICK_RATE, isBoss, type BuffKind, type BuildingKind } from '../sim/balance';
+import { POTIONS, BOSSES, BUFFS, BUILDINGS, HERO, KNACKS, METEOR, SOLDIERS, TICK_RATE, isBoss, type BuffKind, type BuildingKind } from '../sim/balance';
 import { CAMPS, CIRCLES, FORTS, FOUNTAINS, HALF, NODES, SHOP_RADIUS, circleAt, jungleFrom, shopOf, type Point, type Team } from '../sim/map';
-import { buildingById, takesKits, claimOf, isAlive, isFlying, isUnclaimed, maxHpOf, placementProblem, radiusOf, pauseOf, statsOf, targetById, unitById, type Building, type GameEvent, type GameState, type Unit, type UnitKind } from '../sim/game';
+import { buildingById, takesKits, claimOf, isAlive, isFlying, isUnclaimed, maxHpOf, placementProblem, radiusOf, pauseOf, hasteOf, maxMana, recallOf, statsOf, targetById, unitById, type Building, type GameEvent, type GameState, type Unit, type UnitKind } from '../sim/game';
 import { grassAt } from '../sim/sight';
-import { abilityOf, isWindingUp, power } from '../sim/spells';
+import { manaFor, abilityOf, isWindingUp } from '../sim/spells';
 import { buzz, type Spear, type Storm } from './storm';
 import type { Voodoo } from './voodoo';
-import { RULES, manaOf, type FxKind } from '../sim/wardens';
+import { RULES, type FxKind } from '../sim/wardens';
 import type { Queen } from './frost';
 import './depth';
 import { isSmall, unitUnder, type Target } from './under';
@@ -164,14 +164,14 @@ const WILD: FxKind[] = ['frenzy', 'regen'];
 function nextBlow(state: GameState, u: Unit): number | null {
   if (!isAlive(u) || u.dash || 'stun' in u.fx || isWindingUp(state, u)) return null;
   // It is under way, or there is none.
-  if (RULES.swings && u.warden) return u.swing && !u.swing.struck ? u.swing.left / (1 + (u.fx.frenzy?.power ?? 0)) : null;
+  if (RULES.swings && u.warden) return u.swing && !u.swing.struck ? u.swing.left / hasteOf(state, u) : null;
   const id = u.kind === 'hero' ? (u.order.kind === 'attack' ? u.order.target : null) : u.target;
   const target = id === null ? undefined : targetById(state, id);
   if (!target || !isAlive(target)) return null;
   const st = statsOf(u);
   const walk = Math.max(0, Math.hypot(target.x - u.x, target.z - u.z) - st.range - st.radius - radiusOf(target)) / st.speed;
   // Farther off than this, too much can change on the way.
-  return walk > 0.3 ? null : Math.max(walk, u.cooldown / (1 + power(u, 'frenzy')));
+  return walk > 0.3 ? null : Math.max(walk, u.cooldown / hasteOf(state, u));
 }
 
 /** How long it takes to swallow someone, in seconds. */
@@ -1019,7 +1019,7 @@ export class SceneView {
   /** `blend` is how far we are between the last game step and the next, 0 to 1. */
   render(state: GameState, blend: number, dt: number, selected: number | null, how: 'show' | 'draw' | 'announce' = 'show') {
     this.sight.fade(dt);
-    for (const u of state.units) if (this.units.has(u.id)) this.poseUnit(u, this.units.get(u.id)!, state.tick + blend, blend, dt);
+    for (const u of state.units) if (this.units.has(u.id)) this.poseUnit(state, u, this.units.get(u.id)!, state.tick + blend, blend, dt);
     for (let i = 0; i < NODES.length; i++) {
       // Nodes shrink a little as they run low.
       const share = this.sight.nodes[i] / NODES[i].amount;
@@ -1261,13 +1261,13 @@ export class SceneView {
     }
     const prey = u.order.kind === 'attack' ? unitById(state, u.order.target) : undefined;
     return {
-      foe, scent, mine: u.owner === this.me, prey: prey ? prey.hp / prey.maxHp : 1, mana: p.mana / HERO.mana,
-      ready: (['q', 'w', 'e', 'r'] as const).map((k) => p.spells[k] > 0 && p.cooldowns[k] <= 0 && p.mana >= manaOf(abilityOf(p, k)!, p.spells[k])),
+      foe, scent, mine: u.owner === this.me, prey: prey ? prey.hp / prey.maxHp : 1, mana: p.mana / maxMana(p),
+      ready: (['q', 'w', 'e', 'r'] as const).map((k) => p.spells[k] > 0 && p.cooldowns[k] <= 0 && p.mana >= manaFor(p, abilityOf(p, k)!, p.spells[k])),
       hidden: grassAt(u) > 0 || 'hidden' in u.fx, wild: 'frenzy' in u.fx && 'leech' in u.fx && 'speed' in u.fx,
     };
   }
 
-  private poseUnit(u: Unit, d: Drawn, time: number, blend: number, dt: number) {
+  private poseUnit(state: GameState, u: Unit, d: Drawn, time: number, blend: number, dt: number) {
     const x = d.from.x + (d.to.x - d.from.x) * blend;
     const z = d.from.z + (d.to.z - d.from.z) * blend;
     if (d.down !== null) d.down += dt;
@@ -1321,7 +1321,7 @@ export class SceneView {
     }
     if (d.beam) {
       d.beam.visible = u.recall > 0;
-      d.beam.scale.y = 1 + 9 * (1 - u.recall / RECALL_SECONDS);
+      d.beam.scale.y = 1 + 9 * (1 - u.recall / recallOf(state.players[u.owner!]));
     }
     const share = u.hp / u.maxHp;
     d.bar.group.visible = d.down === null && (u.kind === 'hero' || share < 1);

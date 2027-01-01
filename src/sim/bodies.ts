@@ -2,7 +2,7 @@
 // Friends only nudge each other apart, see separate() in game.ts. Dashes and leaps still pass, and what flies passes over.
 
 import { canSee } from './sight';
-import { isAlive, isFlying, radiusOf, type GameState, type Unit } from './game';
+import { isAlive, isFlying, radiusOf, traitOf, type GameState, type Unit } from './game';
 import { dist, type Point } from './map';
 import { isBlocked } from './nav';
 
@@ -13,8 +13,10 @@ const FOLLOWED = 26;
 /** Kept between two bodies on the way past. */
 const SPARE = 0.1;
 
+/** Whether this warden walks through enemies. */
+export const tramples = (s: GameState, u: Unit) => u.kind === 'hero' && traitOf(s.players[u.owner!], 'Trample') > 0;
 /** Whether these two stop each other. Lookouts stand up on a wall. */
-const solid = (u: Unit, o: Unit) => o.team !== u.team && isAlive(o) && o.kind !== 'lookout' && isFlying(o) === isFlying(u);
+const solid = (s: GameState, u: Unit, o: Unit) => !tramples(s, u) && o.team !== u.team && isAlive(o) && o.kind !== 'lookout' && isFlying(o) === isFlying(u);
 /** Someone unseen is only noticed on bumping into them. */
 const noticed = (s: GameState, u: Unit, o: Unit, gap: number) => gap < 0.5 || canSee(s, u.team, o);
 
@@ -39,7 +41,7 @@ export function inTheWay(s: GameState, u: Unit, to: Point): InTheWay | null {
   let by: Unit | null = null;
   let gap = reach;
   for (const o of s.units) {
-    if (Math.abs(o.x - u.x) > AHEAD + 6 || Math.abs(o.z - u.z) > AHEAD + 6 || !solid(u, o) || isAfter(u, o)) continue;
+    if (Math.abs(o.x - u.x) > AHEAD + 6 || Math.abs(o.z - u.z) > AHEAD + 6 || !solid(s, u, o) || isAfter(u, o)) continue;
     const [x, z, need] = [o.x - u.x, o.z - u.z, mine + radiusOf(o)];
     const ahead = x * dx + z * dz;
     const off = Math.abs(x * dz - z * dx);
@@ -50,7 +52,7 @@ export function inTheWay(s: GameState, u: Unit, to: Point): InTheWay | null {
   if (!by) return null;
 
   // Everyone who is part of the same line, each with the angle at which they are seen.
-  const others = s.units.filter((o) => o !== by && !isAfter(u, o) && Math.abs(o.x - u.x) < FOLLOWED && Math.abs(o.z - u.z) < FOLLOWED && solid(u, o) && noticed(s, u, o, dist(u, o) - mine - radiusOf(o)));
+  const others = s.units.filter((o) => o !== by && !isAfter(u, o) && Math.abs(o.x - u.x) < FOLLOWED && Math.abs(o.z - u.z) < FOLLOWED && solid(s, u, o) && noticed(s, u, o, dist(u, o) - mine - radiusOf(o)));
   const seen = (o: Unit) => Math.atan2((o.x - u.x) * -dz + (o.z - u.z) * dx, (o.x - u.x) * dx + (o.z - u.z) * dz);
   const line = [{ o: by, a: seen(by) }];
   for (let i = 0; i < line.length; i++) {
@@ -88,9 +90,9 @@ export function inTheWay(s: GameState, u: Unit, to: Point): InTheWay | null {
 
 /** Whether a step would press them further into an enemy. */
 export const pressesInto = (s: GameState, u: Unit, at: Point) => s.units.some((o) => {
-  if (Math.abs(o.x - at.x) > 8 || Math.abs(o.z - at.z) > 8 || !solid(u, o)) return false;
+  if (Math.abs(o.x - at.x) > 8 || Math.abs(o.z - at.z) > 8 || !solid(s, u, o)) return false;
   const d = dist(at, o);
   return d < radiusOf(u) + radiusOf(o) - 0.02 && d < dist(u, o) - 1e-9;
 });
 /** Whether an enemy stands on a point, so that nobody gets there. */
-export const isTaken = (s: GameState, u: Unit, at: Point) => s.units.some((o) => Math.abs(o.x - at.x) < 8 && Math.abs(o.z - at.z) < 8 && solid(u, o) && dist(at, o) < radiusOf(u) + radiusOf(o));
+export const isTaken = (s: GameState, u: Unit, at: Point) => s.units.some((o) => Math.abs(o.x - at.x) < 8 && Math.abs(o.z - at.z) < 8 && solid(s, u, o) && dist(at, o) < radiusOf(u) + radiusOf(o));

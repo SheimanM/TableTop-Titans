@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { BODY, GEAR, GEAR_KINDS, GEAR_MAX, HERO, POTIONS, TOWER_KIT, METEOR, gearCost, type ItemKind } from '../src/sim/balance';
-import { armyMax, createGame, armorOf, damageOf, heroOf, resistOf, itemOf, maxHpOf, step, type Command, type GameState } from '../src/sim/game';
+import { HERO, POTIONS, TOWER_KIT, METEOR, type ItemKind } from '../src/sim/balance';
+import { BODY, GEAR, worthBack, type BodySlot } from '../src/sim/gear';
+import { armyMax, createGame, armorOf, damageOf, heroOf, resistOf, maxHpOf, maxMana, step, type Command, type GameState } from '../src/sim/game';
 import { isGameState, cleanCommand } from '../src/net/check';
 import { FOUNTAINS, dist, shopOf } from '../src/sim/map';
 
@@ -12,6 +13,7 @@ const rich = (teams: Array<'good' | 'evil'> = ['good', 'evil']) => {
 };
 const act = (s: GameState, ...list: Command[]) => { step(s, list); return s.events.flatMap((e) => (e.type === 'refused' ? [e.reason] : [])); };
 const buy = (item: ItemKind): Command => ({ player: 0, type: 'buy', item });
+const sell = (slot: BodySlot): Command => ({ player: 0, type: 'sell', slot });
 /** A warden beside their own gate tower, with a kit. */
 function atTower() {
   const s = rich();
@@ -27,52 +29,66 @@ describe('the shop', () => {
     const h = heroOf(s, 0);
     const home = { x: h.x, z: h.z };
     Object.assign(h, { x: 0, z: 0 });
-    expect(act(s, buy('sword'))).toEqual(['Return to your fountain to buy from the shop']);
+    expect(act(s, buy('Sword'))).toEqual(['Return to your fountain to buy from the shop']);
     Object.assign(h, FOUNTAINS.evil);
-    expect(act(s, buy('sword'))).toHaveLength(1);
+    expect(act(s, buy('Sword'))).toHaveLength(1);
     expect(s.stock.good.gold).toBe(5000);
     Object.assign(h, home);
-    expect(act(s, buy('sword'))).toEqual([]);
+    expect(act(s, buy('Sword'))).toEqual([]);
     Object.assign(h, { x: 0, z: 0, hp: 0, respawn: 5 });
-    expect(act(s, buy('sword'))).toEqual([]);
-    expect(itemOf(s.players[0], 'sword')).toBe(2);
+    expect(act(s, buy('Greatsword'))).toEqual([]);
+    expect(s.players[0].gear.main).toBe('Greatsword');
   });
-  it('raises what is already there, at the old prices', () => {
+  it('goes down one path a step at a time, for gold alone', () => {
     const s = rich();
-    const plain = damageOf(s, heroOf(s, 0));
-    let gold = 5000;
-    for (let i = 0; i < GEAR_MAX; i++) { act(s, buy('sword')); gold -= gearCost('sword', i).gold; }
-    expect(s.stock.good.gold).toBe(gold);
-    expect(s.players[0].gear).toEqual({ head: null, chest: null, legs: null, feet: null, main: { kind: 'sword', level: GEAR_MAX }, off: null });
-    expect(damageOf(s, heroOf(s, 0))).toBeCloseTo(plain + GEAR_MAX * 10);
-    expect(act(s, buy('sword'))).toEqual(['Already at the highest level']);
+    const [p, plain] = [s.players[0], damageOf(s, heroOf(s, 0))];
+    expect(act(s, buy('Greatsword'))).toEqual(['Start with Sword first']);
+    expect(act(s, buy('Titanblade'))).toHaveLength(1);
+    expect(p.gear.main).toBeNull();
+    act(s, buy('Sword'));
+    for (const other of ['Sword', 'Staff', 'Archstaff', 'Hexknife', 'Titanblade'] as const) expect(act(s, buy(other)), other).toHaveLength(1);
+    act(s, buy('Runeblade'));
+    expect(act(s, buy('Titanblade'))).toEqual(["Your Runeblade can't become this. Sell it to start over"]);
+    act(s, buy('Oathblade'));
+    expect(p.gear).toEqual({ head: null, chest: null, legs: null, feet: null, main: 'Oathblade', off: null });
+    expect(damageOf(s, heroOf(s, 0))).toBeCloseTo(plain + 33);
+    expect(s.stock.good).toEqual({ food: 5000, wood: 5000, gold: 5000 - 800 });
+    expect(p.spent).toEqual({ food: 0, wood: 0, gold: 800 });
   });
   it('puts everything where it belongs, and all six work together', () => {
     const s = rich();
     const [h, p] = [heroOf(s, 0), s.players[0]];
     const [armor, resist, hp] = [armorOf(p), resistOf(p), h.maxHp];
-    act(s, ...(['helm', 'armor', 'leggings', 'boots', 'sword', 'shield'] as const).map(buy));
-    expect(BODY.map((k) => p.gear[k]?.kind)).toEqual(['helm', 'armor', 'leggings', 'boots', 'sword', 'shield']);
+    act(s, ...(['Helm', 'Armor', 'Woven Leggings', 'Swift Boots', 'Sword', 'Shield'] as const).map(buy));
+    expect(BODY.map((k) => p.gear[k])).toEqual(['Helm', 'Armor', 'Woven Leggings', 'Swift Boots', 'Sword', 'Shield']);
     expect([armorOf(p) - armor, resistOf(p) - resist, h.maxHp - hp]).toEqual([30, 25, 150]);
-    for (const k of BODY) expect(GEAR_KINDS.some((g) => GEAR[g].slot === k)).toBe(true);
   });
-  it('trades in what something else takes the place of, for half its price', () => {
+  it('takes things back for half of all that was paid', () => {
     const s = rich();
-    const p = s.players[0];
-    act(s, buy('armor'), buy('armor'));
-    const spent = { ...p.spent };
-    const [wood, armor] = [s.stock.good.wood, armorOf(p)];
-    act(s, buy('cloak'));
-    expect(p.gear.chest).toEqual({ kind: 'cloak', level: 1 });
-    expect(armorOf(p)).toBe(armor - 40);
-    // 65 and 130 were paid for the armor.
-    const paid = 65 - Math.floor(195 / 2);
-    expect(s.stock.good.wood).toBeCloseTo(wood - paid, 5);
-    expect(p.spent.wood).toBe(spent.wood + paid);
-    // Without the full price nothing happens, and what would come back doesn't count.
-    s.stock.good = { food: 0, wood: 64, gold: 5000 };
-    expect(act(s, buy('armor'))).toHaveLength(1);
-    expect(p.gear.chest?.kind).toBe('cloak');
+    const [h, p] = [heroOf(s, 0), s.players[0]];
+    const hp = h.maxHp;
+    act(s, buy('Helm'), buy('War Crown'), buy('Helm of Ages'));
+    expect(maxMana(p)).toBe(HERO.mana + 44);
+    p.mana = maxMana(p);
+    const gold = s.stock.good.gold;
+    expect(worthBack('Helm of Ages')).toBe(250);
+    expect(act(s, sell('head'))).toEqual([]);
+    expect(s.stock.good.gold).toBe(gold + 250);
+    expect(p.spent.gold).toBe(250);
+    expect([p.gear.head, h.maxHp, h.hp <= hp, p.mana <= HERO.mana]).toEqual([null, hp, true, true]);
+    // Nothing is left to sell, and away from the shop nobody buys.
+    act(s, sell('head'));
+    expect(s.stock.good.gold).toBe(gold + 250);
+    act(s, buy('Circlet'));
+    Object.assign(h, { x: 0, z: 0 });
+    expect(act(s, sell('head'))).toEqual(['Return to your fountain to sell']);
+    expect(p.gear.head).toBe('Circlet');
+  });
+  it('sells nothing to those without the gold', () => {
+    const s = rich();
+    s.stock.good = { food: 5000, wood: 5000, gold: GEAR.Sword.price - 1 };
+    expect(act(s, buy('Sword'))).toEqual(['Not enough gold']);
+    expect(s.players[0].gear.main).toBeNull();
   });
   it('takes gems for kits, and nothing without them', () => {
     const s = rich();
@@ -80,7 +96,7 @@ describe('the shop', () => {
     act(s, buy('kit'));
     expect(s.gems.good).toBe(0);
     expect(act(s, buy('kit'))[0]).toMatch(/gems/);
-    expect(itemOf(s.players[0], 'kit')).toBe(1);
+    expect(s.players[0].kits).toBe(1);
   });
   it('stands inside the fountain, away from where wardens return', () => {
     for (const team of ['good', 'evil'] as const) {
@@ -188,15 +204,15 @@ describe('tower kits', () => {
 describe('what others send', () => {
   it('accepts real equipment and no invented one', () => {
     const s = rich();
-    act(s, buy('sword'), buy('kit'));
+    act(s, buy('Sword'), buy('kit'));
     s.events = [];
     const good = () => JSON.parse(JSON.stringify(s)) as GameState;
     expect(isGameState(good())).toBe(true);
     const spoiled: Array<(g: GameState) => void> = [
-      (g) => { g.players[0].gear.main!.level = 5; },
-      (g) => { g.players[0].gear.main!.level = 0; },
-      (g) => { g.players[0].gear.head = { kind: 'sword', level: 1 }; },
-      (g) => { g.players[0].gear.main!.kind = 'constructor' as 'sword'; },
+      (g) => { g.players[0].gear.head = 'Sword'; },
+      (g) => { g.players[0].gear.main = 'constructor' as 'Sword'; },
+      (g) => { g.players[0].calm = 1e9; },
+      (g) => { g.players[0].rests.veil = -1; },
       (g) => { (g.players[0].gear as Record<string, unknown>).tail = null; },
       (g) => { delete (g.players[0].gear as Partial<GameState['players'][number]['gear']>).off; },
       (g) => { g.players[0].potions.push(0); },
@@ -209,6 +225,6 @@ describe('what others send', () => {
   });
   it('rebuilds orders from checked parts', () => {
     expect(cleanCommand({ type: 'buy', item: 'kit', x: 1 }, 1)).toEqual({ player: 1, type: 'buy', item: 'kit' });
-    for (const c of [{ type: 'buy', item: 'toString' }, { type: 'use' }, { type: 'drink', potion: 2 }, { type: 'drink', potion: 0.5 }, { type: 'drink' }, { type: 'swap', from: 0, to: 1 }]) expect(cleanCommand(c, 0)).toBeNull();
+    for (const c of [{ type: 'buy', item: 'toString' }, { type: 'sell', slot: 'tail' }, { type: 'sell' }, { type: 'use' }, { type: 'drink', potion: 2 }, { type: 'drink', potion: 0.5 }, { type: 'drink' }, { type: 'swap', from: 0, to: 1 }]) expect(cleanCommand(c, 0)).toBeNull();
   });
 });

@@ -1,12 +1,13 @@
 import '../src/sim/today';
 import { describe, expect, it } from 'vitest';
-import { GEAR, HERO, SOLDIERS, type GearKind } from '../src/sim/balance';
+import { HERO, SOLDIERS } from '../src/sim/balance';
+import { GEAR, type GearKind } from '../src/sim/gear';
 import { addUnit, createGame, damageOf, heroOf, mightOf, setOrder, step, strike, through, type GameState } from '../src/sim/game';
 import { NATURES, getsThrough, worthOf } from '../src/sim/scaling';
 import { SLOTS, WARDEN_IDS, abilityFacts, wardenOf, type Hit, type Scale, type Slot, type WardenId } from '../src/sim/wardens';
 
 /** Two wardens alone on open ground, the second one hard to kill. */
-function pair(a: WardenId, b: WardenId = 'brannoc', items: Array<[GearKind, number]> = []) {
+function pair(a: WardenId, b: WardenId = 'brannoc', items: GearKind[] = []) {
   const s = createGame(['good', 'evil'], [a, b]);
   s.units = s.units.filter((u) => u.kind === 'hero');
   s.buildings = s.buildings.filter((o) => o.kind === 'keep');
@@ -14,7 +15,7 @@ function pair(a: WardenId, b: WardenId = 'brannoc', items: Array<[GearKind, numb
   const [me, foe] = [heroOf(s, 0), heroOf(s, 1)];
   Object.assign(me, { x: 0, z: 60, maxHp: 9000, hp: 4000 });
   Object.assign(foe, { x: 0, z: 65, maxHp: 18000, hp: 9000 });
-  items.forEach(([kind, level]) => { s.players[0].gear[GEAR[kind].slot] = { kind, level }; });
+  items.forEach((kind) => { s.players[0].gear[GEAR[kind].slot] = kind; });
   return { s, me, foe };
 }
 /** What someone loses to one blow. */
@@ -43,14 +44,14 @@ describe('kinds of damage', () => {
     expect(loses(s, me, foe, 'true')).toBeCloseTo(100 - regen, 0);
     expect(loses(s, me, foe, 'physical')).toBeCloseTo(100 * getsThrough(wardenOf('torrgar').armor!) - regen, 0);
     expect(loses(s, me, foe, 'magical')).toBeCloseTo(100 * getsThrough(wardenOf('torrgar').resist!) - regen, 0);
-    s.players[1].gear.chest = { kind: 'armor', level: 4 };
-    expect(loses(s, me, foe, 'physical')).toBeCloseTo(100 * getsThrough(wardenOf('torrgar').armor! + 4 * GEAR.armor.gives.armor!) - regen, 0);
+    s.players[1].gear.chest = 'Dragonplate';
+    expect(loses(s, me, foe, 'physical')).toBeCloseTo(100 * getsThrough(wardenOf('torrgar').armor! + 80) - regen, 0);
     expect(loses(s, me, foe, 'magical')).toBeCloseTo(100 * getsThrough(wardenOf('torrgar').resist!) - regen, 0);
   });
   it('are true for every soldier and mercenary, whatever a warden wears', () => {
     for (const kind of Object.keys(SOLDIERS) as Array<keyof typeof SOLDIERS>) {
       const { s, foe } = pair('grusk', 'torrgar');
-      Object.assign(s.players[1].gear, { chest: { kind: 'armor', level: 4 }, off: { kind: 'shield', level: 4 } });
+      Object.assign(s.players[1].gear, { chest: 'Dragonplate', off: 'Ironthorn' });
       foe.hp = 5000;
       const u = addUnit(s, kind, 'good', 0, { x: 200, z: -200 });
       expect(loses(s, u, foe), kind).toBeGreaterThan(99);
@@ -85,7 +86,7 @@ describe('scaling', () => {
       if (kinds.size) expect([...kinds].sort(), name).toEqual({ Physical: ['ad'], Magical: ['ap'], Hybrid: ['ad', 'ap'] }[wardenOf(id).class!]);
     }
   });
-  const cast = (id: WardenId, slot: Slot, items: Array<[GearKind, number]>, rank = 1) => {
+  const cast = (id: WardenId, slot: Slot, items: GearKind[], rank = 1) => {
     const { s, me, foe } = pair(id, 'brannoc', items);
     s.players[0].spells[slot] = rank;
     step(s, [{ player: 0, type: 'cast', spell: slot, x: foe.x, z: foe.z }]);
@@ -100,45 +101,45 @@ describe('scaling', () => {
       if (!hits.length) continue;
       const plain = cast(id, slot, []).dealt;
       if (plain < 1) { wrong.push(`${id} ${slot} hits nobody`); continue; }
-      const m = [cast(id, slot, [['sword', 4]]).dealt > plain + 1, cast(id, slot, [['staff', 4]]).dealt > plain + 1];
+      const m = [cast(id, slot, ['Titanblade']).dealt > plain + 1, cast(id, slot, ['Worldstaff']).dealt > plain + 1];
       const want = [hits.some((h) => h.scale!.ad), hits.some((h) => h.scale!.ap)].map(Boolean);
       if (m[0] !== want[0] || m[1] !== want[1]) wrong.push(`${id} ${slot} ${m} not ${want}`);
     }
     expect(wrong).toEqual([]);
   }, 60_000);
   it('adds just the share it says, before armor', () => {
-    const more = cast('zephon', 'q', [['staff', 4]]).dealt - cast('zephon', 'q', []).dealt;
-    expect(more).toBeCloseTo(0.6 * 4 * GEAR.staff.gives.ap! * getsThrough(wardenOf('brannoc').resist!), 0);
-    const cut = cast('kiru', 'r', [['sword', 4]]).dealt - cast('kiru', 'r', []).dealt;
+    const more = cast('zephon', 'q', ['Worldstaff']).dealt - cast('zephon', 'q', []).dealt;
+    expect(more).toBeCloseTo(0.6 * 100 * getsThrough(wardenOf('brannoc').resist!), 0);
+    const cut = cast('kiru', 'r', ['Titanblade']).dealt - cast('kiru', 'r', []).dealt;
     expect(cut).toBeCloseTo(1.5 * 40 * getsThrough(wardenOf('brannoc').armor!), 0);
     // Three draws of blood share it out, and so do three swings.
-    const drawn = cast('vorgath', 'q', [['sword', 4]]).dealt - cast('vorgath', 'q', []).dealt;
+    const drawn = cast('vorgath', 'q', ['Titanblade']).dealt - cast('vorgath', 'q', []).dealt;
     expect(drawn).toBeCloseTo(0.9 * 40 * getsThrough(wardenOf('brannoc').armor!), 0);
   });
   it('makes healing and shields stronger', () => {
-    expect(cast('caelia', 'w', [['sword', 4]]).healed - cast('caelia', 'w', []).healed).toBeCloseTo(32, 0);
-    expect(cast('sythar', 'q', [['staff', 4]]).healed - cast('sythar', 'q', []).healed).toBeCloseTo(0.3 * 4 * GEAR.staff.gives.ap!, 0);
-    const shield = (items: Array<[GearKind, number]>) => {
+    expect(cast('caelia', 'w', ['Titanblade']).healed - cast('caelia', 'w', []).healed).toBeCloseTo(32, 0);
+    expect(cast('sythar', 'q', ['Worldstaff']).healed - cast('sythar', 'q', []).healed).toBeCloseTo(0.3 * 100, 0);
+    const shield = (items: GearKind[]) => {
       const { s, me } = pair('isolde', 'brannoc', items);
       s.players[0].spells.e = 1;
       step(s, [{ player: 0, type: 'cast', spell: 'e', x: me.x, z: me.z }]);
       return me.fx.shield!.power;
     };
-    expect(shield([['staff', 4]]) - shield([])).toBeCloseTo(0.6 * 4 * GEAR.staff.gives.ap!, 5);
+    expect(shield(['Worldstaff']) - shield([])).toBeCloseTo(0.6 * 100, 5);
   });
   it('reaches attacks and summoned creatures', () => {
     for (const [id, spirit] of [['grusk', 0], ['vesper', 0.4], ['lyris', 0.1]] as const) {
-      const { s, me } = pair(id, 'brannoc', [['runeblade', 2]]);
-      expect(damageOf(s, me)).toBeCloseTo(wardenOf(id).damage + 20 + 2 * GEAR.runeblade.gives.ap! * spirit);
+      const { s, me } = pair(id, 'brannoc', ['Runeblade']);
+      expect(damageOf(s, me)).toBeCloseTo(wardenOf(id).damage + 11 + 28 * spirit);
     }
-    const { s } = pair('fenra', 'brannoc', [['sword', 4]]);
+    const { s } = pair('fenra', 'brannoc', ['Titanblade']);
     const wolf = addUnit(s, 'wolf', 'good', 0, { x: 0, z: 50 });
     const bare = pair('fenra').s;
     expect(damageOf(s, wolf) - damageOf(bare, addUnit(bare, 'wolf', 'good', 0, { x: 0, z: 50 }))).toBeCloseTo(8);
   });
   describe('the six that only make attacks better', () => {
     /** They use it at a rank, and nothing else happens for `ticks`. */
-    const used = (id: WardenId, slot: Slot, rank: number, items: Array<[GearKind, number]> = [], ticks = 1) => {
+    const used = (id: WardenId, slot: Slot, rank: number, items: GearKind[] = [], ticks = 1) => {
       const { s, me, foe } = pair(id, 'brannoc', items);
       s.players[0].spells = { q: 1, w: 1, e: 1, r: 1, [slot]: rank };
       step(s, [{ player: 0, type: 'cast', spell: slot, x: me.x, z: me.z - 3 }]);
@@ -153,7 +154,7 @@ describe('scaling', () => {
     });
     it('give Bram bonus AD with each rank, for attacks and abilities', () => {
       for (const [i, more] of [12, 18, 24, 30].entries()) {
-        const { s, me } = used('bram', 'e', i + 1, [['sword', 1]]);
+        const { s, me } = used('bram', 'e', i + 1, ['Sword']);
         expect(damageOf(s, me)).toBeCloseTo(wardenOf('bram').damage + 10 + more);
         expect(mightOf(s.players[0], me).ad).toBe(10 + more);
       }
@@ -180,9 +181,9 @@ describe('scaling', () => {
       expect(s.players[0].busy?.slot).toBe('e');
     });
     it('make only the first hit stronger, be it an attack or an ability', () => {
-      const m = 4 * GEAR.staff.gives.ap!;
-      for (const [id, slot, items, more] of [['vesper', 'w', [['staff', 4]], 70 + 0.2 * m], ['lyris', 'e', [['runeblade', 4]], 65 + 0.4 * 40 + 0.3 * 4 * GEAR.runeblade.gives.ap!]] as const) {
-        const start = () => used(id, slot, 4, items.map(([k, n]) => [k, n]), 14);
+      const m = 100;
+      for (const [id, slot, items, more] of [['vesper', 'w', ['Worldstaff'], 70 + 0.2 * m], ['lyris', 'e', ['Runic Claymore'], 65 + 0.4 * 22 + 0.3 * 55]] as const) {
+        const start = () => used(id, slot, 4, [...items], 14);
         // An attack, and the one after it.
         const blows = (edge: boolean) => {
           const { s, me, foe } = start();
@@ -216,8 +217,8 @@ describe('scaling', () => {
       }
     });
     it('make every fireball hotter while Ignara burns', () => {
-      const { s, me } = used('ignara', 'e', 4, [['staff', 4]]);
-      const m = 4 * GEAR.staff.gives.ap!;
+      const { s, me } = used('ignara', 'e', 4, ['Worldstaff']);
+      const m = 100;
       expect(damageOf(s, me)).toBeCloseTo(wardenOf('ignara').damage + 0.4 * m + 16 + 0.15 * m);
       me.fx = {};
       expect(damageOf(s, me)).toBeCloseTo(wardenOf('ignara').damage + 0.4 * m);
@@ -231,11 +232,11 @@ describe('scaling', () => {
     });
   });
   it('is written on every ability, with what it adds now', () => {
-    const { s } = pair('grusk', 'brannoc', [['sword', 3]]);
+    const { s } = pair('grusk', 'brannoc', ['Oathblade']);
     const m = mightOf(s.players[0]);
-    expect(worthOf({ ad: 1, ap: 1 }, m)).toBe(30);
+    expect(worthOf({ ad: 1, ap: 1 }, m)).toBe(61);
     expect(abilityFacts(wardenOf('grusk').abilities.q)).toContain('Physical damage 55 / 90 / 125 / 160 (+100% bonus AD)');
-    expect(abilityFacts(wardenOf('grusk').abilities.q, m)).toContain('(+100% bonus AD, now +30)');
+    expect(abilityFacts(wardenOf('grusk').abilities.q, m)).toContain('(+100% bonus AD, now +33)');
     for (const id of WARDEN_IDS) for (const slot of SLOTS) {
       const facts = abilityFacts(wardenOf(id).abilities[slot]);
       expect(facts).not.toMatch(/undefined|NaN|\(\)/);

@@ -16,6 +16,7 @@ export const FX = [
   'speed', 'rage', 'frenzy', 'tough', 'shield', 'regen', 'leech', 'hidden', 'immune', // helpful
   'blight', 'tie', 'thawed', 'marked', 'ember', 'rime', 'gale', 'plate', 'honed', // from ideas.ts
   'primed', 'flame', 'edge', // more attack damage, more for each attack, and more for the next hit
+  'charged', 'bark', 'wind', 'heavy', // from items: more for the next attack, armor, healing and slower attacks
   'life', // summoned creatures: how long they stay
 ] as const;
 export type FxKind = (typeof FX)[number];

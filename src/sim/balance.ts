@@ -1,5 +1,6 @@
 // Every tunable number in the game rules lives here, except the wardens' own in wardens.ts.
 
+import { GEAR_KINDS, type GearKind } from './gear';
 import { SLOTS, SPELL_RANKS } from './wardens';
 
 export const TICK_RATE = 20;
@@ -367,45 +368,6 @@ export const XP_ARMY_SHARE = 0.5;
 
 // ---------------------------------------------------------------- items and buffs
 
-/** Where a warden wears things, one in each place, in the order they are shown. */
-export const BODY = ['head', 'chest', 'legs', 'feet', 'main', 'off'] as const;
-export type BodySlot = (typeof BODY)[number];
-export const BODY_NAMES: Record<BodySlot, string> = { head: 'Head', chest: 'Chest', legs: 'Legs', feet: 'Feet', main: 'Main-Hand', off: 'Off-Hand' };
-
-/** What each level of something worn adds. `ad` and `ap` are attack damage and ability power, `heal` is health per second and `speed` a share of walking speed. */
-export interface Gains { ad?: number; ap?: number; armor?: number; resist?: number; health?: number; heal?: number; speed?: number }
-interface GearFacts { slot: BodySlot; name: string; about: string; gives: Gains; base: Stock }
-const gear = (slot: BodySlot, name: string, about: string, gives: Gains, base: Stock): GearFacts => ({ slot, name, about, gives, base });
-/** Bought at the shop in the own fountain. Buying the same again raises its level, and another for the same place takes over from it. */
-export const GEAR = {
-  helm: gear('head', 'Helm', '+150 health and faster healing', { health: 150, heal: 3 }, cost(120, 0, 30)),
-  armor: gear('chest', 'Armor', '+20 armor', { armor: 20 }, cost(0, 65, 50)),
-  cloak: gear('chest', 'Cloak', '+20 magic resistance', { resist: 20 }, cost(0, 65, 50)),
-  greaves: gear('legs', 'Greaves', '+15 armor', { armor: 15 }, cost(0, 50, 35)),
-  leggings: gear('legs', 'Woven leggings', '+15 magic resistance', { resist: 15 }, cost(0, 50, 35)),
-  boots: gear('feet', 'Boots', '+7% walking speed', { speed: 0.07 }, cost(60, 40, 30)),
-  sword: gear('main', 'Sword', '+10 attack damage', { ad: 10 }, cost(50, 0, 80)),
-  staff: gear('main', 'Staff', '+25 ability power', { ap: 25 }, cost(50, 0, 80)),
-  runeblade: gear('main', 'Runeblade', '+10 attack damage, +20 ability power', { ad: 10, ap: 20 }, cost(75, 0, 120)),
-  dagger: gear('off', 'Dagger', '+5 attack damage', { ad: 5 }, cost(30, 0, 40)),
-  orb: gear('off', 'Orb', '+12 ability power', { ap: 12 }, cost(30, 0, 40)),
-  shield: gear('off', 'Shield', '+10 armor, +10 magic resistance', { armor: 10, resist: 10 }, cost(0, 45, 30)),
-};
-export type GearKind = keyof typeof GEAR;
-export const GEAR_KINDS = Object.keys(GEAR) as GearKind[];
-export const GEAR_MAX = 4;
-/** What the next level costs, for something of this level. */
-export function gearCost(kind: GearKind, level: number): Stock {
-  const b = GEAR[kind].base;
-  return { food: b.food * (level + 1), wood: b.wood * (level + 1), gold: b.gold * (level + 1) };
-}
-/** The share of everything paid for something that comes back when another takes its place. */
-export const TRADE_IN = 0.5;
-export function tradeIn(kind: GearKind, level: number): Stock {
-  const [b, n] = [GEAR[kind].base, (level * (level + 1)) / 2 * TRADE_IN];
-  return { food: Math.floor(b.food * n), wood: Math.floor(b.wood * n), gold: Math.floor(b.gold * n) };
-}
-
 /** Every warden has one of each, for nothing. An empty one fills up again by itself. */
 export const POTIONS = [
   { kind: 'health', name: 'Health potion', about: 'Restores 20% of your health over 5 seconds', share: 0.2, seconds: 5, refill: 60, color: 0xe0405a },
@@ -422,6 +384,7 @@ export const TOWER_KIT = {
   /** The most one warden can carry. */
   stack: 5,
 };
+/** What the shop sells. gear.ts has everything that is worn. */
 export type ItemKind = GearKind | 'kit';
 export const ITEM_KINDS: readonly ItemKind[] = [...GEAR_KINDS, 'kit'];
 

@@ -1,6 +1,6 @@
 import './sim/today';
 import { Group } from 'three';
-import { BUFFS, BUILDABLE, BUILDINGS, DT, GEAR, POTIONS, RESOURCES, draftMercs, type BuildingKind, type SoldierKind } from './sim/balance';
+import { BUFFS, BUILDABLE, BUILDINGS, DT, POTIONS, RESOURCES, draftMercs, type BuildingKind, type SoldierKind } from './sim/balance';
 import { botCommands, type Skill } from './sim/bot';
 import { buildingById, createGame, flakProblem, sidesOf, gatherProblem, heroOf, isAlive, isUnclaimed, kitProblem, placementProblem, reaches, step, unitById, type Command, type GameState, type TeamSize } from './sim/game';
 import { CAMPS, HALF, NODES, dist, shopOf, type Point } from './sim/map';
@@ -8,7 +8,9 @@ import { joinRoom, openRoom, cleanCode, type Hosting } from './net/peer';
 import { GuestRoom, HostRoom, type Loaded } from './net/room';
 import { loadTroops } from './view/troops';
 import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, ITEM_KEYS, raidTargets } from './view/hud';
-import { RULES, SLOTS, draft, manaOf, wardenOf, type Slot, type WardenId } from './sim/wardens';
+import { arrangeHud, canArrange } from './view/arrange';
+import { manaFor } from './sim/spells';
+import { RULES, SLOTS, draft, wardenOf, type Slot, type WardenId } from './sim/wardens';
 import { Loading } from './view/loading';
 import { loadout } from './view/loadout';
 import { Menu } from './view/menu';
@@ -104,6 +106,9 @@ const useSlot = (slot: number) => {
   holdKit(!using);
 };
 const hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: (p) => (crew.size ? orderCrew({ kind: 'ground', ...p }) : walkTo(p)), place, use: (slot) => useSlot(slot) });
+
+/** Opens and closes the tool that arranges the HUD, in a game on this computer. */
+const arrange = canArrange ? arrangeHud((open) => hud.toggleShop(open)) : null;
 
 /** Get a match ready behind the loading screen, and take control of one of its players. */
 function begin(next: GameState, me: number, names: string[] | null) {
@@ -282,7 +287,7 @@ const press = (spell: Slot) => {
   if (placing) place(null);
   if (using) holdKit(false);
   endBox();
-  aim.press(spell, a, p.spells[spell] > 0 && p.cooldowns[spell] <= 0 && p.mana >= manaOf(a, p.spells[spell]) && isAlive(heroOf(state, ME)), state, ME, pointer());
+  aim.press(spell, a, p.spells[spell] > 0 && p.cooldowns[spell] <= 0 && p.mana >= manaFor(p, a, p.spells[spell]) && isAlive(heroOf(state, ME)), state, ME, pointer());
 };
 /** Where the left button went down, while it is held. */
 let drag: { x: number; y: number; pointer: number } | null = null;
@@ -395,6 +400,7 @@ addEventListener('keydown', (e) => {
   if (job) send({ player: ME, type: 'assignWorker', job });
   else if (build) place(build);
   else if (slot >= 0) useSlot(slot);
+  else if (key === 'F2' && arrange) arrange();
   else if (key === 'P') hud.toggleShop();
   else if (spell) {
     if (e.shiftKey) send({ player: ME, type: 'learn', spell });
@@ -461,7 +467,8 @@ function afterStep() {
     if (e.type === 'refused' && e.player === ME) hud.note(e.reason);
     if (e.type === 'buff' && e.player === ME) hud.note(`${BUFFS[e.buff].name}: ${BUFFS[e.buff].about}`);
     if (e.type === 'level' && e.player === ME) hud.note(`Level ${e.level}. Choose a spell to raise`);
-    if (e.type === 'bought' && e.player === ME) hud.note(e.item === 'kit' ? 'Bought a tower kit' : `Bought: ${GEAR[e.item].name}, level ${e.count}`);
+    if (e.type === 'bought' && e.player === ME) hud.note(e.item === 'kit' ? 'Bought a tower kit' : `Bought: ${e.item}`);
+    if (e.type === 'sold' && e.player === ME) hud.note(`Sold: ${e.item}, for ${e.back} gold`);
     if (e.type === 'fitted' && state.players[e.player].team === TEAM) hud.note(e.player === ME ? 'The tower is stronger now' : 'A teammate made a tower stronger');
     if (e.type === 'recalled' && e.player === ME) following = true;
     if (e.type === 'built' && e.owner === ME) hud.note(`${BUILDINGS[e.kind].name} finished`);

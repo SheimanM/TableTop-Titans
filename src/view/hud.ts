@@ -1,20 +1,21 @@
 import './hud.css';
 import {
-  ARMY_MAX, BODY, BODY_NAMES, GEAR, GEAR_KINDS, GEAR_MAX, ITEM_KINDS, POTIONS, TOWER_KIT, gearCost, INCOME, LEVELS, BOSS_CAMP, BUFFS, BUILDABLE, BUILDINGS, CAPTURE, FORT_GOLD, HERO, HIRES, LEVEL_MAX, RESOURCES, SOLDIERS, SUPPLIES, TICK_RATE,
+  ARMY_MAX, POTIONS, TOWER_KIT, INCOME, LEVELS, BOSS_CAMP, BUFFS, BUILDABLE, BUILDINGS, CAPTURE, FORT_GOLD, HERO, HIRES, LEVEL_MAX, RESOURCES, SOLDIERS, SUPPLIES, TICK_RATE,
   WAVE, WORKER, isBoss, rushCost, xpToNext,
-  type BuffKind, type BuildingKind, type BodySlot, type Gains, type GearKind, type ItemKind, type Resource, type SoldierKind, type Stock,
+  type BuffKind, type BuildingKind, type ItemKind, type Resource, type SoldierKind, type Stock,
 } from '../sim/balance';
+import { BODY, BODY_NAMES, GEAR, MIGHT, SELLS_FOR, TREES, nextFor, traitFacts, worthBack, type BodySlot, type Gains, type GearKind, type Trait } from '../sim/gear';
 import {
-  armorOf, mightOf, resistOf, damageOf, dealsOf, atShop, buyProblem, canAfford, drinking, replacedBy, itemOf, kitProblem, takesKits, armyMax, armyOf, armySize, incomeOf, levelCost, squadOf, buildingById, canRaid, claimOf, enemyOf, heroOf, isAlive, isHired, isMonster, keepOf, learnProblem, maxHpOf, nextWave, unitById, waitingOf, workersOf, type Building, type Command, type GameState,
+  armorOf, mightOf, resistOf, damageOf, dealsOf, atShop, buyProblem, drinking, maxMana, kitProblem, takesKits, armyMax, armyOf, armySize, incomeOf, levelCost, squadOf, buildingById, canRaid, claimOf, enemyOf, heroOf, isAlive, isHired, isMonster, keepOf, learnProblem, maxHpOf, nextWave, unitById, waitingOf, workersOf, type Building, type Command, type GameState,
 } from '../sim/game';
 import { BASES, CAMPS, FORTS, FOUNTAINS, HALF, NODES, type Point, type Team } from '../sim/map';
 import { isHidden } from '../sim/sight';
 import { getsThrough } from '../sim/scaling';
-import { RULES, SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, abilityFacts, manaOf, wardenOf, type FxKind, type WardenId } from '../sim/wardens';
+import { RULES, SLOTS, SPELL_RANKS, ULTIMATE_LEVELS, abilityFacts, wardenOf, type FxKind, type WardenId } from '../sim/wardens';
 import { attackRange } from './aim';
-import { saved } from '../sim/spells';
+import { manaFor, saved } from '../sim/spells';
 import { GEM_COLOR, RES_COLOR, TEAM_COLOR } from './models';
-import { itemPicture, metalOf, potionPicture } from './items';
+import { itemPicture, metalFor, potionPicture } from './items';
 import type { TeamSight } from './sight';
 
 const css = (hex: number) => '#' + hex.toString(16).padStart(6, '0');
@@ -33,25 +34,34 @@ export const SPELL_KEYS = ['Q', 'W', 'E', 'R'];
 /** One for each potion, and the last for the slot for consumables. */
 export const ITEM_KEYS = ['4', '5', '6'];
 const KIT_KEY = ITEM_KEYS[POTIONS.length];
-const factsOf = (k: ItemKind) => (k === 'kit' ? TOWER_KIT : GEAR[k]);
-const mostOf = (k: ItemKind) => (k === 'kit' ? TOWER_KIT.stack : GEAR_MAX);
 const percent = (n: number) => `${Math.round(n * 100)}%`;
 /** What the things an item adds are good for. */
 const WHAT: Partial<Record<keyof Gains, string>> = {
   ad: 'Attack damage makes attacks hit harder, and the abilities of physical and hybrid wardens', ap: 'Ability power makes the abilities of magical and hybrid wardens stronger',
   armor: 'Armor lessens physical damage, also from towers and monsters', resist: 'Magic resistance lessens magical damage',
-  health: 'You can take more before you fall, and heal faster everywhere', speed: 'You get around faster',
+  health: 'You can take more before you fall, and heal faster everywhere', mana: 'You can use abilities more often',
+  haste: 'Attack speed makes your attacks follow each other faster', grit: 'Debuff resistance ends stuns, roots, silences, slows, burns and other bad effects on you sooner',
 };
-const UNITS: Record<keyof Gains, string> = { ad: 'AD', ap: 'AP', armor: 'armor', resist: 'MR', health: 'health', heal: 'healing per second', speed: 'speed' };
-/** Everything an item adds at a level. */
-const sumOf = (k: GearKind, level: number) => (Object.entries(GEAR[k].gives) as Array<[keyof Gains, number]>).map(([g, n]) => `+${g === 'speed' ? percent(n * level) : n * level} ${UNITS[g]}`).join(', ');
+const UNITS: Record<keyof Gains, string> = { ad: 'AD', ap: 'AP', might: '', armor: 'armor', resist: 'MR', health: 'health', heal: 'health/s', mana: 'mana', flow: 'mana/s', speed: 'walking speed', haste: 'attack speed', grit: 'debuff resistance' };
+/** Everything an item adds, for this warden. */
+function sumOf(k: GearKind, warden: WardenId) {
+  const c = wardenOf(warden).class;
+  return (Object.entries(GEAR[k].gives) as Array<[keyof Gains, number]>).flatMap(([g, n]) => {
+    if (g !== 'might') return [`+${n < 1 ? percent(n) : n} ${UNITS[g]}`];
+    const share = c === 'Hybrid' ? 0.5 : 1;
+    return (['ad', 'ap'] as const).filter((t) => c === 'Hybrid' || (c === 'Magical') === (t === 'ap')).map((t) => `+${Math.round(n * MIGHT[t] * share + 1e-9)} ${UNITS[t]}`);
+  }).join(', ');
+}
+/** The traits of an item with what they do. */
+const traitsOf = (k: GearKind) => (Object.entries(GEAR[k].traits) as Array<[Trait, number]>).map(([t, n]) => [n > 1 ? `${t} II` : t, traitFacts(t, n)] as const);
+const traitNames = (k: GearKind) => traitsOf(k).map(([t]) => t).join(', ');
 const KIT_ABOUT = `+${percent(TOWER_KIT.health)} health and +${percent(TOWER_KIT.damage)} damage for one of your team's towers. ${TOWER_KIT.most} at most on each`;
 /** What to say about each lasting effect. The others say nothing. */
 const FX_CHIPS: Partial<Record<FxKind, [string, number]>> = {
   stun: ['Stunned', 0xffe24a], root: ['Rooted', 0x6ad05a], silence: ['Silenced', 0xd08aff], slow: ['Slowed', 0x7ad0ff], weak: ['Exposed', 0x8a2ac0], burn: ['Burning', 0xff7a1a], doom: ['Storm above', 0xa8d8ff],
   hidden: ['Invisible', 0xa8b8ff], shield: ['Shield', 0x8ac8ff], immune: ['Unstoppable', 0xffe07a], tough: ['Tough', 0xd8c8a8], regen: ['Healing', 0x6aff8a],
   blight: ['Healing halved', 0x9adf3a], tie: ['Chained', 0xc07aff], plate: ['Armor', 0xc3c8cf], honed: ['Sharpened axe', 0xe0c090], ember: ['Smoldering', 0xff7a1a], gale: ['Shots blown away', 0xdccbff], rime: ['Freezing shield', 0xa0e4ff],
-  rage: ['Stronger', 0xff4a2a], primed: ['More AD', 0xffe08a], flame: ['Hotter fireballs', 0xffb03a], edge: ['Stronger next hit', 0xd8a0ff], frenzy: ['Faster attacks', 0xff8a4a], speed: ['Swift', 0xffffff], leech: ['Life drain', 0xff3a5a],
+  rage: ['Stronger', 0xff4a2a], primed: ['More AD', 0xffe08a], flame: ['Hotter fireballs', 0xffb03a], edge: ['Stronger next hit', 0xd8a0ff], frenzy: ['Faster attacks', 0xff8a4a], speed: ['Swift', 0xffffff], charged: ['Stronger next attack', 0xffd080], bark: ['More armor', 0xc3c8cf], wind: ['Second wind', 0x6aff8a], heavy: ['Slower attacks', 0x9a8a7a], leech: ['Life drain', 0xff3a5a],
 };
 
 /** Shown under the health and mana of your warden. */
@@ -76,14 +86,14 @@ export class Hud {
   /** Numbered on the minimap while a raider camp is selected. */
   private targets: Building[] = [];
 
-  /** What was clicked in the shop although something else has to go for it. A second click means it. */
-  private sure: ItemKind | null = null;
+  /** What was clicked to be sold. A second click means it. */
+  private sure: BodySlot | null = null;
   private sureTimer = 0;
   /** What the shop describes: whatever the pointer was on last. */
-  private shown: ItemKind = 'helm';
+  private shown: ItemKind = 'Helm';
+  /** When something was last bought, and where on the body. */
+  private bought: { slot: BodySlot; at: number } | null = null;
   private wearing: GameState['players'][number]['gear'] | null = null;
-  /** Whether buying this takes off something else, as things stand. */
-  private swaps: ((k: ItemKind) => boolean) | null = null;
   private player = 0;
   private warden: WardenId = 'brannoc';
   /** What to call each player, in player order. Null in a match against the computer. */
@@ -118,20 +128,21 @@ export class Hud {
         </div>
         <div id="main" class="panel">
           <section id="hero">
-            <div class="row"><strong id="who"></strong><span id="doing"></span></div>
+            <div class="self"><strong id="who"></strong><span id="doing"></span>
             <div class="life"><i></i><span></span></div>
             <div class="life mana"><i></i><span></span></div>
             <div id="stats">${STATS.map(([k, name]) => `<span data-stat="${k}"><b></b>${name}</span>`).join('')}</div>
-            <div class="row"><span id="crew" class="soft"></span><button id="train">Worker <kbd>B</kbd></button></div>
+            <div id="buffs"></div></div>
+            <div class="orders"><div class="row"><span id="crew" class="soft"></span><button id="train">Worker <kbd>B</kbd></button></div>
             <button id="auto" aria-pressed="false" title="When it is on, your warden attacks enemies who come close while standing still. Attacks you order yourself always go on"><span>Auto attack: off</span> <kbd>A</kbd></button>
             <button id="reach" aria-pressed="false" title="Keep a circle around your warden that shows how far you can attack"><span></span> <kbd>Alt</kbd></button>
-            <div class="row"><span id="army" class="soft"></span><span id="income" class="soft" title="How much more than at the start everything workers and wardens bring home is worth"></span></div>
-            <div class="row"><span id="waiting" class="soft" title="Trained soldiers and mercenaries who set out with the next wave"></span><button id="hold" aria-pressed="false" title="Keep everyone who waits back, to gather a bigger wave. After you let them go they set out with the next one"><span>Hold</span> <kbd>N</kbd></button></div>
-            <div id="buffs"></div>
+            <div id="army" class="soft"></div>
+            <div class="row"><span id="income" class="soft" title="How much more than at the start everything workers and wardens bring home is worth"></span></div>
+            <div class="row"><span id="waiting" class="soft" title="Trained soldiers and mercenaries who set out with the next wave"></span><button id="hold" aria-pressed="false" title="Keep everyone who waits back, to gather a bigger wave. After you let them go they set out with the next one"><span>Hold</span> <kbd>N</kbd></button></div></div>
           </section>
           <section><h3>Build</h3><div class="grid">${BUILDABLE.map((k, i) => `
             <button data-build="${k}" title="${BUILDINGS[k].about}">
-              <div class="row"><span>${BUILDINGS[k].name}</span><kbd>${BUILD_KEYS[i]}</kbd></div><div class="price"></div></button>`).join('')}
+              <span>${BUILDINGS[k].name}</span><div class="price"></div><kbd>${BUILD_KEYS[i]}</kbd></button>`).join('')}
           </div></section>
           <section id="bag"><div class="row"><h3>Equipment</h3><button id="open" title="Look through the shop from anywhere. You can buy in your fountain, or while you wait to return to life">Shop <kbd>P</kbd></button></div>
             <div class="slots">${BODY.map((k) => `<button class="slot" data-wear="${k}"><span class="pic"></span><b></b><span class="part">${BODY_NAMES[k]}</span></button>`).join('')}</div>
@@ -142,9 +153,11 @@ export class Hud {
         <div class="row"><h2>Shop</h2><button id="close">Close <kbd>P</kbd></button></div>
         <p class="where"></p>
         <div class="split">
-          <div id="ware" aria-live="polite"><span class="pic"></span><strong></strong><span class="soft at"></span><p class="gives"></p><p class="soft what"></p><p class="next"></p><p class="fits"></p><p class="old"></p><p class="do"></p></div>
-          <div>${[...BODY, 'kit' as const].map((at) => `<div class="part"><h3>${at === 'kit' ? 'Consumable' : BODY_NAMES[at]}</h3>${ITEM_KINDS.filter((k) => (k === 'kit' ? at === 'kit' : GEAR[k].slot === at)).map((k) => `
-            <button class="ware" data-buy="${k}" aria-label="${factsOf(k).name}"><span class="pic"></span><b></b><span class="price"></span></button>`).join('')}</div>`).join('')}</div>
+          <div id="ware" aria-live="polite"><span class="pic"></span><strong></strong><span class="soft at"></span><p class="gives"></p><div class="traits"></div><p class="soft what"></p><p class="fits"></p><div class="into"></div><p class="do"></p></div>
+          <div>${BODY.map((at) => `<div class="part" data-part="${at}"><h3>${BODY_NAMES[at]}</h3>
+            <div class="on"><button class="ware" data-on="${at}"><span class="pic"></span></button><button class="sell" data-sell="${at}"></button></div><i class="to"></i>
+            <div class="steps">${`<button class="ware" data-step="${at}"><span class="pic"></span><span class="price"></span></button>`.repeat(Math.max(...TREES[at].flat().map((k) => GEAR[k].into.length), TREES[at][0].length))}<span class="soft done"></span></div></div>`).join('')}
+            <div class="part"><h3>Consumable</h3><div class="on"></div><i></i><div class="steps"><button class="ware" data-buy="kit" aria-label="Tower kit"><span class="pic"></span><b></b><span class="price"></span></button></div></div></div>
         </div>
       </div>
       <div id="help" class="panel shut">
@@ -172,11 +185,12 @@ export class Hud {
           <dt>Boss camp</dt><dd>A boss waits in the lake at the center of the map. Kill it and your team gets ${BOSS_CAMP.gems} gem${BOSS_CAMP.gems === 1 ? '' : 's'} and a buff. Every ${BOSS_CAMP.every / 60} minutes the next one arrives, unless a boss is still alive</dd>
           <dt>Resources</dt><dd>Small ones are quick to gather but run out for good. Large ones never run out, at half the speed</dd>
           <dt>Gold forts</dt><dd>Go in through a gate and break the guardhouse to take the fort. It pays ${FORT_GOLD.amount} gold every ${FORT_GOLD.seconds} seconds, and its archers fight for you</dd>
-          <dt>Shop</dt><dd>A merchant stands in your fountain. Click the stall or press <kbd>P</kbd> to look, and buy while you are in the fountain or waiting to return to life. Your warden wears one thing on each part of the body. Buying the same again raises its level, up to ${GEAR_MAX}. Something else for the same part takes its place, and half of what you paid for the old one comes back</dd>
+          <dt>Shop</dt><dd>A merchant stands in your fountain. Click the stall or press <kbd>P</kbd> to look, and buy while you are in the fountain or waiting to return to life. Your warden wears one thing on each part of the body, and all of it costs gold</dd>
+          <dt>Upgrade paths</dt><dd>Each item can go pure, or merge with another of its tier. Every choice closes the other paths. To change your mind, sell the item at the shop for ${SELLS_FOR * 100}% of everything you paid for it, and start over</dd>
           <dt><kbd>${ITEM_KEYS[0]}</kbd> <kbd>${ITEM_KEYS[1]}</kbd></dt><dd>Drink your health or mana potion. Each fills up again by itself in ${POTIONS[0].refill} seconds</dd>
           <dt><kbd>${KIT_KEY}</kbd></dt><dd>Use a tower kit. The shop sells them for ${TOWER_KIT.gems} gem${TOWER_KIT.gems === 1 ? '' : 's'}. Walk up to one of your team's towers or wizard towers, press the key and click the tower. Each kit gives it ${percent(TOWER_KIT.health)} more health and ${percent(TOWER_KIT.damage)} more damage. A tower takes ${TOWER_KIT.most} at most, and loses them when it falls</dd>
           <dt>Damage</dt><dd>Armor lessens physical damage and magic resistance lessens magical damage: 25 of either takes away a fifth, 100 a half. Soldiers and mercenaries do true damage, which ignores both. Towers and monsters do physical damage, and soldiers have no armor</dd>
-          <dt>AD and AP</dt><dd>Swords add attack damage and staffs ability power. Point at an ability to see which of them makes it stronger, and by how much</dd>
+          <dt>AD and AP</dt><dd>Both come from items: Sword, Staff and War Boots are where to start. Point at an ability to see which of them makes it stronger, and by how much</dd>
           <dt>Counters</dt><dd>Footmen beat archers, archers beat spearmen, spearmen beat footmen. Cavalry beats all three, but wardens and towers beat cavalry</dd>
           <dt>Sight</dt><dd>You see what your team sees. The rest is gray. Nobody sees into or past tall grass from outside it, but you see out of the patch you stand in. Whoever strikes from it shows for 2 seconds</dd>
           <dt><kbd>S</kbd></dt><dd>Stop</dd>
@@ -191,14 +205,22 @@ export class Hud {
       this.get(`[data-res=${r}] button`).addEventListener('click', () => act.send({ player: this.player, type: 'assignWorker', job: r }));
     }
     for (const k of BUILDABLE) this.get(`[data-build=${k}]`).addEventListener('click', () => act.place(k));
-    for (const k of ITEM_KINDS) {
-      const e = this.get(`[data-buy=${k}]`);
-      e.addEventListener('click', () => { this.shown = k; this.buy(k); });
-      for (const over of ['pointerenter', 'focus']) e.addEventListener(over, () => { this.shown = k; });
+    const describes = (e: HTMLElement, what: () => ItemKind | null, buys: boolean) => {
+      const point = () => { const k = what(); if (k) this.shown = k; };
+      for (const over of ['pointerenter', 'focus']) e.addEventListener(over, point);
+      e.addEventListener('click', () => { point(); const k = what(); if (k && buys) this.buy(k); });
+    };
+    describes(this.get('[data-buy=kit]'), () => 'kit', true);
+    for (const at of BODY) {
+      describes(this.get(`[data-on=${at}]`), () => this.wearing?.[at] ?? null, false);
+      this.steps(at).forEach((e, i) => describes(e, () => nextFor(at, this.wearing?.[at] ?? null)[i] ?? null, true));
+      const sell = this.get(`[data-sell=${at}]`);
+      sell.addEventListener('pointerenter', () => { this.shown = this.wearing?.[at] ?? this.shown; });
+      sell.addEventListener('click', () => this.sell(at));
     }
     for (const id of ['#open', '#close']) this.get(id).addEventListener('click', () => this.toggleShop());
     for (const e of this.el.querySelectorAll<HTMLElement>('[data-use]')) e.addEventListener('click', () => act.use(Number(e.dataset.use)));
-    for (const e of this.el.querySelectorAll<HTMLElement>('[data-wear]')) e.addEventListener('click', () => { this.shown = this.wearing?.[e.dataset.wear as BodySlot]?.kind ?? GEAR_KINDS.find((g) => GEAR[g].slot === e.dataset.wear)!; this.toggleShop(true); });
+    for (const e of this.el.querySelectorAll<HTMLElement>('[data-wear]')) e.addEventListener('click', () => { this.shown = this.wearing?.[e.dataset.wear as BodySlot] ?? TREES[e.dataset.wear as BodySlot][0][0]; this.toggleShop(true); });
     for (const [i, k] of SLOTS.entries()) {
       // Raising is the only thing to do with a click, because a cast needs a direction.
       this.get(`[data-spell=${k}] .learn`).addEventListener('click', () => act.send({ player: this.player, type: 'learn', spell: k }));
@@ -241,7 +263,7 @@ export class Hud {
     this.might = '';
     this.siteKey = '';
     const { class: c } = wardenOf(warden);
-    this.shown = c === 'Magical' ? 'staff' : c === 'Hybrid' ? 'runeblade' : 'sword';
+    this.shown = c === 'Magical' ? 'Staff' : 'Sword';
     this.toggleShop(false);
   }
 
@@ -250,31 +272,40 @@ export class Hud {
   }
   get shopping() { return !this.get('#shop').hidden; }
 
+  private steps = (at: BodySlot) => [...this.el.querySelectorAll<HTMLElement>(`[data-step=${at}]`)];
+
   private buy(k: ItemKind) {
-    const swap = this.swaps?.(k);
+    const slot = k === 'kit' ? null : GEAR[k].slot;
+    // What it can become next appears in the same place, so a hasty second click must not choose a path.
+    if (slot && this.bought?.slot === slot && performance.now() - this.bought.at < 700) return;
+    if (slot) this.bought = { slot, at: performance.now() };
+    this.act.send({ player: this.player, type: 'buy', item: k });
+  }
+
+  private sell(at: BodySlot) {
+    if (!this.wearing?.[at]) return;
     clearTimeout(this.sureTimer);
-    if (swap && this.sure !== k) {
-      this.sure = k;
-      this.sureTimer = window.setTimeout(() => { this.sure = null; }, 5000);
+    if (this.sure !== at) {
+      this.sure = at;
+      this.sureTimer = window.setTimeout(() => { this.sure = null; }, 4000);
       return;
     }
     this.sure = null;
-    this.act.send({ player: this.player, type: 'buy', item: k });
+    this.act.send({ player: this.player, type: 'sell', slot: at });
   }
 
   private drawItems(s: GameState, using: boolean) {
     const p = s.players[this.player];
     const near = atShop(s, this.player);
     this.wearing = p.gear;
-    this.swaps = (k) => !buyProblem(s, this.player, k) && RESOURCES.every((r) => k === 'kit' || s.stock[p.team][r] >= gearCost(k, 0)[r]) && !!replacedBy(p, k);
     for (const k of BODY) {
       const [e, it] = [this.get(`[data-wear=${k}]`), p.gear[k]];
-      this.html(e.querySelector('.pic')!, itemPicture(it?.kind ?? GEAR_KINDS.find((g) => GEAR[g].slot === k)!, it?.level));
-      this.html(e.querySelector('b')!, it ? '<i></i>'.repeat(it.level) : '');
-      const tip = it ? `${GEAR[it.kind].name}, level ${it.level} of ${GEAR_MAX}: ${GEAR[it.kind].about} per level` : `${BODY_NAMES[k]}: nothing yet. The shop sells ${GEAR_KINDS.filter((g) => GEAR[g].slot === k).map((g) => GEAR[g].name.toLowerCase()).join(', ')}`;
+      this.html(e.querySelector('.pic')!, itemPicture(it ?? TREES[k][0][0]));
+      this.html(e.querySelector('b')!, it ? '<i></i>'.repeat(GEAR[it].tier) : '');
+      const tip = it ? `${it}: ${sumOf(it, this.warden)}${traitsOf(it).map((t) => `\n${t[0]}: ${t[1]}`).join('')}` : `${BODY_NAMES[k]}: nothing yet. The shop sells ${TREES[k][0].join(', ')}`;
       if (e.title !== tip) e.title = tip;
       e.classList.toggle('empty', !it);
-      e.style.setProperty('--metal', it ? metalOf(it.level)[1] : 'transparent');
+      e.style.setProperty('--metal', it ? metalFor(it)[1] : 'transparent');
     }
     for (const [i, o] of POTIONS.entries()) {
       const [e, left] = [this.get(`[data-use="${i}"]`), p.potions[i]];
@@ -299,57 +330,85 @@ export class Hud {
     this.get('#open').classList.toggle('on', near);
     if (!this.shopping) return;
     this.set('#shop .where', near ? isAlive(heroOf(s, this.player)) ? 'You are in your fountain. Point at an item to read about it, and click to buy it' : 'Buy something while you wait to return to life' : 'Return to your fountain to buy. Hold B to go there');
-    for (const k of ITEM_KINDS) {
-      const e = this.get(`[data-buy=${k}]`);
-      const have = itemOf(p, k);
-      const full = have >= mostOf(k);
-      this.html(e.querySelector('.pic')!, itemPicture(k, have + (full ? 0 : 1)));
-      this.html(e.querySelector('b')!, k === 'kit' ? (have ? String(have) : '') : '<i></i>'.repeat(have));
-      const cost = k === 'kit' ? null : gearCost(k, have);
-      this.html(e.querySelector('.price')!, full ? '<span>Full</span>' : cost ? this.price(cost, s.stock[p.team])
-        : `<span class="${s.gems[p.team] < TOWER_KIT.gems ? 'short' : ''}"><i class="dot" style="background:${css(GEM_COLOR)}"></i>${TOWER_KIT.gems}</span>`);
-      e.style.setProperty('--metal', k === 'kit' ? css(GEM_COLOR) : metalOf(have)[1]);
-      e.classList.toggle('worn', have > 0);
-      e.classList.toggle('shown', this.shown === k);
-      e.classList.toggle('sure', this.sure === k && !!replacedBy(p, k));
-      // Not really disabled, or the pointer could not ask what it is.
-      const off = !!buyProblem(s, this.player, k);
-      e.setAttribute('aria-disabled', String(off));
-      e.classList.toggle('poor', off || (cost ? !canAfford(s.stock[p.team], cost) : s.gems[p.team] < TOWER_KIT.gems));
+    const { gold } = s.stock[p.team];
+    for (const at of BODY) {
+      const it = p.gear[at];
+      const on = this.get(`[data-on=${at}]`);
+      this.html(on.querySelector('.pic')!, it ? itemPicture(it) : '');
+      on.setAttribute('aria-label', it ?? `${BODY_NAMES[at]}: nothing yet`);
+      on.classList.toggle('bare', !it);
+      on.classList.toggle('shown', !!it && this.shown === it);
+      on.style.setProperty('--metal', it ? metalFor(it)[1] : 'transparent');
+      const sell = this.get<HTMLButtonElement>(`[data-sell=${at}]`);
+      sell.hidden = !it;
+      sell.disabled = !near;
+      sell.classList.toggle('sure', this.sure === at);
+      if (it) this.html(sell, this.sure === at ? 'Sure?' : `Sell <i class="dot" style="background:${css(RES_COLOR.gold)}"></i>${worthBack(it)}`);
+      const next = nextFor(at, it);
+      this.steps(at).forEach((e, i) => {
+        const k = next[i];
+        e.hidden = !k;
+        if (!k) return;
+        this.html(e.querySelector('.pic')!, itemPicture(k));
+        const { price } = GEAR[k];
+        this.html(e.querySelector('.price')!, `<span class="${gold < price ? 'short' : ''}"><i class="dot" style="background:${css(RES_COLOR.gold)}"></i>${price}</span>`);
+        e.setAttribute('aria-label', k);
+        e.style.setProperty('--metal', metalFor(k)[1]);
+        e.classList.toggle('shown', this.shown === k);
+        // Not really disabled, or the pointer could not ask what it is.
+        e.setAttribute('aria-disabled', String(!near));
+        e.classList.toggle('poor', !near || gold < price);
+      });
+      this.set(`[data-part=${at}] .done`, next.length ? '' : 'Fully upgraded');
     }
+    const box = this.get('[data-buy=kit]');
+    this.html(box.querySelector('.pic')!, itemPicture('kit'));
+    this.html(box.querySelector('b')!, p.kits ? String(p.kits) : '');
+    this.html(box.querySelector('.price')!, p.kits >= TOWER_KIT.stack ? '<span>Full</span>' : `<span class="${s.gems[p.team] < TOWER_KIT.gems ? 'short' : ''}"><i class="dot" style="background:${css(GEM_COLOR)}"></i>${TOWER_KIT.gems}</span>`);
+    box.style.setProperty('--metal', css(GEM_COLOR));
+    box.classList.toggle('shown', this.shown === 'kit');
+    const off = !!buyProblem(s, this.player, 'kit');
+    box.setAttribute('aria-disabled', String(off));
+    box.classList.toggle('poor', off || s.gems[p.team] < TOWER_KIT.gems);
     this.describe(s, this.shown);
   }
 
   /** The pane at the left of the shop. */
   private describe(s: GameState, k: ItemKind) {
     const p = s.players[this.player];
-    const have = itemOf(p, k);
-    const full = have >= mostOf(k);
-    const old = replacedBy(p, k);
-    const name = (g: GearKind) => GEAR[g].name.toLowerCase();
     const say = (part: string, text: string) => this.set(`#ware ${part}`, text);
-    this.html(this.get('#ware .pic'), itemPicture(k, have + (full ? 0 : 1)));
-    say('strong', factsOf(k).name);
-    say('.at', k === 'kit' ? `Consumable${have ? `, you carry ${have}` : ''}` : `${BODY_NAMES[GEAR[k].slot]}${have ? `, level ${have} of ${GEAR_MAX}` : ''}`);
-    say('.gives', k === 'kit' ? `+${percent(TOWER_KIT.health)} health and +${percent(TOWER_KIT.damage)} damage for a tower` : `${GEAR[k].about} per level`);
-    say('.what', k === 'kit' ? `Use it on one of your team's towers with ${KIT_KEY}. A tower takes ${TOWER_KIT.most} at most, and loses them when it falls` : (Object.keys(GEAR[k].gives) as Array<keyof Gains>).flatMap((g) => WHAT[g] ?? []).join('. '));
-    say('.next', k === 'kit' || !have ? '' : full ? `You have all of it: ${sumOf(k, have)}` : `Now ${sumOf(k, have)}. Next level ${sumOf(k, have + 1)}`);
+    const near = atShop(s, this.player);
+    this.html(this.get('#ware .pic'), itemPicture(k));
+    if (k === 'kit') {
+      say('strong', TOWER_KIT.name);
+      say('.at', `Consumable${p.kits ? `, you carry ${p.kits}` : ''}`);
+      say('.gives', `+${percent(TOWER_KIT.health)} health and +${percent(TOWER_KIT.damage)} damage for a tower`);
+      say('.what', `Use it on one of your team's towers with ${KIT_KEY}. A tower takes ${TOWER_KIT.most} at most, and loses them when it falls`);
+      for (const part of ['.traits', '.into']) this.html(this.get(`#ware ${part}`), '');
+      say('.fits', '');
+      say('.do', p.kits >= TOWER_KIT.stack ? 'You carry the most you can' : !near ? '' : s.gems[p.team] < TOWER_KIT.gems ? 'Not enough gems. The boss at the center drops them' : 'Click to buy it');
+      return;
+    }
+    const { slot, tier, from, into, price, gives } = GEAR[k];
+    const worn = p.gear[slot] === k;
+    say('strong', k);
+    say('.at', `${BODY_NAMES[slot]}, tier ${tier}${from.length === 1 ? `. Pure ${from[0]}` : from.length ? `. ${from.join(' + ')}` : ''}`);
+    say('.gives', sumOf(k, this.warden));
+    this.html(this.get('#ware .traits'), traitsOf(k).map(([name, about]) => `<p><b>${name}</b> ${about}</p>`).join(''));
+    // Whoever has got this far knows what the numbers mean.
+    say('.what', tier === 1 ? (Object.keys(gives) as Array<keyof Gains>).flatMap((g) => WHAT[g] ?? []).join('. ') : '');
     say('.fits', this.fits(k));
-    say('.old', old ? `Replaces your ${name(old.kind)}, level ${old.level}. Half of what you paid for it comes back` : '');
-    const poor = k === 'kit' ? s.gems[p.team] < TOWER_KIT.gems : !canAfford(s.stock[p.team], gearCost(k, have));
-    const sure = this.sure === k && !!old;
-    say('.do', full ? (k === 'kit' ? 'You carry the most you can' : 'Highest level') : !atShop(s, this.player) ? '' : poor ? (k === 'kit' ? 'Not enough gems. The boss at the center drops them' : 'You can\'t afford it yet') : sure ? `Click again to give up your ${name(old.kind)}` : k !== 'kit' && have ? `Click to raise it to level ${have + 1}` : 'Click to buy it');
-    this.get('#ware .do').classList.toggle('sure', sure && !poor);
+    this.html(this.get('#ware .into'), into.length ? `<h4>Can become</h4>${into.map((n) => `<div><span class="pic">${itemPicture(n)}</span><span>${n}<small>${tier === 1 ? sumOf(n, this.warden) : traitNames(n)}</small></span></div>`).join('')}` : '');
+    say('.do', worn ? `You wear this. Selling it brings back ${worthBack(k)} gold` : buyProblem(s, this.player, k) ? '' : s.stock[p.team].gold < price ? 'You can\'t afford it yet' : tier === 1 ? 'Click to buy it' : 'Click to upgrade. This closes the other paths');
   }
 
   /** A warning about something for more damage that this warden's abilities make no use of. */
-  private fits(k: ItemKind) {
+  private fits(k: GearKind) {
     const { class: c, name } = wardenOf(this.warden);
-    if (!c || k === 'kit') return '';
-    const { ad, ap }: Gains = GEAR[k].gives;
-    if (!ad && !ap) return '';
-    if (ad && ap) return c === 'Hybrid' ? '' : `Only half of it helps ${name}'s abilities`;
-    return c === 'Hybrid' || c === (ad ? 'Physical' : 'Magical') ? '' : `Does nothing for ${name}'s abilities`;
+    const { ad, ap } = GEAR[k].gives;
+    if (!c || (!ad && !ap)) return '';
+    if (ad && ap) return c === 'Hybrid' ? '' : `Only the ${c === 'Magical' ? 'AP' : 'AD'} helps ${name}'s abilities`;
+    return c === 'Hybrid' || c === (ad ? 'Physical' : 'Magical') ? '' : `The ${ad ? 'AD' : 'AP'} does nothing for ${name}'s abilities`;
   }
 
   toggleHelp() {
@@ -359,10 +418,16 @@ export class Hud {
 
   note(text: string) {
     const n = this.get('#note');
-    n.textContent = text;
+    // Saying the same again only brings it back.
+    if (n.lastElementChild?.textContent !== text) {
+      const line = document.createElement('div');
+      line.textContent = text;
+      n.append(line);
+      while (n.childElementCount > 12) n.firstElementChild!.remove();
+    }
     n.classList.add('on');
     clearTimeout(this.noteTimer);
-    this.noteTimer = window.setTimeout(() => n.classList.remove('on'), 2600);
+    this.noteTimer = window.setTimeout(() => n.classList.remove('on'), 6000);
   }
 
   /** The box being dragged around workers, in screen pixels. */
@@ -429,8 +494,8 @@ export class Hud {
     this.set('#hero .life span', `${hp} / ${hero.maxHp}`);
 
     this.life = hero.hp;
-    this.get('#hero .mana i').style.transform = `scaleX(${p.mana / HERO.mana})`;
-    this.set('#hero .mana span', `${Math.floor(p.mana)} / ${HERO.mana}`);
+    this.get('#hero .mana i').style.transform = `scaleX(${p.mana / maxMana(p)})`;
+    this.set('#hero .mana span', `${Math.floor(p.mana)} / ${maxMana(p)}`);
     this.drawSpells(p);
     this.drawStats(s);
 
@@ -456,7 +521,7 @@ export class Hud {
     this.set('#income', `Income +${Math.floor((incomeOf(s) - 1) * 100)}%`);
     const waiting = waitingOf(s, this.player);
     const hired = [...armyOf(s, this.player), ...waiting].filter(isHired).length;
-    this.set('#waiting', p.hold ? `Held back: ${waiting.length || 'nobody'}` : `Next wave: ${waiting.length || 'nobody'} ready`);
+    this.set('#waiting', p.hold ? `Held back: ${waiting.length}` : `Next wave: ${waiting.length}`);
     this.get('#hold').setAttribute('aria-pressed', String(p.hold));
     this.set('#hold span', p.hold ? 'Let go' : 'Hold');
     this.set('#army', `Army ${armySize(s, this.player)} / ${armyMax(s, this.player)}${hired ? ` + ${hired} hired` : ''}`);
@@ -466,7 +531,7 @@ export class Hud {
     train.classList.toggle('poor', stock.food < WORKER.cost.food);
     this.html(this.get('#buffs'), (Object.keys(hero.buffs) as BuffKind[]).map((k) =>
       `<span title="${BUFFS[k].about}"><i class="dot" style="background:${css(BUFFS[k].color)}"></i>${BUFFS[k].name} ${Math.ceil(hero.buffs[k]!)}s</span>`).join('')
-      + (Object.keys(hero.fx) as FxKind[]).flatMap((k) => (FX_CHIPS[k] ? [`<span><i class="dot" style="background:${css(FX_CHIPS[k][1])}"></i>${FX_CHIPS[k][0]}${k === 'shield' || k === 'plate' ? ` ${Math.ceil(hero.fx[k]!.power)}` : ''}</span>`] : [])).join(''));
+      + (Object.keys(hero.fx) as FxKind[]).flatMap((k) => (FX_CHIPS[k] ? [`<span><i class="dot" style="background:${css(FX_CHIPS[k][1])}"></i>${FX_CHIPS[k][0]}${k === 'shield' || k === 'plate' || k === 'bark' ? ` ${Math.ceil(hero.fx[k]!.power)}` : ''}</span>`] : [])).join(''));
 
     for (const k of BUILDABLE) {
       const b = this.get(`[data-build=${k}]`);
@@ -491,10 +556,10 @@ export class Hud {
     const hero = heroOf(s, this.player);
     const m = mightOf(p, hero);
     const less = (n: number) => percent(1 - getsThrough(n));
-    const [armor, resist] = [armorOf(p), resistOf(p)];
+    const [armor, resist] = [armorOf(p, hero), resistOf(p)];
     const tips = {
-      ad: `Attack damage. Each attack does ${Math.round(damageOf(s, hero))} ${dealsOf(s, hero)} damage. Bonus AD, ${m.ad} now, comes from the Sword and some abilities`,
-      ap: 'Ability power. It comes from the Staff',
+      ad: `Attack damage. Each attack does ${Math.round(damageOf(s, hero))} ${dealsOf(s, hero)} damage. Bonus AD, ${m.ad} now, comes from items and some abilities`,
+      ap: 'Ability power. It comes from items',
       armor: `Armor. You take ${less(armor)} less physical damage. Soldiers and mercenaries do true damage, which ignores it`,
       resist: `Magic resistance. You take ${less(resist)} less magical damage. Soldiers and mercenaries do true damage, which ignores it`,
     };
@@ -525,12 +590,14 @@ export class Hud {
       const rank = p.spells[k];
       e.classList.toggle('unknown', !rank);
       e.classList.toggle('waiting', wait > 0);
-      e.classList.toggle('dry', rank > 0 && (p.mana < manaOf(a, rank) || (a.health ?? 0) >= (this.life ?? Infinity)));
+      e.classList.toggle('dry', rank > 0 && (p.mana < manaFor(p, a, rank) || (a.health ?? 0) >= (this.life ?? Infinity)));
       e.classList.toggle('busy', !!p.busy && p.busy.slot !== k);
       e.classList.toggle('going', p.busy?.slot === k);
       this.set(`[data-spell=${k}] .wait`, wait > 0 ? String(Math.ceil(wait)) : '');
       const locked = k === 'r' && !rank && p.level < ULTIMATE_LEVELS[0];
       this.set(`[data-spell=${k}] .icon span`, locked ? `Level ${ULTIMATE_LEVELS[0]}` : a.spends && saved(p) >= 1 ? `${a.name} +${Math.round(saved(p))}` : a.name);
+      const name = e.querySelector('.icon span')!;
+      name.classList.toggle('long', name.textContent!.length > 13);
       e.querySelectorAll('.pips i').forEach((pip, i) => pip.classList.toggle('on', i < rank));
       e.querySelector<HTMLElement>('.learn')!.hidden = !!learnProblem(p, k);
     }
@@ -538,14 +605,15 @@ export class Hud {
 
   private drawScore(s: GameState) {
     const mine = s.players[this.player].team;
+    const big = s.players.length > 4;
     const team = (t: 'good' | 'evil') => {
       const keep = keepOf(s, t);
       const share = keep ? keep.hp / maxHpOf(keep) : 0;
-      return `<div class="keep" title="${t === mine ? 'Your' : 'Enemy'} keep"><i style="background:${css(TEAM_COLOR[t])};transform:scaleX(${share.toFixed(3)})"></i></div>
-        ${s.players.filter((p) => p.team === t).map((p) => `<div class="who" title="Warden, level, kills / deaths"><i class="dot" style="background:${css(TEAM_COLOR[t])}"></i>
-          <span>${this.name(s, p.id)}</span><span class="soft">${wardenOf(p.warden).name}, lv ${p.level}, ${p.kills} / ${p.deaths}</span></div>`).join('')}`;
+      return `<div class="team"><div class="keep" title="${t === mine ? 'Your' : 'Enemy'} keep"><i style="background:${css(TEAM_COLOR[t])};transform:scaleX(${share.toFixed(3)})"></i></div>
+        <div class="all${big ? ' big' : ''}">${s.players.filter((p) => p.team === t).map((p) => `<div class="who${p.id === this.player ? ' me' : ''}" title="${big ? `${this.name(s, p.id)}: w` : 'W'}arden, level, kills / deaths">${big ? '' : `<span class="name">${this.name(s, p.id)}</span>`}
+          <span class="soft">${wardenOf(p.warden).name}</span><span class="soft">${p.level}</span><span>${p.kills}${big ? '/' : ' / '}${p.deaths}</span></div>`).join('')}</div></div>`;
     };
-    this.html(this.get('#score'), `<div class="row"><div class="clock">${clock(s)}</div><div class="wave" title="Everyone's soldiers set out at the same moment: every ${WAVE.every} seconds, and every ${WAVE.later} after ${WAVE.after / 60} minutes">Next wave ${minutes(Math.ceil(nextWave(s)))}</div></div>${team(mine)}${team(enemyOf(mine))}`);
+    this.html(this.get('#score'), `${team(mine)}<div class="time"><div class="clock">${clock(s)}</div><div class="wave" title="Everyone's soldiers set out at the same moment: every ${WAVE.every} seconds, and every ${WAVE.later} after ${WAVE.after / 60} minutes">Wave in ${minutes(Math.ceil(nextWave(s)))}</div></div>${team(enemyOf(mine))}`);
   }
 
   /** The panel for the building you have selected. */

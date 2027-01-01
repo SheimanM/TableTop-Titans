@@ -1,0 +1,54 @@
+#arrange { position: absolute; right: 104px; top: 12px; pointer-events: auto; }
+.being-arranged #arrange { display: none; }
+#arranging { position: absolute; inset: 0; z-index: 4; pointer-events: auto; background: #0002; }
+#arranging .gridlines {
+  position: absolute; inset: 0;
+  background-image: linear-gradient(90deg, #ffffff18 1px, transparent 1px), linear-gradient(#ffffff18 1px, transparent 1px),
+    linear-gradient(90deg, #ffffff30 1px, transparent 1px), linear-gradient(#ffffff30 1px, transparent 1px);
+}
+/* The middle of the window. */
+#arranging .gridlines::before, #arranging .gridlines::after { content: ''; position: absolute; background: #ffd86a80; }
+#arranging .gridlines::before { left: 50%; top: 0; bottom: 0; width: 1px; }
+#arranging .gridlines::after { top: 50%; left: 0; right: 0; height: 1px; }
+#arranging [data-frame] { position: absolute; outline: 1px dashed #ffd86aa0; cursor: move; touch-action: none; }
+#arranging [data-frame] span { position: absolute; left: 0; top: 0; padding: 0 5px; font-size: 11px; line-height: 15px; color: #17110d; background: #ffd86ac0; pointer-events: none; white-space: nowrap; }
+#arranging [data-frame].picked { outline: 2px solid var(--gold); background: #ffd86a14; z-index: 1; }
+#arranging [data-frame].stand-in { background: #211a15b0; }
+#arranging [data-frame=shop] { background: none; }
+#arranging [data-corner] { position: absolute; width: 14px; height: 14px; background: var(--gold); border: 2px solid #17110d; border-radius: 3px; }
+#arranging [data-corner=nw] { left: -7px; top: -7px; cursor: nwse-resize; }
+#arranging [data-corner=ne] { right: -7px; top: -7px; cursor: nesw-resize; }
+#arranging [data-corner=sw] { left: -7px; bottom: -7px; cursor: nesw-resize; }
+#arranging [data-corner=se] { right: -7px; bottom: -7px; cursor: nwse-resize; }
+/* The sides stretch only the box. */
+#arranging [data-corner=n], #arranging [data-corner=s] { left: 50%; width: 28px; height: 10px; margin-left: -14px; cursor: ns-resize; background: #5ff0ff; }
+#arranging [data-corner=e], #arranging [data-corner=w] { top: 50%; width: 10px; height: 28px; margin-top: -14px; cursor: ew-resize; background: #5ff0ff; }
+#arranging [data-corner=n] { top: -5px; }
+#arranging [data-corner=s] { bottom: -5px; }
+#arranging [data-corner=e] { right: -5px; }
+#arranging [data-corner=w] { left: -5px; }
+#arranging .line { position: absolute; background: #5ff0ff; z-index: 2; pointer-events: none; box-shadow: 0 0 4px #5ff0ff; }
+#arranging .up { top: 0; bottom: 0; width: 1px; }
+#arranging .across { left: 0; right: 0; height: 1px; }
+#arranging .tool { position: absolute; left: 50%; top: 110px; transform: translateX(-50%); width: 330px; padding: 10px 14px 12px; z-index: 3; font-size: 13px; }
+#arranging .head { cursor: move; touch-action: none; }
+#arranging h2 { margin: 0; font-size: 16px; }
+#arranging p { margin: 6px 0; color: var(--soft); }
+#arranging .said { white-space: pre-line; user-select: text; margin-bottom: 0; }
+#arranging .said:empty { display: none; }
+#arranging .now { display: flex; flex-direction: column; }
+#arranging .now span { color: var(--gold); font-variant-numeric: tabular-nums; }
+#arranging label { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+#arranging input[type=range] { flex: 1; accent-color: var(--gold); }
+#arranging label.tick { gap: 6px; }
+#arranging select { font: inherit; color: var(--ink); background: #17110d; border: 1px solid #7a5f41; border-radius: 6px; }
+#arranging .also { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 6px; }
+#arranging .also label { margin: 0; }
+#arranging .tool > .row:not(.head) { margin-top: 10px; }
+/* Its parts are placed one by one then. */
+#hud.arranged #deck { inset: 0; display: block; zoom: 1; }
+#hud.arranged #shop { max-width: calc((100vw - 28px) / var(--size-shop)); max-height: calc((100vh - 70px) / var(--size-shop)); }
+#hud.arranged #help:not(.shut) { max-height: calc((100vh - 24px) / var(--size-help)); }
+/* A stretched box keeps its size whatever is in it: what doesn't fit sticks out. The opened help is another window. */
+#hud .set-wide:not(#help:not(.shut)) { box-sizing: border-box; width: var(--wide) !important; min-width: 0 !important; max-width: none !important; }
+#hud .set-tall:not(#help:not(.shut)) { box-sizing: border-box; height: var(--tall) !important; min-height: 0 !important; max-height: none !important; }

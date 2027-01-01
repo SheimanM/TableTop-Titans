@@ -2,16 +2,17 @@
 // person can give, so it follows every rule that people do.
 
 import {
-  BUILDINGS, CAPTURE, CLAIM, HERO, KNACKS, METEOR, RESOURCES, SOLDIERS, TICK_RATE, GEAR, GEAR_MAX, POTIONS, WORKER,
-  counter, isBoss, rushCost, gearCost, type BuildingKind, type Resource, type SoldierKind, type Stock, type GearKind,
+  BUILDINGS, CAPTURE, CLAIM, HERO, KNACKS, METEOR, RESOURCES, SOLDIERS, TICK_RATE, POTIONS, WORKER,
+  counter, isBoss, rushCost, type BuildingKind, type Resource, type SoldierKind, type Stock,
 } from './balance';
 import {
-  armyMax, armyOf, atShop, itemOf, armySize, canAfford, levelCost, squadOf, waitingOf, canRaid, enemyOf, heroOf, inFountain, isAlive, isFlying, isMonster, isSoldier, isUnclaimed, learnProblem, nextWave, placementProblem, reaches,
+  armyMax, armyOf, atShop, armySize, canAfford, levelCost, squadOf, waitingOf, canRaid, enemyOf, heroOf, inFountain, isAlive, isFlying, isMonster, isSoldier, isUnclaimed, learnProblem, maxMana, nextWave, placementProblem, reaches,
   startStock, radiusOf, speedOf, statsOf, workersOf, type Building, type Command, type GameState, type Lane, type Unit,
 } from './game';
 import { canSee, seesPoint } from './sight';
 import { abilityOf, canPay, has, reachOf, shapeHits } from './spells';
 import { SLOTS, type Ability, type Slot, wardenOf } from './wardens';
+import { GEAR, TIERS, nextFor, type GearKind } from './gear';
 import { BASES, CAMPS, FOUNTAINS, LANES, NODES, PLOTS, TOWER_SITES, dist, type Point } from './map';
 
 const THINK_EVERY = TICK_RATE / 2;
@@ -20,7 +21,7 @@ const THINK_EVERY = TICK_RATE / 2;
 export type Skill = 'easy' | 'normal';
 const LIMITS = {
   easy: { workers: 5, army: 12, upgrades: 1 },
-  normal: { workers: WORKER.max, army: Infinity, upgrades: GEAR_MAX },
+  normal: { workers: WORKER.max, army: Infinity, upgrades: TIERS },
 };
 
 /** What this player wants to do now. Call once per tick; it is idle on most of them. */
@@ -109,20 +110,39 @@ function callRaid(s: GameState, player: number): Command[] {
   return from && target ? [{ player, type: 'raid', building: from.id, target: target.id }] : [];
 }
 
-/** What a bot wants from the shop: the next level for the place on its body that has the least, out of what helps its warden and holds off what the enemy wardens do. */
-function nextItem(s: GameState, p: GameState['players'][number]): GearKind {
-  const mine = wardenOf(p.warden).class;
+/** What each class wants to end up with. The two sets of weapons take turns, so that not everyone carries the same. */
+const WISHES: Record<'Physical' | 'Magical' | 'Hybrid', { main: GearKind[]; off: GearKind[]; feet: GearKind[]; head: GearKind[] }> = {
+  Physical: { main: ['Reaver', 'Executioner'], off: ['Ironthorn', 'Titan Fists'], feet: ["Raider's Boots", 'Warpath Boots'], head: ['Titan Helm', 'Helm of Ages'] },
+  Magical: { main: ['Worldstaff', 'Witchspire'], off: ['Spirit Hands', 'Moonmirror'], feet: ['Warpath Boots', 'Battle Treads'], head: ["King's Helm", 'Titan Helm'] },
+  Hybrid: { main: ['Runic Claymore', 'Moonblade'], off: ['Mirror of Dawn', 'Bastion Mirror'], feet: ['Battle Treads', "Charger's Boots"], head: ['Titan Helm', "Conqueror's Crown"] },
+};
+const goldFor = (kind: GearKind): Stock => ({ food: 0, wood: 0, gold: GEAR[kind].price });
+/** Whether something can still become something else, or is it already. */
+const leadsTo = (from: GearKind, to: GearKind): boolean => from === to || GEAR[from].into.some((k) => leadsTo(k, to));
+
+/** What a bot buys next: a step for the place on its body that is furthest behind, out of what helps its warden and holds off what the enemy wardens do. */
+function nextItem(p: GameState['players'][number], s: GameState, most: number): GearKind | null {
   const foes = s.players.filter((o) => o.team !== p.team);
   const harm = foes.reduce((n, o) => { const w = wardenOf(o.warden); return n + (w.deals === 'magical' ? 1 : -1) * (w.class === 'Hybrid' ? 0.5 : 1); }, 0);
   const magic = harm > 0;
-  // Against a bit of both, the legs are for the other kind.
   const both = Math.abs(harm) < foes.length * 0.75;
-  const wear: GearKind[] = [
-    mine === 'Magical' ? 'staff' : mine === 'Hybrid' ? 'runeblade' : 'sword', 'helm', magic ? 'cloak' : 'armor', 'boots',
-    magic !== both ? 'leggings' : 'greaves', mine === 'Magical' ? 'orb' : 'dagger',
+  const wish = WISHES[wardenOf(p.warden).class ?? 'Physical'];
+  const turn = p.id >> 1 & 1;
+  const goals: GearKind[] = [
+    wish.main[turn], wish.head[turn], both ? 'Templar Plate' : magic ? 'Nightcloak' : 'Dragonplate', wish.off[turn],
+    both ? 'Crusader Greaves' : magic ? 'Spellwoven Leggings' : 'Colossus Greaves', wish.feet[turn],
   ];
-  // Whoever took over from a person keeps to what they wear already.
-  return wear.map((k) => p.gear[GEAR[k].slot]?.kind ?? k).reduce((a, b) => (itemOf(p, b) < itemOf(p, a) ? b : a));
+  let best: GearKind | null = null;
+  for (const goal of goals) {
+    const { slot } = GEAR[goal];
+    const worn = p.gear[slot];
+    if ((worn ? GEAR[worn].tier : 0) >= most) continue;
+    // Whoever took over from a person goes on from what they wear already.
+    const steps = nextFor(slot, worn);
+    const step = steps.find((k) => leadsTo(k, goal)) ?? steps[0];
+    if (step && (!best || GEAR[step].tier < GEAR[best].tier)) best = step;
+  }
+  return best;
 }
 
 /** A sip when it helps in a fight, or when it is bad enough. */
@@ -131,7 +151,7 @@ function drink(s: GameState, player: number): Command[] {
   if (!isAlive(h) || inFountain(p.team, h)) return [];
   const health = h.hp / h.maxHp;
   const fight = s.units.some((u) => u.team !== p.team && isAlive(u) && dist(u, h) < 25);
-  return POTIONS.flatMap(({ kind }, potion) => (p.potions[potion] <= 0 && (kind === 'health' ? health < (fight ? 0.55 : 0.35) : fight && p.mana < HERO.mana * 0.35) ? [{ player, type: 'drink' as const, potion }] : []));
+  return POTIONS.flatMap(({ kind }, potion) => (p.potions[potion] <= 0 && (kind === 'health' ? health < (fight ? 0.55 : 0.35) : fight && p.mana < maxMana(p) * 0.35) ? [{ player, type: 'drink' as const, potion }] : []));
 }
 
 function economy(s: GameState, player: number, skill: Skill): Command[] {
@@ -151,8 +171,8 @@ function economy(s: GameState, player: number, skill: Skill): Command[] {
   const wanted = Math.min(limit.workers, 4 + Math.floor(minutes));
   if (crew.length + p.training.length < wanted && !p.training.length && take(WORKER.cost)) out.push({ player, type: 'trainWorker' });
 
-  // Fewer hands on gold, because fights and camps bring in plenty.
-  const share: Stock = { food: 0.42, wood: 0.36, gold: 0.22 };
+  // Fights and camps bring in gold as well, but everything their wardens wear costs nothing else.
+  const share: Stock = { food: 0.36, wood: 0.34, gold: 0.3 };
   // Move people off whatever is piling up.
   for (const r of RESOURCES) if (s.stock[p.team][r] > 500) share[r] *= 0.3;
   const sum = share.food + share.wood + share.gold;
@@ -182,9 +202,9 @@ function economy(s: GameState, player: number, skill: Skill): Command[] {
 
   // Whoever is at the shop buys before anything else is spent, because it may be a while until they are back.
   if (!saving && atShop(s, player) && minutes > 1) {
-    const next = nextItem(s, p);
-    if (itemOf(p, next) < limit.upgrades && take(gearCost(next, itemOf(p, next)))) out.push({ player, type: 'buy', item: next });
-  } else if (heroOf(s, player).recall > 0) { const next = nextItem(s, p); take(gearCost(next, itemOf(p, next))); } // on the way there, so keep the money for it
+    const next = nextItem(p, s, limit.upgrades);
+    if (next && take(goldFor(next))) out.push({ player, type: 'buy', item: next });
+  } else if (heroOf(s, player).recall > 0) { const next = nextItem(p, s, limit.upgrades); if (next) take(goldFor(next)); } // on the way there, so keep the money for it
 
   const lane = laneOf(s, player);
   const army = [...armyOf(s, player), ...waitingOf(s, player)];
@@ -408,9 +428,8 @@ function leadHero(s: GameState, player: number, skill: Skill): Command[] {
 
   // A quiet moment, and enough for the next item: off to the shop.
   if (skill === 'normal' && s.tick > 120 * TICK_RATE && !s.players[player].busy && dist(h, fountain) > 60 && !near(foes, h, 40).length) {
-    const next = nextItem(s, s.players[player]);
-    const level = itemOf(s.players[player], next);
-    if (level < LIMITS.normal.upgrades && canAfford(budget(s, player), gearCost(next, level))) return [{ player, type: 'recall' }];
+    const next = nextItem(s.players[player], s, LIMITS.normal.upgrades);
+    if (next && canAfford(budget(s, player), goldFor(next))) return [{ player, type: 'recall' }];
   }
 
   // Claim the tower halfway along the lane while nobody holds it.

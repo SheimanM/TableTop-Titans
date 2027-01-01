@@ -3,9 +3,10 @@
 
 import { DT, HERO, REVEAL_SECONDS, counter, isBoss } from './balance';
 import {
-  addUnit, approach, blow, face, fight, heroOf, mightOf, through, isAlive, isBuilding, isFlying, isSoldier, nearestEnemy, radiusOf, reaches, setOrder, statsOf, strike, targetById, unitById,
+  addUnit, approach, blow, face, fight, heroOf, mightOf, through, isAlive, isBuilding, isFlying, isSoldier, nearestEnemy, radiusOf, reaches, setOrder, statsOf, strike, targetById, traitOf, unitById, wornOf,
   type Building, type GameState, type Player, type Unit,
 } from './game';
+import { RESTS } from './gear';
 import { HALF, dist, type Point } from './map';
 import { isBlocked, nearestFree } from './nav';
 import { canSee } from './sight';
@@ -29,16 +30,33 @@ export const power = (u: Unit, kind: FxKind) => u.fx[kind]?.power ?? 0;
 const HOLDS: FxKind[] = ['stun', 'root', 'silence', 'slow'];
 
 /** The stronger of two alike effects counts, for the longer of both times. */
-export function give(u: Unit, kind: FxKind, seconds: number, strength = 1, by = 0) {
+export function give(s: GameState, u: Unit, kind: FxKind, seconds: number, strength = 1, by = 0) {
   if (seconds <= 0 || (HOLDS.includes(kind) && has(u, 'immune'))) return;
+  if (u.kind === 'hero' && BAD.includes(kind)) {
+    const p = s.players[u.owner!];
+    seconds *= 1 - wornOf(p, 'grit');
+    const angry = traitOf(p, 'Retaliate');
+    if (angry) lend(s, u, 'frenzy', 3, angry);
+  }
   const old = u.fx[kind];
   u.fx[kind] = old && old.power > strength ? { ...old, left: Math.max(old.left, seconds) } : { left: Math.max(old?.left ?? 0, seconds), power: strength, by };
   if (kind === 'immune') for (const k of HOLDS) delete u.fx[k];
 }
 
+/** The same for what comes from items, which never prolongs something stronger. */
+export function lend(s: GameState, u: Unit, kind: FxKind, seconds: number, strength: number, by = 0) {
+  if (power(u, kind) <= strength) give(s, u, kind, seconds, strength, by);
+}
+/** What items can shorten. */
+const BAD: FxKind[] = ['stun', 'root', 'silence', 'slow', 'weak', 'burn', 'blight', 'heavy'];
+
+/** What an ability costs a player. */
+export const manaFor = (p: Player, a: Ability, rank: number) => manaOf(a, rank) * (1 - traitOf(p, 'Thrift'));
+
 /** One tick of everything at work on a unit. */
 export function runFx(u: Unit) {
   if (u.fx.regen) mend(u, u.fx.regen.power * DT);
+  if (u.fx.wind) mend(u, u.fx.wind.power * DT);
   for (const k of Object.keys(u.fx) as FxKind[]) {
     u.fx[k]!.left -= DT;
     if (u.fx[k]!.left > 1e-9) continue;
@@ -57,9 +75,9 @@ export function soak(u: Unit, damage: number, s?: GameState, from?: Unit | Build
     const p = s.players.find((o) => o.heroId === shield.by);
     if (p) p.kept = Math.min(KEPT_MOST, p.kept + taken);
   }
-  if (u.fx.rime && from && !isBuilding(from) && !has(from, 'thawed') && dist(u, from) - radiusOf(u) - radiusOf(from) < 4) {
-    give(from, 'root', u.fx.rime.power);
-    give(from, 'thawed', 2.5);
+  if (s && u.fx.rime && from && !isBuilding(from) && !has(from, 'thawed') && dist(u, from) - radiusOf(u) - radiusOf(from) < 4) {
+    give(s, from, 'root', u.fx.rime.power);
+    give(s, from, 'thawed', 2.5);
   }
   shield.power -= taken;
   if (shield.power <= 1e-9) { delete u.fx.shield; delete u.fx.rime; }
@@ -91,29 +109,30 @@ export function saved(p: Player): number {
 const AGES = 900;
 
 /** `more` is what makes it stronger, and `m` what the caster has of that. */
-function boost(u: Unit, b: Boost, rank: number, by = 0, more: Ability['scales'] = {}, m: Might = NO_MIGHT) {
+function boost(s: GameState, u: Unit, b: Boost, rank: number, by = 0, more: Ability['scales'] = {}, m: Might = NO_MIGHT) {
   const seconds = b.lasts?.[rank - 1] ?? b.seconds;
-  if (b.immune) give(u, 'immune', seconds);
+  if (b.immune) give(s, u, 'immune', seconds);
   if (b.heal) mend(u, b.heal[rank - 1] + worthOf(more.heal, m));
-  if (b.shield) give(u, 'shield', seconds, b.shield[rank - 1] + worthOf(more.shield, m), by);
+  if (b.shield) give(s, u, 'shield', seconds, b.shield[rank - 1] + worthOf(more.shield, m), by);
   if (b.plate) {
     const each = b.plate.each[rank - 1] + worthOf(more.shield, m);
     u.fx.plate = { left: AGES, power: Math.min(each * b.plate.most, power(u, 'plate') + each), by };
   }
-  if (b.rime) give(u, 'rime', seconds, b.rime[rank - 1]);
-  if (b.gale) give(u, 'gale', seconds, b.gale);
-  if (b.regen) give(u, 'regen', seconds, b.regen[rank - 1] + worthOf(more.regen, m));
-  for (const k of ['speed', 'rage', 'frenzy', 'tough', 'leech'] as const) if (b[k]) give(u, k, seconds, b[k]);
-  if (b.might) give(u, 'primed', seconds, b.might[rank - 1]);
-  if (b.each) give(u, 'flame', seconds, b.each[rank - 1] + worthOf(more.each, m));
-  if (b.next) give(u, 'edge', b.next.seconds, b.next.damage[rank - 1] + worthOf(more.next, m));
-  if (b.hidden) { give(u, 'hidden', seconds); u.revealed = 0; }
+  if (b.rime) give(s, u, 'rime', seconds, b.rime[rank - 1]);
+  if (b.gale) give(s, u, 'gale', seconds, b.gale);
+  if (b.regen) give(s, u, 'regen', seconds, b.regen[rank - 1] + worthOf(more.regen, m));
+  for (const k of ['speed', 'rage', 'frenzy', 'tough', 'leech'] as const) if (b[k]) give(s, u, k, seconds, b[k]);
+  if (b.might) give(s, u, 'primed', seconds, b.might[rank - 1]);
+  if (b.each) give(s, u, 'flame', seconds, b.each[rank - 1] + worthOf(more.each, m));
+  if (b.next) give(s, u, 'edge', b.next.seconds, b.next.damage[rank - 1] + worthOf(more.next, m));
+  if (b.hidden) { give(s, u, 'hidden', seconds); u.revealed = 0; }
 }
 
 /** What the next hit does on top. It is used up by asking. */
-export function takeEdge(u: Unit): number {
-  const more = power(u, 'edge');
-  if (more) delete u.fx.edge;
+export function takeEdge(u: Unit, attacks = false): number {
+  const more = power(u, 'edge') + (attacks ? power(u, 'charged') : 0);
+  delete u.fx.edge;
+  if (attacks) delete u.fx.charged;
   return more;
 }
 
@@ -126,22 +145,22 @@ function applyHit(s: GameState, by: Unit, t: Unit, hit: Hit, rank: number, from:
   const damage = (((hit.damage?.[i] ?? 0) + worthOf(hit.scale, m)) * counter('hero', t.kind) + (hit.share ?? 0) * t.maxHp + (hit.missing?.[i] ?? 0) * (t.maxHp - t.hp)) * scale + extra;
   // The killing blow ignores armor.
   if (hit.below && t.hp < t.maxHp * hit.below) blow(by, t, Infinity);
-  else if (hit.dooms) give(t, 'doom', hit.dooms, damage, by.id);
-  else if (damage) strike(s, by, t, damage + takeEdge(by) * counter('hero', t.kind), false, hit.drain, hit.deals);
-  if (hit.stun && (!hit.kindled || t.fx.burn?.by === by.id)) give(t, 'stun', hit.stun[i], 1, by.id);
-  if (hit.blight) give(t, 'blight', hit.blight.seconds, hit.blight.by);
+  else if (hit.dooms) give(s, t, 'doom', hit.dooms, damage, by.id);
+  else if (damage) strike(s, by, t, damage + takeEdge(by) * counter('hero', t.kind), false, hit.drain, hit.deals, 'ability');
+  if (hit.stun && (!hit.kindled || t.fx.burn?.by === by.id)) give(s, t, 'stun', hit.stun[i], 1, by.id);
+  if (hit.blight) give(s, t, 'blight', hit.blight.seconds, hit.blight.by);
   if (hit.tie) tie(s, by, t, hit.tie);
   if (hit.collects && t.fx.marked?.by === by.id) {
     delete t.fx.marked;
     s.players[by.owner!].cooldowns[hit.collects] = 0;
   }
-  if (hit.marks && t.kind === 'hero') give(t, 'marked', hit.marks, 1, by.id);
+  if (hit.marks && t.kind === 'hero') give(s, t, 'marked', hit.marks, 1, by.id);
   if (damage && by.warden && wardenOf(by.warden).embers) ember(s, by, t);
-  if (hit.root) give(t, 'root', hit.root[i]);
-  if (hit.silence) give(t, 'silence', hit.silence[i]);
-  if (hit.slow) give(t, 'slow', hit.slow.seconds, hit.slow.by);
-  if (hit.weak) give(t, 'weak', hit.weak.seconds, hit.weak.by, by.id);
-  if (hit.burn) give(t, 'burn', hit.burn.seconds, (hit.burn.each[i] + worthOf(hit.burn.scale, m)) * through(s, t, hit.deals ?? 'true'), by.id);
+  if (hit.root) give(s, t, 'root', hit.root[i]);
+  if (hit.silence) give(s, t, 'silence', hit.silence[i]);
+  if (hit.slow) give(s, t, 'slow', hit.slow.seconds, hit.slow.by);
+  if (hit.weak) give(s, t, 'weak', hit.weak.seconds, hit.weak.by, by.id);
+  if (hit.burn) give(s, t, 'burn', hit.burn.seconds, (hit.burn.each[i] + worthOf(hit.burn.scale, m)) * through(s, t, hit.deals ?? 'true'), by.id);
   if (!hit.push || isBoss(t.kind) || !statsOf(t).speed || has(t, 'immune')) return;
   const d = dist(from, t);
   const away = hit.push > 0 ? 1 : -1;
@@ -164,7 +183,7 @@ export function ember(s: GameState, by: Unit, t: Unit) {
   if (n < 3) { t.fx.ember = { left: 4, power: n, by: by.id }; return; }
   delete t.fx.ember;
   const damage = e.base + e.each * s.players[by.owner!].level + worthOf(e.scale, mightOf(s.players[by.owner!], by));
-  for (const o of inside(foesOf(s, by), t, e.radius)) strike(s, by, o, damage * counter('hero', o.kind), false);
+  for (const o of inside(foesOf(s, by), t, e.radius)) strike(s, by, o, damage * counter('hero', o.kind), false, 0, undefined, 'ability');
   s.events.push({ type: 'erupt', x: t.x, z: t.z, radius: e.radius });
 }
 
@@ -241,7 +260,7 @@ function runBurns(s: GameState) {
     // The cloud above them lets go in the last step before it is gone.
     const doom = u.fx.doom;
     const storm = doom && isAlive(u) && doom.left > DT * 0.5 && doom.left <= DT * 1.5 ? unitById(s, doom.by) : undefined;
-    if (storm) strike(s, storm, u, doom!.power, false);
+    if (storm) strike(s, storm, u, doom!.power, false, 0, undefined, 'ability');
   }
 }
 
@@ -370,7 +389,7 @@ function feast(s: GameState, p: Player, hero: Unit, a: Ability, age: number, pre
   const n = a.bites!.findIndex((at) => age < at - 1e-9 && age + DT >= at - 1e-9);
   if (n < 0 || a.shape?.kind !== 'nova') return;
   const target = unitById(s, prey);
-  if (n === 0 && target && isAlive(target) && dist(target, hero) - radiusOf(target) < a.shape.radius) give(target, 'stun', a.pounce!.holds, 1, hero.id);
+  if (n === 0 && target && isAlive(target) && dist(target, hero) - radiusOf(target) < a.shape.radius) give(s, target, 'stun', a.pounce!.holds, 1, hero.id);
   const each = shared(a.hit!, a.bites!.length);
   for (const o of shapeHits(s, hero, a.shape, hero)) applyHit(s, hero, o, each, rank, hero);
 }
@@ -410,7 +429,7 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   if (slowed(hero) && moving(a)) return refuse('You can\'t do that while slowed');
   if (has(hero, 'root') && moving(a)) return refuse('Something holds your feet');
   if (p.cooldowns[slot] > 0) return refuse(`${a.name} is not ready`);
-  if (p.mana < manaOf(a, rank)) return refuse('Not enough mana');
+  if (p.mana < manaFor(p, a, rank)) return refuse('Not enough mana');
   if (a.health && hero.hp <= a.health) return refuse('Not enough health');
   const pounced = a.pounce && pouncedOn(s, hero, a.pounce.reach);
   const chosen = a.pounce ? (pounced ? [pounced] : []) : shape && (shape.kind === 'one' || a.hit?.dooms) ? shapeHits(s, hero, shape, aim) : null;
@@ -422,12 +441,12 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
 
   const { facing } = hero;
   const walking = RULES.standStill && a.kind === 'instant' && hero.order.kind === 'move';
-  p.mana -= manaOf(a, rank);
+  p.mana -= manaFor(p, a, rank);
   if (a.health) hero.hp -= a.health;
   let extra = a.spends ? saved(p) : 0;
   if (a.spends) p.kept = 0;
   if (a.drops && hero.fx.honed) { extra += (a.hit!.damage![rank - 1] + worthOf(a.hit!.scale, mightOf(p, hero))) * hero.fx.honed.power; delete hero.fx.honed; }
-  p.cooldowns[slot] = a.cooldown[rank - 1];
+  p.cooldowns[slot] = a.cooldown[rank - 1] * (1 - traitOf(p, 'Quick mind'));
   p.busy = { slot, left: a.takes, prey: a.bites ? chosen![0].id : null };
   if (friend !== hero && a.gives !== 'self') face(hero, ((shape?.kind === 'one' || a.pounce) && chosen?.[0]) || friend || aim);
   if ((a.dash && !a.sidestep) || a.blink || a.leap) face(hero, aim);
@@ -476,12 +495,12 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
     }
   }
   if (a.boost) {
-    if (a.gives === 'self') boost(hero, a.boost, rank, 0, a.scales, might);
+    if (a.gives === 'self') boost(s, hero, a.boost, rank, 0, a.scales, might);
     else if (friend) {
-      boost(friend, a.boost, rank, a.keeps === 'blocked' ? hero.id : 0, a.scales, might);
+      boost(s, friend, a.boost, rank, a.keeps === 'blocked' ? hero.id : 0, a.scales, might);
       if (a.keeps === 'stacks') p.kept = Math.min(STACKS, p.kept + 1);
     }
-    else if (typeof a.gives === 'object' && 'friends' in a.gives) for (const o of friendsNear(s, hero, hero, a.gives.friends)) boost(o, a.boost, rank, 0, a.scales, might);
+    else if (typeof a.gives === 'object' && 'friends' in a.gives) for (const o of friendsNear(s, hero, hero, a.gives.friends)) boost(s, o, a.boost, rank, 0, a.scales, might);
   }
   // What comes down first lies there from then on. See runZones().
   if (a.zone && shape?.kind !== 'area') {
@@ -509,6 +528,20 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   if (a.summon) callPets(s, hero, a.summon, rank);
   // In mid-stride only the upper body takes part.
   if (walking) hero.facing = facing;
+  onCast(s, p, hero, might.ap);
+}
+
+/** What a warden's items do once they have used an ability. */
+function onCast(s: GameState, p: Player, hero: Unit, ap: number) {
+  const [charge, ward, tough] = [traitOf(p, 'Spellstrike'), traitOf(p, 'Ward'), traitOf(p, 'Momentum')];
+  if (charge) give(s, hero, 'charged', 6, charge * (20 + 0.2 * ap));
+  if (tough) lend(s, hero, 'tough', 2, tough);
+  if (!ward || p.rests.ward > 0) return;
+  p.rests.ward = RESTS.ward;
+  const more = ward * (40 + 0.2 * ap);
+  // On top of a shield that is there already.
+  if (hero.fx.shield) hero.fx.shield.power += more;
+  else give(s, hero, 'shield', 3, more);
 }
 
 /** Slowed in a way that keeps their feet on the ground. */
@@ -522,7 +555,7 @@ export const isCasting = (s: GameState, u: Unit) => {
 };
 const moving = (a: Ability) => !!(a.dash || a.blink || a.leap || a.behind || a.pounce);
 /** Whether they have what it costs, with some health to spare for computer players. */
-export const canPay = (p: Player, hero: Unit, a: Ability, rank: number, spare = 0) => p.mana >= manaOf(a, rank) && (!a.health || hero.hp > a.health + spare) && !(slowed(hero) && moving(a)) && (!a.recoil || hero.hp > hero.maxHp * (a.recoil + 0.1));
+export const canPay = (p: Player, hero: Unit, a: Ability, rank: number, spare = 0) => p.mana >= manaFor(p, a, rank) && (!a.health || hero.hp > a.health + spare) && !(slowed(hero) && moving(a)) && (!a.recoil || hero.hp > hero.maxHp * (a.recoil + 0.1));
 
 /** Whom Hookmaw would eat: a soldier of his own team, so that enemies can keep him hungry. */
 export const mealOf = (s: GameState, hero: Unit, reach: number): Unit | undefined =>
@@ -548,8 +581,8 @@ function callPets(s: GameState, hero: Unit, { kind, count, seconds }: NonNullabl
     const size = 1 + (rank - 1) * PET_GROWTH;
     u.hp = u.maxHp = Math.round(u.maxHp * size);
     u.facing = turn;
-    give(u, 'life', seconds);
-    if (rank > 1) give(u, 'rage', seconds, size - 1);
+    give(s, u, 'life', seconds);
+    if (rank > 1) give(s, u, 'rage', seconds, size - 1);
   }
 }
 
@@ -678,7 +711,7 @@ export function runZones(s: GameState) {
     }
     if (a.wall) return z.left > 1e-9;
     if (a.drops) {
-      if (isAlive(hero) && dist(hero, z) < a.drops.radius) { s.players[z.player].cooldowns[z.slot] = 0; give(hero, 'honed', 8, a.drops.hones); return false; }
+      if (isAlive(hero) && dist(hero, z) < a.drops.radius) { s.players[z.player].cooldowns[z.slot] = 0; give(s, hero, 'honed', 8, a.drops.hones); return false; }
       return z.left > 1e-9;
     }
     if (z.lands) {
@@ -714,7 +747,7 @@ export function runZones(s: GameState) {
         met.add(once);
         applyHit(s, hero, o, a.zone.hit, z.rank, z);
       }
-      if (a.zone.boost) for (const o of friendsNear(s, hero, z, a.zone.radius)) boost(o, a.zone.boost, z.rank, 0, a.scales, mightOf(s.players[z.player], hero));
+      if (a.zone.boost) for (const o of friendsNear(s, hero, z, a.zone.radius)) boost(s, o, a.zone.boost, z.rank, 0, a.scales, mightOf(s.players[z.player], hero));
     }
     return z.left > 1e-9;
   });

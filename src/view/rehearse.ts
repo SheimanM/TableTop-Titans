@@ -78,7 +78,7 @@ export class Rehearsal {
       const foe = heroOf(s, u.team === 'good' ? 1 : 0);
       strike(s, u, foe, 0, SOLDIERS[kind].range > 5);
       const { splash, slow } = KNACKS[kind] ?? {};
-      if (slow) give(foe, 'slow', slow.seconds, slow.power, u.id);
+      if (slow) give(s, foe, 'slow', slow.seconds, slow.power, u.id);
       if (splash) s.events.push({ type: 'splash', kind, x: foe.x, z: foe.z, radius: splash.reach });
     }
     // Something bounces off a shield.

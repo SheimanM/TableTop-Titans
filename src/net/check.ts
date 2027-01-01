@@ -1,7 +1,8 @@
 // Nothing another browser sends is trusted. Commands are rebuilt from checked parts, and a whole
 // match state is only accepted when every field holds something the rules could have put there.
 
-import { BODY, GEAR, GEAR_KINDS, GEAR_MAX, POTIONS, TOWER_KIT, ITEM_KINDS, BOSSES, BUFFS, BUILDABLE, BUILDINGS, HIRES, LEVELS, LEVEL_MAX, QUEUE_MAX, RESOURCES, SOLDIERS, WORKER, isBoss, isLoadout } from '../sim/balance';
+import { POTIONS, TOWER_KIT, ITEM_KINDS, BOSSES, BUFFS, BUILDABLE, BUILDINGS, HIRES, LEVELS, LEVEL_MAX, QUEUE_MAX, RESOURCES, SOLDIERS, WORKER, isBoss, isLoadout } from '../sim/balance';
+import { BODY, CALM, GEAR, GEAR_KINDS, RESTS } from '../sim/gear';
 import { TEAM_SIZES, claimOf, takesKits, type Command, type GameState } from '../sim/game';
 import type { Loaded } from './room';
 import { CAMPS, HALF, LANES, NODES } from '../sim/map';
@@ -55,6 +56,7 @@ export function cleanCommand(raw: unknown, player: number): Command | null {
       return !kind || x === null || z === null ? null : { player, type: 'build', kind, x, z, ...(lane && { lane }) };
     }
     case 'buy': { const item = one('item', ITEM_KINDS); return item && { player, type: 'buy', item }; }
+    case 'sell': { const slot = one('slot', BODY); return slot && { player, type: 'sell', slot }; }
     case 'use': { const target = id('target'); return target === null ? null : { player, type: 'use', target }; }
     case 'drink': { const potion = id('potion'); return potion === null || !POTIONS[potion] ? null : { player, type: 'drink', potion }; }
     case 'learn': { const spell = one('spell', SLOTS); return spell && { player, type: 'learn', spell }; }
@@ -142,12 +144,12 @@ const BUILDING = obj<Of<'buildings'>>({
   claim: maybe(num(-1, 1)), camp: maybe(int(0, CAMPS.length - 1)),
 });
 /** Every place on the body, with nothing where it doesn't belong. */
-const gear: Check = (v) => each(BODY, maybe(obj({ kind: word(GEAR_KINDS), level: int(1, GEAR_MAX) })))(v)
-  && BODY.every((k) => { const g = (v as GameState['players'][number]['gear'])[k]; return !g || GEAR[g.kind].slot === k; });
+const gear: Check = (v) => each(BODY, maybe(word(GEAR_KINDS)))(v)
+  && BODY.every((k) => { const g = (v as GameState['players'][number]['gear'])[k]; return !g || GEAR[g].slot === k; });
 const potions: Check = (v) => list(SECONDS, POTIONS.length, POTIONS.length)(v) && POTIONS.every((o, i) => (v as number[])[i] >= 0 && (v as number[])[i] <= o.refill);
 const PLAYER = obj<Of<'players'>>({
   id: OWNER, team: word(TEAMS), heroId: ID, training: list(SECONDS, 0, WORKER.max),
-  ready: list(obj({ unit: word(SOLDIER_KINDS), count: int(1, 12), from: ID, lane: word(LANE_NAMES) }), 0, 200), hold: bool, gear, potions, kits: int(0, TOWER_KIT.stack),
+  ready: list(obj({ unit: word(SOLDIER_KINDS), count: int(1, 12), from: ID, lane: word(LANE_NAMES) }), 0, 200), hold: bool, gear, rests: obj({ wind: num(0, RESTS.wind), ward: num(0, RESTS.ward), veil: num(0, RESTS.veil) }), calm: num(0, CALM), potions, kits: int(0, TOWER_KIT.stack),
   gathered: STOCK, spent: STOCK, kills: int(0, 1e6), deaths: int(0, 1e6), mana: num(0, 1e4), kept: num(0, 1e4),
   level: int(1, LEVEL_MAX), xp: num(0, 1e6), points: int(0, LEVEL_MAX), warden: word(WARDEN_IDS), mercs: isLoadout, spells: each(SLOTS, int(0, SPELL_RANKS)), cooldowns: each(SLOTS, SECONDS),
   busy: maybe(obj({ slot: word(SLOTS), left: num(0, 10), prey: maybe(ID) })), next: maybe(obj({ slot: word(SLOTS), x: AT, z: AT })), auto: bool,

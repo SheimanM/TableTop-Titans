@@ -467,14 +467,14 @@ describe('buildings and armies', () => {
 });
 
 describe('hero strength', () => {
-  it('grows with items from the shop, which cost resources', () => {
+  it('grows with items from the shop, which cost gold', () => {
     const s = createGame(['good']);
     s.stock.good = { food: 1000, wood: 1000, gold: 1000 };
     const before = damageOf(s, heroOf(s, 0));
-    step(s, [{ player: 0, type: 'buy', item: 'sword' }, { player: 0, type: 'buy', item: 'helm' }]);
+    step(s, [{ player: 0, type: 'buy', item: 'Sword' }, { player: 0, type: 'buy', item: 'Helm' }]);
     expect(damageOf(s, heroOf(s, 0))).toBeCloseTo(before + 10);
     expect(heroOf(s, 0).maxHp).toBe(WARDENS.brannoc.hp + 150);
-    expect(s.stock.good.gold).toBe(1000 - 80 - 30);
+    expect(s.stock.good.gold).toBe(1000 - 80 - 50);
   });
   it('gets a buff for clearing a large camp, which wears off', () => {
     const s = createGame(['good']);

@@ -213,11 +213,11 @@ describe('online match', () => {
     host.set({ fill: false });
     begin(host);
     for (const s of [host.match!.state, guest.match!.state]) { s.gems.evil = 2; s.players[1].mana = 100; }
-    guest.send([{ player: 1, type: 'buy', item: 'boots' }, { player: 1, type: 'buy', item: 'kit' }, { player: 1, type: 'cast', spell: 'q', x: 0, z: 0 }, { player: 1, type: 'drink', potion: 1 }]);
+    guest.send([{ player: 1, type: 'buy', item: 'Swift Boots' }, { player: 1, type: 'buy', item: 'kit' }, { player: 1, type: 'cast', spell: 'q', x: 0, z: 0 }, { player: 1, type: 'drink', potion: 1 }]);
     play(host, [guest], 5);
     while (host.match!.state.tick > guest.match!.state.tick) { guest.heard = 0; guest.advance(() => {}); }
     for (const s of [host.match!.state, guest.match!.state]) {
-      expect(s.players[1].gear.feet).toEqual({ kind: 'boots', level: 1 });
+      expect(s.players[1].gear.feet).toBe('Swift Boots');
       expect(s.players[1].kits).toBe(1);
       expect(s.players[1].potions[1]).toBeGreaterThan(50);
       expect(s.gems.evil).toBe(1);
