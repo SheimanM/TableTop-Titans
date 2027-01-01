@@ -70,8 +70,13 @@ export class Swarm {
   /** Runs for hundreds of specks in every frame, so it writes its numbers straight into what the card gets, and makes nothing new. */
   move(dt: number) {
     const { all, mesh, lean } = this;
-    if (grow(all, dt, lifeOf)) this.stale = true;
-    const n = all.length;
+    // As grow() does it, but without asking anyone how long each one lasts.
+    let n = 0;
+    for (let i = 0; i < all.length; i++) {
+      const s = all[i];
+      if ((s.age += dt) < s.life) all[n++] = s;
+    }
+    if (n < all.length) { all.length = n; this.stale = true; }
     mesh.count = n;
     mesh.visible = n > 0;
     if (!n) return;

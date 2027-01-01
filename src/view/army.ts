@@ -3,6 +3,7 @@
 
 import * as THREE from 'three';
 import { castSimply } from './lod';
+import { placed } from './quick';
 
 const START = 32;
 /** A matrix without its last row, which is always 0 0 0 1. */
@@ -35,7 +36,7 @@ function posed<T extends THREE.Material>(paint: T, poses: { value: THREE.DataTex
   return paint;
 }
 
-const world = new THREE.Matrix4();
+const world = new THREE.Matrix4().elements as number[];
 
 /** Everyone with the same body and paint. */
 class Rank {
@@ -46,8 +47,11 @@ class Rank {
   private readonly geo = new THREE.InstancedBufferGeometry();
   private readonly mesh: THREE.Mesh;
   private n = 0;
+  /** From the body to each bone, as the model was built. Everyone with this body has the same. */
+  private readonly inverses: number[][];
 
   constructor(scene: THREE.Scene, like: THREE.SkinnedMesh) {
+    this.inverses = like.skeleton.boneInverses.map((m) => [...m.clone().multiply(like.bindMatrix).elements]);
     this.bones = like.skeleton.bones.length;
     this.grow(START);
     this.geo.attributes = like.geometry.attributes;
@@ -78,11 +82,16 @@ class Rank {
 
   add(skin: THREE.SkinnedMesh) {
     if (this.n === this.room) this.grow(this.room * 2);
-    const { bones, boneInverses } = skin.skeleton;
+    const { bones } = skin.skeleton;
+    const { inverses, rows } = this;
     let at = this.n++ * this.bones * TEXELS * 4;
     for (let i = 0; i < bones.length; i++) {
-      const e = world.multiplyMatrices(bones[i].matrixWorld, boneInverses[i]).multiply(skin.bindMatrix).elements;
-      for (let row = 0; row < TEXELS; row++) for (let k = 0; k < 4; k++) this.rows[at++] = e[k * 4 + row];
+      const e = world;
+      placed(bones[i].matrixWorld.elements, inverses[i], e);
+      rows[at] = e[0]; rows[at + 1] = e[4]; rows[at + 2] = e[8]; rows[at + 3] = e[12];
+      rows[at + 4] = e[1]; rows[at + 5] = e[5]; rows[at + 6] = e[9]; rows[at + 7] = e[13];
+      rows[at + 8] = e[2]; rows[at + 9] = e[6]; rows[at + 10] = e[10]; rows[at + 11] = e[14];
+      at += TEXELS * 4;
     }
   }
 

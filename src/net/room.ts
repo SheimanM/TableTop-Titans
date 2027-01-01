@@ -12,7 +12,7 @@ import { botCommands, type Skill } from '../sim/bot';
 import { TEAM_SIZES, createGame, sidesOf, step, type Command, type GameState, type TeamSize } from '../sim/game';
 import type { Team } from '../sim/map';
 import { draft, type WardenId } from '../sim/wardens';
-import { cleanCommand, cleanLoading, cleanName, cleanWarden, isGameState } from './check';
+import { cleanChat, cleanCommand, cleanLoading, cleanName, cleanWarden, isChatTo, isGameState, isSameMatch, thin, type ChatTo } from './check';
 
 export interface Link {
   send(text: string): void;
@@ -39,6 +39,8 @@ export interface Lobby {
 }
 /** How far someone's computer is with getting ready, from 0 to 1. Nobody waits for computer players or for people who are gone. */
 export type Loaded = number | 'computer' | 'away';
+/** Something a player wrote. `from` is their number in the match. */
+export interface Said { from: number; to: ChatTo; text: string }
 export interface Match { state: GameState; me: number; names: string[] }
 
 type ToHost =
@@ -48,6 +50,7 @@ type ToHost =
   | { t: 'mercs'; mercs: readonly MercKind[] }
   | { t: 'cmd'; list: unknown[] }
   | { t: 'load'; share: number }
+  | { t: 'chat'; to: ChatTo; text: string }
   | { t: 'resync' }
   | { t: 'ping' };
 type ToGuest =
@@ -58,10 +61,11 @@ type ToGuest =
   | { t: 'state'; state: GameState }
   | { t: 'tick'; n: number; c: Command[] }
   | { t: 'sum'; n: number; h: number }
+  | ({ t: 'chat' } & Said)
   | { t: 'no'; why: string };
 
 /** Raise this whenever the rules or messages change. Two versions can't play one match. */
-export const VERSION = 31;
+export const VERSION = 33;
 const CHECK_EVERY = 40; // ticks
 const MAX_COMMANDS = 20; // from one guest for one tick
 const MAX_TEXT = 20_000; // characters in one message from a guest
@@ -69,6 +73,17 @@ export const MAX_STATE_TEXT = 4_000_000; // characters in one message from the h
 /** Messages a guest may send per second, and how many may arrive at once after a pause. Playing takes about five. */
 const RATE = 40;
 const BURST = 240;
+/** The same for changes in the room, such as another seat or warden, since everyone's screen is redrawn for each. */
+const CHANGES = { rate: 1, burst: 20 };
+/** And for walks, one for each worker that is sent. Finding a way takes a while. */
+const WALKS = { rate: 30, burst: 60 };
+/** Chat messages from one person. The host allows a little more, since messages can bunch up on the way. */
+const CHAT = { rate: 0.5, burst: 5 };
+const CHAT_LET_IN = { rate: 0.6, burst: 8 };
+/** And from everyone together, for someone in the room of a host with a changed page. */
+const CHAT_SHOWN = { rate: 5, burst: 60 };
+/** Bytes that may wait to leave for one guest. Someone who takes in nothing would fill the host's memory. */
+const MAX_BACKLOG = 4_000_000;
 const RESYNC_EVERY = 40; // ticks between whole states sent to one guest
 const MAX_LINKS = 16; // connections to one room, seated or not
 const HELLO_SECONDS = 10; // to say who you are
@@ -88,13 +103,26 @@ export function checksum(s: GameState): number {
   for (const b of s.buildings) { add(b.id); add(b.hp); add(b.built); add(b.level); }
   for (const t of ['good', 'evil'] as const) { add(s.stock[t].food); add(s.stock[t].wood); add(s.stock[t].gold); add(s.gems[t]); }
   add(s.bosses);
-  for (const p of s.players) { add(p.xp); add(p.mana); for (const k of BODY) { const g = p.gear[k]; add(g ? GEAR_KINDS.indexOf(g) + 1 : 0); } for (const left of Object.values(p.rests)) add(left); for (const left of p.potions) add(left); add(p.kits); }
+  for (const p of s.players) { add(p.xp); add(p.mana); add(p.kills); add(p.assists); add(p.soldiers); add(p.workers); for (const k of BODY) { const g = p.gear[k]; add(g ? GEAR_KINDS.indexOf(g) + 1 : 0); } for (const left of Object.values(p.rests)) add(left); for (const left of p.potions) add(left); add(p.kits); }
   for (const m of [...s.shots, ...s.zones]) { add(m.id); add(m.x); add(m.z); add(m.left); add(m.wait); }
   return h >>> 0;
 }
 
 /** A state without the last tick's events, which have already been shown. */
 const quiet = (s: GameState): GameState => ({ ...s, events: [] });
+
+/** Lets through so many at once, and so many a second after that. */
+class Allowance {
+  private left: number;
+  constructor(private o: { rate: number; burst: number }, private last = Date.now()) { this.left = o.burst; }
+  take(n = 1, now = Date.now()): boolean {
+    this.left = Math.min(this.o.burst, this.left + Math.max(0, now - this.last) / 1000 * this.o.rate);
+    this.last = now;
+    if (this.left < n) return false;
+    this.left -= n;
+    return true;
+  }
+}
 
 const parse = (text: string): Record<string, unknown> | null => {
   try {
@@ -109,6 +137,7 @@ interface Guest {
   link: Link; token: string; seat: number; heard: number; sent: Command[];
   /** They asked for the whole state, and the tick they last got it. */
   wantsState: boolean; stateAt: number;
+  changes: Allowance; walks: Allowance; chat: Allowance;
 }
 
 export class HostRoom {
@@ -122,6 +151,9 @@ export class HostRoom {
   private untold = 0;
   /** Called whenever the lobby changes. */
   onChange = () => {};
+  /** Someone wrote something the host may read. */
+  onChat = (_said: Said) => {};
+  private chat = new Allowance(CHAT);
   private guests: Guest[] = [];
   private tokens: Array<string | null> = Array(4).fill(null);
   /** Every open connection, with when it opened. Those that never say hello are dropped. */
@@ -141,26 +173,42 @@ export class HostRoom {
     if (this.links.size >= MAX_LINKS) return link.close();
     this.links.set(link, now);
     let guest: Guest | null = null;
-    let allowance = BURST;
-    let last = now;
+    const messages = new Allowance({ rate: RATE, burst: BURST }, now);
     link.onMessage = (text) => {
       if (!this.links.has(link)) return;
       const time = Date.now();
-      allowance = Math.min(BURST, allowance + Math.max(0, time - last) / 1000 * RATE) - 1;
-      last = time;
-      if (allowance < 0) return this.drop(link);
+      if (!messages.take(1, time)) return this.drop(link);
       const m = text.length > MAX_TEXT ? null : (parse(text) as ToHost | null);
       if (!m) return;
       if (guest) guest.heard = time;
       if (m.t === 'hello' && !guest) guest = this.welcome(link, m, time);
-      else if (m.t === 'seat' && guest) this.move(guest, m.seat);
-      else if (m.t === 'warden' && guest) this.choose(guest, m.warden);
-      else if (m.t === 'mercs' && guest) this.arm(guest, m.mercs);
-      else if (m.t === 'load' && guest) this.loads(this.seatOfPlayer.indexOf(guest.seat), m.share);
-      else if (m.t === 'resync' && guest) guest.wantsState = true;
-      else if (m.t === 'cmd' && guest && this.match && Array.isArray(m.list)) this.queue(guest, m.list);
+      // Someone who was sent away may still be connected for a moment.
+      else if (!guest || !this.guests.includes(guest)) return;
+      else if (m.t === 'seat') this.move(guest, m.seat);
+      else if (m.t === 'warden') this.choose(guest, m.warden);
+      else if (m.t === 'mercs') this.arm(guest, m.mercs);
+      else if (m.t === 'load') this.loads(this.seatOfPlayer.indexOf(guest.seat), m.share);
+      else if (m.t === 'chat') { if (guest.chat.take(1, time)) this.pass(this.seatOfPlayer.indexOf(guest.seat), m.to, m.text); }
+      else if (m.t === 'resync') guest.wantsState = true;
+      else if (m.t === 'cmd' && this.match && Array.isArray(m.list)) this.queue(guest, m.list);
     };
     link.onClose = () => { this.links.delete(link); if (guest) this.leave(guest); };
+  }
+
+  /** Hands a message to those it is for. Who wrote it is what the host knows, not what the message says. */
+  private pass(from: number, to: unknown, raw: unknown) {
+    const text = cleanChat(raw);
+    const players = this.match?.state.players;
+    if (!text || !isChatTo(to) || !players?.[from] || this.loading) return;
+    const reads = (player: number) => !!players[player] && (to === 'all' || players[player].team === players[from].team);
+    for (const g of this.guests) if (reads(this.seatOfPlayer.indexOf(g.seat))) this.tell(g, { t: 'chat', from, to, text });
+    if (reads(this.match!.me)) this.onChat({ from, to, text });
+  }
+  /** False when that is too much at once. */
+  say(to: ChatTo, text: string): boolean {
+    if (!this.chat.take()) return false;
+    if (this.match) this.pass(this.match.me, to, text);
+    return true;
   }
 
   private queue(guest: Guest, list: unknown[]) {
@@ -169,9 +217,11 @@ export class HostRoom {
     for (const raw of list.slice(0, MAX_COMMANDS)) {
       const c = cleanCommand(raw, player);
       if (!c) continue;
-      // Only the last walk of a tick counts, and finding a way is slow, so forget the earlier ones.
-      if (c.type === 'move') guest.sent = guest.sent.filter((o) => o.type !== 'move');
-      if (guest.sent.length < MAX_COMMANDS) guest.sent.push(c);
+      const walks = c.type === 'move' ? 1 : c.type === 'sendWorkers' || c.type === 'workersGather' ? c.workers.length : 0;
+      if (walks && !guest.walks.take(walks)) continue;
+      guest.sent.push(c);
+      if (walks) guest.sent = thin(guest.sent);
+      if (guest.sent.length > MAX_COMMANDS) guest.sent.pop();
     }
   }
 
@@ -202,7 +252,7 @@ export class HostRoom {
     // The same person coming back replaces their old connection.
     const old = this.guests.find((g) => g.token === token);
     if (old) { this.guests = this.guests.filter((g) => g !== old); this.drop(old.link); }
-    const guest: Guest = { link, token, seat, heard: now, sent: [], wantsState: false, stateAt: -RESYNC_EVERY };
+    const guest: Guest = { link, token, seat, heard: now, sent: [], wantsState: false, stateAt: -RESYNC_EVERY, changes: new Allowance(CHANGES, now), walks: new Allowance(WALKS, now), chat: new Allowance(CHAT_LET_IN, now) };
     this.guests.push(guest);
     this.tokens[seat] = token;
     seats[seat] = { name: cleanName(m.name), here: true, warden: seats[seat]?.warden ?? null, mercs: seats[seat]?.mercs ?? [...FIRST_MERCS] };
@@ -243,7 +293,7 @@ export class HostRoom {
 
   private move(g: Guest | null, seat: number) {
     const from = g ? g.seat : this.hostSeat;
-    if (this.lobby.playing || (g && !this.guests.includes(g)) || !Number.isInteger(seat) || seat < 0 || seat >= this.lobby.seats.length || this.lobby.seats[seat]) return;
+    if (this.lobby.playing || (g && !this.guests.includes(g)) || !Number.isInteger(seat) || seat < 0 || seat >= this.lobby.seats.length || this.lobby.seats[seat] || (g && !g.changes.take())) return;
     this.lobby.seats[seat] = this.lobby.seats[from];
     this.lobby.seats[from] = null;
     this.tokens[seat] = this.tokens[from];
@@ -257,7 +307,7 @@ export class HostRoom {
   private choose(g: Guest | null, raw: unknown) {
     const warden = cleanWarden(raw);
     const mine = this.lobby.seats[g ? g.seat : this.hostSeat];
-    if (this.lobby.playing || !mine || (g && !this.guests.includes(g)) || (warden && this.lobby.seats.some((s) => s !== mine && s?.warden === warden))) return;
+    if (this.lobby.playing || !mine || (g && !this.guests.includes(g)) || (warden && this.lobby.seats.some((s) => s !== mine && s?.warden === warden)) || (g && !g.changes.take())) return;
     mine.warden = warden;
     this.changed();
   }
@@ -265,7 +315,7 @@ export class HostRoom {
   /** The mercenaries someone brings. Two people may bring the same. */
   private arm(g: Guest | null, raw: unknown) {
     const mine = this.lobby.seats[g ? g.seat : this.hostSeat];
-    if (this.lobby.playing || !mine || (g && !this.guests.includes(g)) || !isLoadout(raw)) return;
+    if (this.lobby.playing || !mine || (g && !this.guests.includes(g)) || !isLoadout(raw) || (g && !g.changes.take())) return;
     mine.mercs = [...raw];
     this.changed();
   }
@@ -356,12 +406,14 @@ export class HostRoom {
       });
     }
     // Guests clean what they are sent, so everyone must run the cleaned list to stay the same.
-    const clean = c.flatMap((raw) => cleanCommand(raw, raw.player) ?? []);
+    const clean = thin(c.flatMap((raw) => cleanCommand(raw, raw.player) ?? []));
     step(m.state, clean);
     const n = m.state.tick;
-    for (const g of this.guests) {
-      this.tell(g, { t: 'tick', n, c: clean });
-      if (n % CHECK_EVERY === 0) this.tell(g, { t: 'sum', n, h: checksum(m.state) });
+    // The same for everyone, so it is written once.
+    const news = [JSON.stringify({ t: 'tick', n, c: clean } satisfies ToGuest), ...(n % CHECK_EVERY === 0 ? [JSON.stringify({ t: 'sum', n, h: checksum(m.state) } satisfies ToGuest)] : [])];
+    for (const g of [...this.guests]) {
+      if ((g.link.backlog?.() ?? 0) > MAX_BACKLOG) { this.drop(g.link); continue; }
+      for (const text of news) g.link.send(text);
       if (g.wantsState && n - g.stateAt >= RESYNC_EVERY) {
         g.wantsState = false;
         g.stateAt = n;
@@ -394,6 +446,11 @@ export class HostRoom {
 /** A guest this far behind is hopeless, or is being flooded. Five minutes of ticks. */
 const MAX_QUEUE = 6000;
 const MAX_TICK_COMMANDS = 400;
+/** Characters a host may send, with a little extra for each message. A match takes about 60,000 a second, and a whole state 100,000 to 300,000. */
+const INCOMING = { rate: 600_000, burst: 10_000_000 };
+const PER_MESSAGE = 200;
+/** Matches begun. Each one brings back the loading screen. */
+const STARTS = { rate: 0.2, burst: 8 };
 /** Ticks a guest keeps in hand, so small network hiccups don't show. */
 const CUSHION = 2;
 
@@ -407,11 +464,18 @@ export class GuestRoom {
   onChange = () => {};
   /** A match started, or was handed over whole after a reconnect. */
   onStart = () => {};
+  /** Someone wrote something. */
+  onChat = (_said: Said) => {};
   onRefused = (_why: string) => {};
   onClose = () => {};
   heard = Date.now();
   private queue: Array<Extract<ToGuest, { t: 'tick' | 'sum' | 'state' }>> = [];
   private asked = false;
+  private incoming = new Allowance(INCOMING);
+  private starts = new Allowance(STARTS);
+  private chat = new Allowance(CHAT);
+  private shown = new Allowance(CHAT_SHOWN);
+  private gone = false;
 
   constructor(private link: Link, name: string, token: string) {
     link.onMessage = (text) => this.receive(text);
@@ -419,8 +483,19 @@ export class GuestRoom {
     this.tell({ t: 'hello', name, token, v: VERSION });
   }
 
+  /** Leaves a host who sends more than any match could need. */
+  private flooded() {
+    this.gone = true;
+    this.match = this.loading = null;
+    this.queue = [];
+    this.close();
+    this.onRefused('The host\'s page sent far too much, so you left the room');
+  }
+
   private receive(text: string) {
+    if (this.gone) return;
     this.heard = Date.now();
+    if (!this.incoming.take(text.length + PER_MESSAGE)) return this.flooded();
     const m = text.length > MAX_STATE_TEXT ? null : (parse(text) as ToGuest | null);
     if (!m) return;
     if (m.t === 'lobby') {
@@ -436,6 +511,7 @@ export class GuestRoom {
       this.onChange();
     } else if (m.t === 'start') {
       if (!isGameState(m.state) || !m.state.players[m.me] || !Array.isArray(m.names)) return;
+      if (!this.starts.take()) return this.flooded();
       this.queue = [];
       this.asked = false;
       this.match = { state: m.state, me: m.state.players[m.me].id, names: m.state.players.map((p) => cleanName(m.names[p.id])) };
@@ -444,14 +520,22 @@ export class GuestRoom {
       this.onStart();
     } else if (m.t === 'load') this.loading = this.match && cleanLoading(m.loading, this.match.state.players.length);
     else if (m.t === 'no') this.onRefused(cleanName(m.why) === 'Player' ? 'The room said no' : String(m.why).slice(0, 80));
+    else if (m.t === 'chat') {
+      const text = cleanChat(m.text);
+      const players = this.match?.state.players;
+      const from = Number.isInteger(m.from) ? players?.[m.from] : undefined;
+      if (!text || !from || !isChatTo(m.to) || (m.to === 'team' && from.team !== players![this.match!.me].team) || !this.shown.take()) return;
+      this.onChat({ from: m.from, to: m.to, text });
+    }
     else if (this.queue.length >= MAX_QUEUE) return;
-    else if (m.t === 'sum') this.queue.push(m);
-    // The same number of players, or this page's own player could vanish.
-    else if (m.t === 'state' && isGameState(m.state) && m.state.players.length === this.match?.state.players.length) this.queue.push(m);
+    // Rebuilt, so that nothing else that came along is kept.
+    else if (m.t === 'sum' && Number.isSafeInteger(m.n) && Number.isSafeInteger(m.h)) this.queue.push({ t: 'sum', n: m.n, h: m.h });
+    // The same players with the same wardens, or this page's own player could vanish, and others would have no model.
+    else if (m.t === 'state' && this.match && isGameState(m.state) && isSameMatch(m.state, this.match.state)) this.queue.push({ t: 'state', state: m.state });
     else if (m.t === 'tick' && Number.isSafeInteger(m.n) && Array.isArray(m.c)) {
       const c = m.c.slice(0, MAX_TICK_COMMANDS).flatMap((raw) => (Number.isInteger(raw?.player) ? cleanCommand(raw, raw.player) ?? [] : []));
       this.loading = null;
-      this.queue.push({ t: 'tick', n: m.n, c });
+      this.queue.push({ t: 'tick', n: m.n, c: thin(c) });
     }
   }
 
@@ -487,6 +571,12 @@ export class GuestRoom {
   }
 
   send(list: Command[]) { if (list.length) this.tell({ t: 'cmd', list }); }
+  /** False when that is too much at once. It shows here once the host has passed it on. */
+  say(to: ChatTo, text: string): boolean {
+    if (!this.chat.take()) return false;
+    this.tell({ t: 'chat', to, text });
+    return true;
+  }
   /** Tells the host how far this computer is with loading. Call it as often as you like. */
   load(share: number, now = Date.now()) {
     if (share <= this.told.share || (share < 1 && now - this.told.at < LOAD_EVERY * 1000)) return;

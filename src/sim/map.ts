@@ -32,7 +32,8 @@ export type Outpost = 'mercs' | 'raiders' | 'guardhouse' | 'supplies';
 /** `crew` names everyone at an experience camp. Elsewhere all are of the camp's kind. */
 export interface CampSpot extends Point { id: number; kind: 'goblin' | 'raider' | 'brute' | 'boss' | 'xp'; crew?: Array<(typeof XP_FOES)[number]>; size: number; buff: BuffKind | null; outpost: Outpost | null; holds: Resource | null }
 
-export const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
+/** Not with Math.hypot: that is slow, and browsers round it differently, which would let two copies of a match drift apart. */
+export const dist = (a: Point, b: Point) => { const [x, z] = [a.x - b.x, a.z - b.z]; return Math.sqrt(x * x + z * z); };
 const turn = (p: Point): Point => ({ x: -p.x, z: -p.z });
 const pt = ([x, z]: readonly number[]): Point => ({ x: x * SCALE, z: z * SCALE });
 /** A list for Good's half, with Evil's copy of each entry after it. */
@@ -100,7 +101,8 @@ export const FORTS: Fort[] = both(L.WELLS).map((p) => {
 export function distToLine(p: Point, a: Point, b: Point): number {
   const [dx, dz] = [b.x - a.x, b.z - a.z];
   const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / (dx * dx + dz * dz)));
-  return Math.hypot(p.x - a.x - dx * t, p.z - a.z - dz * t);
+  const [x, z] = [p.x - a.x - dx * t, p.z - a.z - dz * t];
+  return Math.sqrt(x * x + z * z);
 }
 
 // ---------------------------------------------------------------- ground

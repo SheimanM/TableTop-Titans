@@ -3,7 +3,7 @@
 
 import { FIRST_MERCS, KNACKS, MERCS, SOLDIERS, isLoadout, type MercKind } from '../sim/balance';
 import { plural } from './hud';
-import { mercPortrait } from './portraits';
+import { portrait } from './portraits';
 
 const KEY = 'mercenaries';
 /** What you chose last time, or the first three. */
@@ -27,7 +27,7 @@ export function loadoutBox(root: HTMLElement, changed: (mercs: MercKind[]) => vo
   let shown: MercKind = mine[0];
   let held: MercKind | null = null;
 
-  const face = (k: MercKind) => `<img alt="" draggable="false" src="${mercPortrait(k)}"><span>${name(k)}</span>`;
+  const face = (k: MercKind) => `<img alt="" draggable="false" src="${portrait(k)}"><span>${name(k)}</span>`;
   const about = () => {
     const s = SOLDIERS[shown];
     const bar = (label: string, v: number, most: number) => `<span>${label}</span><div class="xp"><i style="transform:scaleX(${Math.min(1, v / most).toFixed(2)})"></i></div>`;
@@ -35,7 +35,7 @@ export function loadoutBox(root: HTMLElement, changed: (mercs: MercKind[]) => vo
     const power = (k: MercKind) => SOLDIERS[k].squad * SOLDIERS[k].damage / (KNACKS[k]?.blast ? 2 : SOLDIERS[k].attackEvery);
     const best = (f: (k: MercKind) => number) => Math.max(...MERCS.map(f));
     return `<div><strong>${name(shown)}</strong><div class="price"><span>${plural(shown)} for ${s.cost.gold} gold</span></div><div>${s.about}.</div></div>
-      <div class="bars">${bar('Health', s.squad * s.hp, best((k) => SOLDIERS[k].squad * SOLDIERS[k].hp))}${bar('Attack', power(shown), best(power))}${bar('Reach', s.range, best((k) => SOLDIERS[k].range))}${bar('Speed', s.speed, best((k) => SOLDIERS[k].speed))}</div>`;
+      <div class="bars">${bar('Health', s.squad * s.hp, best((k) => SOLDIERS[k].squad * SOLDIERS[k].hp))}${bar('Attack', power(shown), best(power))}${bar('Reach', s.range, best((k) => SOLDIERS[k].range))}${bar('<span class="is-speed">Speed</span>', s.speed, best((k) => SOLDIERS[k].speed))}</div>`;
   };
 
   const draw = () => {
@@ -119,7 +119,7 @@ export function loadoutBox(root: HTMLElement, changed: (mercs: MercKind[]) => vo
         refresh();
         ghost = document.createElement('div');
         ghost.className = 'ghost';
-        ghost.innerHTML = `<img alt="" src="${mercPortrait(k)}">`;
+        ghost.innerHTML = `<img alt="" src="${portrait(k)}">`;
         document.body.append(ghost);
         b.classList.add('lifted');
         root.classList.add('placing');

@@ -1,10 +1,11 @@
 import './hud.css';
+import './look.css';
 import {
   ARMY_MAX, POTIONS, TOWER_KIT, INCOME, LEVELS, BOSS_CAMP, BUFFS, BUILDABLE, BUILDINGS, CAPTURE, FORT_GOLD, HERO, HIRES, LEVEL_MAX, RESOURCES, SOLDIERS, SUPPLIES, TICK_RATE,
   WAVE, WORKER, isBoss, rushCost, xpToNext,
   type BuffKind, type BuildingKind, type ItemKind, type Resource, type SoldierKind, type Stock,
 } from '../sim/balance';
-import { BODY, BODY_NAMES, GEAR, MIGHT, SELLS_FOR, TREES, nextFor, traitFacts, worthBack, type BodySlot, type Gains, type GearKind, type Trait } from '../sim/gear';
+import { BODY, BODY_NAMES, GEAR, SELLS_FOR, TREES, nextFor, worthBack, type BodySlot, type Gains, type GearKind } from '../sim/gear';
 import {
   armorOf, mightOf, resistOf, damageOf, dealsOf, atShop, buyProblem, drinking, maxMana, kitProblem, takesKits, armyMax, armyOf, armySize, incomeOf, levelCost, squadOf, buildingById, canRaid, claimOf, enemyOf, heroOf, isAlive, isHired, isMonster, keepOf, learnProblem, maxHpOf, nextWave, unitById, waitingOf, workersOf, type Building, type Command, type GameState,
 } from '../sim/game';
@@ -16,46 +17,25 @@ import { attackRange } from './aim';
 import { manaFor, saved } from '../sim/spells';
 import { GEM_COLOR, RES_COLOR, TEAM_COLOR } from './models';
 import { itemPicture, metalFor, potionPicture } from './items';
+import type { ChatTo } from '../net/check';
+import type { Said } from '../net/room';
+import { Chat } from './chat';
+import { BUILD_KEYS, ITEM_KEYS, JOB_KEYS, SPELL_KEYS, TRAIN_KEYS, isLong, kbd, keyName, keyText, onKeys } from './keys';
+import { Scores } from './scores';
 import type { TeamSight } from './sight';
+import { Tips } from './tips';
+import { KIT_ABOUT, WHAT, gearTip, kitTip, paint, percent, plainTip, potionTip, sumOf, traitNames, traitsHtml } from './words';
 
 const css = (hex: number) => '#' + hex.toString(16).padStart(6, '0');
 const title = (s: string) => s[0].toUpperCase() + s.slice(1);
 const minutes = (t: number) => `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 const clock = (s: GameState) => minutes(Math.floor(s.tick / TICK_RATE));
-export const BUILD_KEYS = ['Z', 'X', 'C', 'V'];
-export const TRAIN_KEYS = ['F', 'G', 'T', 'Y'];
 const PLURAL: Partial<Record<SoldierKind, string>> = { footman: 'footmen', spearman: 'spearmen', archer: 'archers', wolfrider: 'wolf riders', axethrower: 'axe throwers', raider: 'raiders',
   frostmage: 'frost mages', sapper: 'goblin sappers', stalker: 'night stalkers', shieldbearer: 'shieldbearers' };
 /** What one order brings, such as "4 footmen". */
 export const plural = (u: SoldierKind, count: number = SOLDIERS[u].squad) => `${count} ${PLURAL[u] ?? SOLDIERS[u].name.toLowerCase()}`;
 /** Camps a team's raiders can go for now, in the order their keys and numbers follow. */
 export const raidTargets = (s: GameState, team: Team) => s.buildings.filter((b) => canRaid(b, team));
-export const SPELL_KEYS = ['Q', 'W', 'E', 'R'];
-/** One for each potion, and the last for the slot for consumables. */
-export const ITEM_KEYS = ['4', '5', '6'];
-const KIT_KEY = ITEM_KEYS[POTIONS.length];
-const percent = (n: number) => `${Math.round(n * 100)}%`;
-/** What the things an item adds are good for. */
-const WHAT: Partial<Record<keyof Gains, string>> = {
-  ad: 'Attack damage makes attacks hit harder, and the abilities of physical and hybrid wardens', ap: 'Ability power makes the abilities of magical and hybrid wardens stronger',
-  armor: 'Armor lessens physical damage, also from towers and monsters', resist: 'Magic resistance lessens magical damage',
-  health: 'You can take more before you fall, and heal faster everywhere', mana: 'You can use abilities more often',
-  haste: 'Attack speed makes your attacks follow each other faster', grit: 'Debuff resistance ends stuns, roots, silences, slows, burns and other bad effects on you sooner',
-};
-const UNITS: Record<keyof Gains, string> = { ad: 'AD', ap: 'AP', might: '', armor: 'armor', resist: 'MR', health: 'health', heal: 'health/s', mana: 'mana', flow: 'mana/s', speed: 'walking speed', haste: 'attack speed', grit: 'debuff resistance' };
-/** Everything an item adds, for this warden. */
-function sumOf(k: GearKind, warden: WardenId) {
-  const c = wardenOf(warden).class;
-  return (Object.entries(GEAR[k].gives) as Array<[keyof Gains, number]>).flatMap(([g, n]) => {
-    if (g !== 'might') return [`+${n < 1 ? percent(n) : n} ${UNITS[g]}`];
-    const share = c === 'Hybrid' ? 0.5 : 1;
-    return (['ad', 'ap'] as const).filter((t) => c === 'Hybrid' || (c === 'Magical') === (t === 'ap')).map((t) => `+${Math.round(n * MIGHT[t] * share + 1e-9)} ${UNITS[t]}`);
-  }).join(', ');
-}
-/** The traits of an item with what they do. */
-const traitsOf = (k: GearKind) => (Object.entries(GEAR[k].traits) as Array<[Trait, number]>).map(([t, n]) => [n > 1 ? `${t} II` : t, traitFacts(t, n)] as const);
-const traitNames = (k: GearKind) => traitsOf(k).map(([t]) => t).join(', ');
-const KIT_ABOUT = `+${percent(TOWER_KIT.health)} health and +${percent(TOWER_KIT.damage)} damage for one of your team's towers. ${TOWER_KIT.most} at most on each`;
 /** What to say about each lasting effect. The others say nothing. */
 const FX_CHIPS: Partial<Record<FxKind, [string, number]>> = {
   stun: ['Stunned', 0xffe24a], root: ['Rooted', 0x6ad05a], silence: ['Silenced', 0xd08aff], slow: ['Slowed', 0x7ad0ff], weak: ['Exposed', 0x8a2ac0], burn: ['Burning', 0xff7a1a], doom: ['Storm above', 0xa8d8ff],
@@ -74,6 +54,12 @@ export interface HudActions {
   place(kind: BuildingKind): void;
   /** A potion, or after those what is in the slot for consumables. */
   use(slot: number): void;
+  /** Opens the window for choosing keys. */
+  keys(): void;
+  /** Sends a chat message. Says why it can't, or null. */
+  say(to: ChatTo, text: string): string | null;
+  /** The chat takes the keyboard now. */
+  typing(): void;
 }
 
 export class Hud {
@@ -81,7 +67,7 @@ export class Hud {
   private get = <T extends HTMLElement>(q: string) => this.el.querySelector<T>(q)!;
   private map: CanvasRenderingContext2D;
   private ground = document.createElement('canvas');
-  private noteTimer = 0;
+  private chat: Chat;
   private siteKey = '';
   /** Numbered on the minimap while a raider camp is selected. */
   private targets: Building[] = [];
@@ -98,6 +84,9 @@ export class Hud {
   private warden: WardenId = 'brannoc';
   /** What to call each player, in player order. Null in a match against the computer. */
   private names: string[] | null = null;
+  /** What pops up at the pointer, and the scoreboard behind Tab. */
+  private tips: Tips;
+  private scores: Scores;
 
   constructor(board: HTMLCanvasElement, private sight: TeamSight, private act: HudActions) {
     this.el = document.getElementById('hud')!;
@@ -108,11 +97,12 @@ export class Hud {
           <span class="name"><i class="dot" style="background:${css(RES_COLOR[r])}"></i>${title(r)}</span>
           <span class="amount">0</span>
           <span class="hands"></span>
-          <button title="Move one of your workers to ${r}">+1 <kbd>${i + 1}</kbd></button>
+          <button title="Move one of your workers to ${r}">+1 ${kbd(JOB_KEYS[i])}</button>
         </div>`).join('')}
         <div class="res gems" title="Your team's gems. Bosses drop them"><span class="name"><i class="dot" style="background:${css(GEM_COLOR)}"></i>Gems</span><span class="amount">0</span></div></div>
       </div>
-      <div id="note" class="panel" role="status"></div>
+      <div id="chat" class="panel"></div>
+      <div id="notices" role="status"></div>
       <div id="map" class="panel"><canvas width="448" height="448"></canvas></div>
       <div id="box" hidden></div>
       <div id="deck">
@@ -121,10 +111,10 @@ export class Hud {
         <div id="spells" class="panel">
           <div id="level"><strong></strong><div class="xp"><i></i></div><span class="soft"></span></div>
           ${SLOTS.map((k, i) => `<div class="spell" data-spell="${k}">
-            <button class="icon"><kbd>${SPELL_KEYS[i]}</kbd><span></span>
+            <button class="icon">${kbd(SPELL_KEYS[i])}<span></span>
               <span class="pips">${'<i></i>'.repeat(SPELL_RANKS)}</span><b class="wait"></b></button>
             <button class="learn" hidden>+</button></div>`).join('')}
-          <div id="uses">${ITEM_KEYS.map((key, i) => `<button class="slot" data-use="${i}"><span class="pic"></span><kbd>${key}</kbd><b></b><span class="wait"></span></button>`).join('')}</div>
+          <div id="uses">${ITEM_KEYS.map((key, i) => `<button class="slot" data-use="${i}"><span class="pic"></span>${kbd(key)}<b></b><span class="wait"></span></button>`).join('')}</div>
         </div>
         <div id="main" class="panel">
           <section id="hero">
@@ -133,24 +123,24 @@ export class Hud {
             <div class="life mana"><i></i><span></span></div>
             <div id="stats">${STATS.map(([k, name]) => `<span data-stat="${k}"><b></b>${name}</span>`).join('')}</div>
             <div id="buffs"></div></div>
-            <div class="orders"><div class="row"><span id="crew" class="soft"></span><button id="train">Worker <kbd>B</kbd></button></div>
-            <button id="auto" aria-pressed="false" title="When it is on, your warden attacks enemies who come close while standing still. Attacks you order yourself always go on"><span>Auto attack: off</span> <kbd>A</kbd></button>
-            <button id="reach" aria-pressed="false" title="Keep a circle around your warden that shows how far you can attack"><span></span> <kbd>Alt</kbd></button>
+            <div class="orders"><div class="row"><span id="crew" class="soft"></span><button id="train"><span>Worker</span> ${kbd('worker')}</button></div>
+            <button id="auto" aria-pressed="false" title="When it is on, your warden attacks enemies who come close while standing still. Attacks you order yourself always go on"><span>Auto attack: off</span> ${kbd('auto')}</button>
+            <button id="reach" aria-pressed="false" title="Keep a circle around your warden that shows how far you can attack"><span></span> ${kbd('range')}</button>
             <div id="army" class="soft"></div>
             <div class="row"><span id="income" class="soft" title="How much more than at the start everything workers and wardens bring home is worth"></span></div>
-            <div class="row"><span id="waiting" class="soft" title="Trained soldiers and mercenaries who set out with the next wave"></span><button id="hold" aria-pressed="false" title="Keep everyone who waits back, to gather a bigger wave. After you let them go they set out with the next one"><span>Hold</span> <kbd>N</kbd></button></div></div>
+            <div class="row"><span id="waiting" class="soft" title="Trained soldiers and mercenaries who set out with the next wave"></span><button id="hold" aria-pressed="false" title="Keep everyone who waits back, to gather a bigger wave. After you let them go they set out with the next one"><span>Hold</span> ${kbd('hold')}</button></div></div>
           </section>
           <section><h3>Build</h3><div class="grid">${BUILDABLE.map((k, i) => `
             <button data-build="${k}" title="${BUILDINGS[k].about}">
-              <span>${BUILDINGS[k].name}</span><div class="price"></div><kbd>${BUILD_KEYS[i]}</kbd></button>`).join('')}
+              <span>${BUILDINGS[k].name}</span><div class="price"></div>${kbd(BUILD_KEYS[i])}</button>`).join('')}
           </div></section>
-          <section id="bag"><div class="row"><h3>Equipment</h3><button id="open" title="Look through the shop from anywhere. You can buy in your fountain, or while you wait to return to life">Shop <kbd>P</kbd></button></div>
+          <section id="bag"><div class="row"><h3>Equipment</h3><button id="open" title="Look through the shop from anywhere. You can buy in your fountain, or while you wait to return to life">Shop ${kbd('shop')}</button></div>
             <div class="slots">${BODY.map((k) => `<button class="slot" data-wear="${k}"><span class="pic"></span><b></b><span class="part">${BODY_NAMES[k]}</span></button>`).join('')}</div>
           </section>
         </div>
       </div>
       <div id="shop" class="panel" hidden>
-        <div class="row"><h2>Shop</h2><button id="close">Close <kbd>P</kbd></button></div>
+        <div class="row"><h2>Shop</h2><button id="close">Close ${kbd('shop')}</button></div>
         <p class="where"></p>
         <div class="split">
           <div id="ware" aria-live="polite"><span class="pic"></span><strong></strong><span class="soft at"></span><p class="gives"></p><div class="traits"></div><p class="soft what"></p><p class="fits"></p><div class="into"></div><p class="do"></p></div>
@@ -162,19 +152,20 @@ export class Hud {
       </div>
       <div id="help" class="panel shut">
         <h2>How to play</h2>
+        <div><button id="rebind">Change keybinds</button></div>
         <dl>
           <dt><kbd>Right-click</kbd></dt><dd>Walk, attack, or gather with your warden</dd>
           <dt><kbd>Left-click</kbd></dt><dd>Select a building or one of your workers</dd>
           <dt>Drag a box</dt><dd>Select several workers. Your next right-click sends them to a resource or a place, then you control your warden again. Sent to a bare spot, they walk there and go on with their job at the nearest resource of that kind. Workers with nothing to do take the nearest resource of any kind</dd>
-          <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Move a worker to food, wood or gold</dd>
-          <dt><kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> <kbd>R</kbd></dt><dd>Use an ability. With quick targeting, hold the key to see its range and let go to use it at the pointer. With regular targeting, press the key and then left-click. A right-click or <kbd>Esc</kbd> calls it off. Hold <kbd>Shift</kbd> to raise it when you have a point. Rest the pointer on one to read what it does</dd>
-          <dt><kbd>Alt</kbd></dt><dd>Tap to show or hide how far you can attack</dd>
-          ${RULES.asksToAttack ? '<dt><kbd>A</kbd></dt><dd>Turn auto attack on or off. When it is on, your warden attacks enemies who come close while standing still</dd>' : ''}
-          <dt><kbd>B</kbd></dt><dd>Tap to train a worker. Hold to return to your fountain, which restores health and mana</dd>
-          <dt><kbd>Z</kbd> to <kbd>V</kbd></dt><dd>Place a building in a small stone circle on your half. Towers fit the large circles along the lanes too</dd>
+          <dt>${JOB_KEYS.map(kbd).join(' ')}</dt><dd>Move a worker to food, wood or gold</dd>
+          <dt>${SPELL_KEYS.map(kbd).join(' ')}</dt><dd>Use an ability. With quick targeting, hold the key to see its range and let go to use it at the pointer. With regular targeting, press the key and then left-click. A right-click or <kbd>Esc</kbd> calls it off. Hold <kbd>Shift</kbd> to raise it when you have a point. Rest the pointer on one to read what it does</dd>
+          <dt>${kbd('range')}</dt><dd>Tap to show or hide how far you can attack</dd>
+          ${RULES.asksToAttack ? `<dt>${kbd('auto')}</dt><dd>Turn auto attack on or off. When it is on, your warden attacks enemies who come close while standing still</dd>` : ''}
+          <dt>${kbd('worker')}</dt><dd>Tap to train a worker. Hold to return to your fountain, which restores health and mana</dd>
+          <dt>${BUILD_KEYS.map(kbd).join(' ')}</dt><dd>Place a building in a small stone circle on your half. Towers fit the large circles along the lanes too</dd>
           <dt>Halfway towers</dt><dd>Stand inside the circle of an unclaimed wizard tower for 8 seconds to claim it for your team. Break an enemy one and it can be claimed again</dd>
-          <dt>Waves</dt><dd>Trained soldiers wait inside until the next wave. All of them, on both sides, set out from their keeps at the same moment: every ${WAVE.every} seconds, and every ${WAVE.later} seconds once the match is ${WAVE.after / 60} minutes old. <kbd>N</kbd> holds yours back to gather a bigger wave, and lets them go again. They still count towards your army limit</dd>
-          <dt>Barracks levels</dt><dd>Select your barracks and press <kbd>U</kbd> to improve it, twice at most. Each level adds ${LEVELS.squad} soldiers to every squad for the same price, and room for ${LEVELS.room} more in your army, up to ${LEVELS.most}</dd>
+          <dt>Waves</dt><dd>Trained soldiers wait inside until the next wave. All of them, on both sides, set out from their keeps at the same moment: every ${WAVE.every} seconds, and every ${WAVE.later} seconds once the match is ${WAVE.after / 60} minutes old. ${kbd('hold')} holds yours back to gather a bigger wave, and lets them go again. They still count towards your army limit</dd>
+          <dt>Barracks levels</dt><dd>Select your barracks and press ${kbd('improve')} to improve it, twice at most. Each level adds ${LEVELS.squad} soldiers to every squad for the same price, and room for ${LEVELS.room} more in your army, up to ${LEVELS.most}</dd>
           <dt>Income</dt><dd>Whatever workers and wardens bring home is worth ${INCOME.perMinute * 100}% more every minute, until it is worth ${INCOME.most} times as much</dd>
           <dt>Mercenary camps</dt><dd>Beat the guards, then stand in the ring for ${CAPTURE.seconds} seconds to capture one. Select it to hire the three kinds you chose before the match for gold. They set out with the next wave, or from the camp at once if you pay for Send now. They come on top of your army limit, which starts at ${ARMY_MAX}. It has ${HIRES.charges} hires for your whole team, and all of them come back ${HIRES.seconds / 60} minutes after the first is used. The guards attack everyone who comes close</dd>
           <dt>Flying and Flak</dt><dd>Fire drakes fly. Towers can hurt them, and so can everyone with Flak: wardens who fight from afar, with all their abilities, and axe throwers, frost mages and fire drakes. Nobody else can</dd>
@@ -185,21 +176,29 @@ export class Hud {
           <dt>Boss camp</dt><dd>An ogre, a mystic whelp and a gilded dragon take turns in the lake at the center of the map. Kill the one that is there and your team gets ${BOSS_CAMP.gems} gem${BOSS_CAMP.gems === 1 ? '' : 's'} and a buff. Every ${BOSS_CAMP.every / 60} minutes the next one arrives, unless a boss is still alive</dd>
           <dt>Resources</dt><dd>Small ones are quick to gather but run out for good. Large ones never run out, at half the speed</dd>
           <dt>Gold forts</dt><dd>Go in through a gate and break the guardhouse to take the fort. It pays ${FORT_GOLD.amount} gold every ${FORT_GOLD.seconds} seconds, and its archers fight for you</dd>
-          <dt>Shop</dt><dd>A merchant stands in your fountain. Click the stall or press <kbd>P</kbd> to look, and buy while you are in the fountain or waiting to return to life. Your warden wears one thing on each part of the body, and all of it costs gold</dd>
+          <dt>Shop</dt><dd>A merchant stands in your fountain. Click the stall or press ${kbd('shop')} to look, and buy while you are in the fountain or waiting to return to life. Your warden wears one thing on each part of the body, and all of it costs gold</dd>
           <dt>Upgrade paths</dt><dd>Each item can go pure, or merge with another of its tier. Every choice closes the other paths. To change your mind, sell the item at the shop for ${SELLS_FOR * 100}% of everything you paid for it, and start over</dd>
-          <dt><kbd>${ITEM_KEYS[0]}</kbd> <kbd>${ITEM_KEYS[1]}</kbd></dt><dd>Drink your health or mana potion. Each fills up again by itself in ${POTIONS[0].refill} seconds</dd>
-          <dt><kbd>${KIT_KEY}</kbd></dt><dd>Use a tower kit. The shop sells them for ${TOWER_KIT.gems} gem${TOWER_KIT.gems === 1 ? '' : 's'}. Walk up to one of your team's towers or wizard towers, press the key and click the tower. Each kit gives it ${percent(TOWER_KIT.health)} more health and ${percent(TOWER_KIT.damage)} more damage. A tower takes ${TOWER_KIT.most} at most, and loses them when it falls</dd>
-          <dt>Damage</dt><dd>Armor lessens physical damage and magic resistance lessens magical damage: 25 of either takes away a fifth, 100 a half. Soldiers and mercenaries do true damage, which ignores both. Towers and monsters do physical damage, and soldiers have no armor</dd>
-          <dt>AD and AP</dt><dd>Both come from items: Sword, Staff and War Boots are where to start. Point at an ability to see which of them makes it stronger, and by how much</dd>
+          <dt>${kbd('potion1')} ${kbd('potion2')}</dt><dd>Drink your health or mana potion. Each fills up again by itself in ${POTIONS[0].refill} seconds</dd>
+          <dt>${kbd('kit')}</dt><dd>Use a tower kit. The shop sells them for ${TOWER_KIT.gems} gem${TOWER_KIT.gems === 1 ? '' : 's'}. Walk up to one of your team's towers or wizard towers, press the key and click the tower. Each kit gives it ${percent(TOWER_KIT.health)} more health and ${percent(TOWER_KIT.damage)} more damage. A tower takes ${TOWER_KIT.most} at most, and loses them when it falls</dd>
+          <dt>Damage</dt><dd>${paint('Armor lessens physical damage and magic resistance lessens magical damage: 25 of either takes away a fifth, 100 a half. Soldiers and mercenaries do true damage, which ignores both. Towers and monsters do physical damage, and soldiers have no armor')}</dd>
+          <dt>${paint('AD')} and ${paint('AP')}</dt><dd>${paint('AD is attack damage and AP is ability power. Both come from items: Sword, Staff and War Boots are where to start. Point at an ability to see which of them makes it stronger, and by how much')}</dd>
+          <dt>Colors</dt><dd>${paint('Physical damage')}, ${paint('magical damage')}, ${paint('armor')}, ${paint('magic resistance')}, ${paint('walking speed')}, ${paint('attack speed')} and ${paint('cooldowns')} each have their own color everywhere</dd>
           <dt>Counters</dt><dd>Footmen beat archers, archers beat spearmen, spearmen beat footmen. Cavalry beats all three, but wardens and towers beat cavalry</dd>
           <dt>Sight</dt><dd>You see what your team sees. The rest is gray. Nobody sees into or past tall grass from outside it, but you see out of the patch you stand in. Whoever strikes from it shows for 2 seconds</dd>
-          <dt><kbd>S</kbd></dt><dd>Stop</dd>
-          <dt><kbd>Arrows</kbd></dt><dd>Look around. <kbd>Space</kbd> returns to your warden</dd>
+          <dt>${kbd('scores')}</dt><dd>Hold or tap to see the scoreboard. CS is soldiers and mercenaries killed, WS is workers killed. Point at an item to read about it</dd>
+          <dt>${kbd('chat')}</dt><dd>Write to your team, or with <kbd>Shift</kbd> to everyone. <kbd>Tab</kbd> switches between them while you write</dd>
+          <dt>${kbd('stop')}</dt><dd>Stop</dd>
+          <dt>${(['up', 'down', 'left', 'right'] as const).map(kbd).join(' ')}</dt><dd>Look around. ${kbd('follow')} returns to your warden</dd>
           <dt><kbd>Wheel</kbd></dt><dd>Zoom</dd>
         </dl>
-        <button id="toggle">Help <kbd>H</kbd></button>
+        <button id="toggle">Help ${kbd('help')}</button>
       </div>
-      <div id="cover"></div>`;
+      <div id="scores" class="panel" role="region" aria-label="Scoreboard" hidden></div>
+      <div id="tip" class="panel" role="tooltip" hidden></div>`;
+    this.tips = new Tips(this.el, this.get('#tip'));
+    this.scores = new Scores(this.get('#scores'), this.tips);
+    this.chat = new Chat(this.get('#chat'), act.say, act.typing);
+    this.listenTips();
 
     for (const r of RESOURCES) {
       this.get(`[data-res=${r}] button`).addEventListener('click', () => act.send({ player: this.player, type: 'assignWorker', job: r }));
@@ -224,12 +223,14 @@ export class Hud {
     for (const [i, k] of SLOTS.entries()) {
       // Raising is the only thing to do with a click, because a cast needs a direction.
       this.get(`[data-spell=${k}] .learn`).addEventListener('click', () => act.send({ player: this.player, type: 'learn', spell: k }));
-      this.get(`[data-spell=${k}] .icon`).addEventListener('click', () => this.note(`Point where it should go and press ${SPELL_KEYS[i]} to use ${wardenOf(this.warden).abilities[k].name}`));
+      this.get(`[data-spell=${k}] .icon`).addEventListener('click', () => this.note(`Point where it should go and press ${keyName(SPELL_KEYS[i])} to use ${wardenOf(this.warden).abilities[k].name}`));
     }
     this.get('#train').addEventListener('click', () => act.send({ player: this.player, type: 'trainWorker' }));
     this.get('#auto').addEventListener('click', () => act.send({ player: this.player, type: 'auto', on: this.get('#auto').getAttribute('aria-pressed') !== 'true' }));
     this.get('#hold').addEventListener('click', () => act.send({ player: this.player, type: 'hold', on: this.get('#hold').getAttribute('aria-pressed') !== 'true' }));
     this.get('#reach').addEventListener('click', () => { attackRange.on = !attackRange.on; });
+    this.get('#rebind').addEventListener('click', () => act.keys());
+    onKeys(() => this.nameKeys());
     this.get('#toggle').addEventListener('click', () => this.toggleHelp());
     // Buttons must not keep the keyboard, or Space would press them again.
     this.el.addEventListener('click', () => { if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur(); });
@@ -249,23 +250,50 @@ export class Hud {
     canvas.addEventListener('pointermove', (e) => { if (e.buttons & 1) act.look(at(e)); });
   }
 
-  play(player: number, warden: WardenId, names: string[] | null) {
+  play(s: GameState, player: number, names: string[] | null) {
+    const { warden } = s.players[player];
+    this.state = s;
     this.player = player;
     this.warden = warden;
     this.get('#who').textContent = wardenOf(warden).name;
-    for (const [i, k] of SLOTS.entries()) {
-      const a = wardenOf(warden).abilities[k];
-      const e = this.get(`[data-spell=${k}]`);
-      e.style.setProperty('--tint', css(a.color));
-      e.querySelector<HTMLElement>('.learn')!.title = `Raise ${a.name} (Shift+${SPELL_KEYS[i]})`;
-    }
+    for (const k of SLOTS) this.get(`[data-spell=${k}]`).style.setProperty('--tint', css(wardenOf(warden).abilities[k].color));
+    this.nameKeys();
     this.names = names;
-    this.might = '';
+    this.scores.play(s, player, (id) => this.name(s, id));
+    this.scores.show(false);
+    this.chat.play(!names);
+    this.get('#notices').replaceChildren();
     this.siteKey = '';
     const { class: c } = wardenOf(warden);
     this.shown = c === 'Magical' ? 'Staff' : 'Sword';
     this.toggleShop(false);
   }
+
+  /** Where a key is named in a tooltip of the browser, or needs more room than a letter. */
+  private nameKeys() {
+    for (const [q, a] of [['#train', 'worker'], ['#hold', 'hold']] as const) this.get(q).classList.toggle('long', isLong(a));
+    for (const [i, k] of SLOTS.entries()) this.get(`[data-spell=${k}] .learn`).title = `Raise ${wardenOf(this.warden).abilities[k].name} (Shift+${keyName(SPELL_KEYS[i])})`;
+  }
+
+  /** The match as it was last drawn, for what pops up at the pointer. */
+  private state: GameState | null = null;
+  private listenTips() {
+    const me = () => this.state!.players[this.player];
+    for (const at of BODY) this.tips.on(this.get(`[data-wear=${at}]`), () => {
+      const worn = me().gear[at];
+      return worn ? gearTip(worn, this.warden) : `${plainTip(BODY_NAMES[at], 'Nothing yet. The shop sells:')}${TREES[at][0].map((k) => `<p><b>${k}</b> ${paint(sumOf(k, this.warden))}</p>`).join('')}`;
+    });
+    POTIONS.forEach((_, i) => this.tips.on(this.get(`[data-use="${i}"]`), () => potionTip(i)));
+    this.tips.on(this.get(`[data-use="${POTIONS.length}"]`), () => (me().kits ? kitTip(me().kits, `. Press ${keyName('kit')} next to the tower, then click it`) : plainTip('Consumable', 'Nothing yet. The shop sells tower kits for gems')));
+    for (const k of SLOTS) this.tips.on(this.get(`[data-spell=${k}] .icon`), () => {
+      const a = wardenOf(this.warden).abilities[k];
+      return `${plainTip(a.name, `${a.about}.`)}<p class="soft">${paint(abilityFacts(a, mightOf(me(), heroOf(this.state!, this.player))))}</p>`;
+    });
+    for (const [k] of STATS) this.tips.on(this.get(`[data-stat=${k}]`), () => this.statTip(k));
+  }
+
+  get scoring() { return this.scores.open; }
+  showScores(open: boolean) { this.scores.show(open); }
 
   toggleShop(open = this.get('#shop').hidden !== false) {
     this.get('#shop').hidden = !open;
@@ -302,8 +330,7 @@ export class Hud {
       const [e, it] = [this.get(`[data-wear=${k}]`), p.gear[k]];
       this.html(e.querySelector('.pic')!, itemPicture(it ?? TREES[k][0][0]));
       this.html(e.querySelector('b')!, it ? '<i></i>'.repeat(GEAR[it].tier) : '');
-      const tip = it ? `${it}: ${sumOf(it, this.warden)}${traitsOf(it).map((t) => `\n${t[0]}: ${t[1]}`).join('')}` : `${BODY_NAMES[k]}: nothing yet. The shop sells ${TREES[k][0].join(', ')}`;
-      if (e.title !== tip) e.title = tip;
+      e.setAttribute('aria-label', `${BODY_NAMES[k]}: ${it ?? 'nothing yet'}`);
       e.classList.toggle('empty', !it);
       e.style.setProperty('--metal', it ? metalFor(it)[1] : 'transparent');
     }
@@ -315,8 +342,7 @@ export class Hud {
       e.classList.toggle('waiting', left > 0 && !on);
       e.classList.toggle('on', on);
       e.style.setProperty('--metal', css(o.color));
-      const tip = `${o.name}: ${o.about.toLowerCase()}. It fills up again by itself in ${o.refill} seconds`;
-      if (e.title !== tip) e.title = tip;
+      e.setAttribute('aria-label', o.name);
     }
     const kit = this.get(`[data-use="${POTIONS.length}"]`);
     this.html(kit.querySelector('.pic')!, itemPicture('kit'));
@@ -324,12 +350,11 @@ export class Hud {
     kit.classList.toggle('empty', !p.kits);
     kit.classList.toggle('on', using);
     kit.style.setProperty('--metal', p.kits ? css(GEM_COLOR) : 'transparent');
-    const tip = p.kits ? `Tower kit: ${KIT_ABOUT}. Press ${KIT_KEY} next to the tower, then click it` : 'Consumables: nothing yet. The shop sells tower kits for gems';
-    if (kit.title !== tip) kit.title = tip;
+    kit.setAttribute('aria-label', p.kits ? `Tower kits: ${p.kits}` : 'Consumable: nothing yet');
 
     this.get('#open').classList.toggle('on', near);
     if (!this.shopping) return;
-    this.set('#shop .where', near ? isAlive(heroOf(s, this.player)) ? 'You are in your fountain. Point at an item to read about it, and click to buy it' : 'Buy something while you wait to return to life' : 'Return to your fountain to buy. Hold B to go there');
+    this.set('#shop .where', near ? isAlive(heroOf(s, this.player)) ? 'You are in your fountain. Point at an item to read about it, and click to buy it' : 'Buy something while you wait to return to life' : `Return to your fountain to buy. Hold ${keyName('worker')} to go there`);
     const { gold } = s.stock[p.team];
     for (const at of BODY) {
       const it = p.gear[at];
@@ -382,10 +407,11 @@ export class Hud {
     if (k === 'kit') {
       say('strong', TOWER_KIT.name);
       say('.at', `Consumable${p.kits ? `, you carry ${p.kits}` : ''}`);
-      say('.gives', `+${percent(TOWER_KIT.health)} health and +${percent(TOWER_KIT.damage)} damage for a tower`);
-      say('.what', `Use it on one of your team's towers with ${KIT_KEY}. A tower takes ${TOWER_KIT.most} at most, and loses them when it falls`);
+      const tell = (part: string, text: string) => this.html(this.get(`#ware ${part}`), paint(text));
+      tell('.gives', `+${percent(TOWER_KIT.health)} health and +${percent(TOWER_KIT.damage)} damage for a tower`);
+      tell('.what', `Use it on one of your team's towers with ${keyName('kit')}. A tower takes ${TOWER_KIT.most} at most, and loses them when it falls`);
       for (const part of ['.traits', '.into']) this.html(this.get(`#ware ${part}`), '');
-      say('.fits', '');
+      tell('.fits', '');
       say('.do', p.kits >= TOWER_KIT.stack ? 'You carry the most you can' : !near ? '' : s.gems[p.team] < TOWER_KIT.gems ? 'Not enough gems. The boss at the center drops them' : 'Click to buy it');
       return;
     }
@@ -393,12 +419,12 @@ export class Hud {
     const worn = p.gear[slot] === k;
     say('strong', k);
     say('.at', `${BODY_NAMES[slot]}, tier ${tier}${from.length === 1 ? `. Pure ${from[0]}` : from.length ? `. ${from.join(' + ')}` : ''}`);
-    say('.gives', sumOf(k, this.warden));
-    this.html(this.get('#ware .traits'), traitsOf(k).map(([name, about]) => `<p><b>${name}</b> ${about}</p>`).join(''));
+    this.html(this.get('#ware .gives'), paint(sumOf(k, this.warden)));
+    this.html(this.get('#ware .traits'), traitsHtml(k));
     // Whoever has got this far knows what the numbers mean.
-    say('.what', tier === 1 ? (Object.keys(gives) as Array<keyof Gains>).flatMap((g) => WHAT[g] ?? []).join('. ') : '');
-    say('.fits', this.fits(k));
-    this.html(this.get('#ware .into'), into.length ? `<h4>Can become</h4>${into.map((n) => `<div><span class="pic">${itemPicture(n)}</span><span>${n}<small>${tier === 1 ? sumOf(n, this.warden) : traitNames(n)}</small></span></div>`).join('')}` : '');
+    this.html(this.get('#ware .what'), paint(tier === 1 ? (Object.keys(gives) as Array<keyof Gains>).flatMap((g) => WHAT[g] ?? []).join('. ') : ''));
+    this.html(this.get('#ware .fits'), paint(this.fits(k)));
+    this.html(this.get('#ware .into'), into.length ? `<h4>Can become</h4>${into.map((n) => `<div><span class="pic">${itemPicture(n)}</span><span>${n}<small>${tier === 1 ? paint(sumOf(n, this.warden)) : traitNames(n)}</small></span></div>`).join('')}` : '');
     say('.do', worn ? `You wear this. Selling it brings back ${worthBack(k)} gold` : buyProblem(s, this.player, k) ? '' : s.stock[p.team].gold < price ? 'You can\'t afford it yet' : tier === 1 ? 'Click to buy it' : 'Click to upgrade. This closes the other paths');
   }
 
@@ -413,21 +439,28 @@ export class Hud {
 
   toggleHelp() {
     const shut = this.get('#help').classList.toggle('shut');
-    this.get('#toggle').innerHTML = `${shut ? 'Help' : 'Hide help'} <kbd>H</kbd>`;
+    this.get('#toggle').innerHTML = `${shut ? 'Help' : 'Hide help'} ${kbd('help')}`;
   }
 
-  note(text: string) {
-    const n = this.get('#note');
+  openChat(to: ChatTo) { this.chat.open(to); }
+  /** Shows what someone wrote. */
+  said(m: Said) {
+    const s = this.state;
+    if (s?.players[m.from]) this.chat.add({ name: this.name(s, m.from), team: s.players[m.from].team, me: m.from === this.player }, m.to, m.text);
+  }
+
+  /** Rises above the map and fades. `stats` shows the stats in it in their colors. Only for text without names in it. */
+  note(text: string, stats = false) {
+    const all = this.get('#notices');
+    const last = all.lastElementChild;
+    const line = document.createElement('div');
+    if (stats) line.innerHTML = paint(text);
+    else line.textContent = text;
     // Saying the same again only brings it back.
-    if (n.lastElementChild?.textContent !== text) {
-      const line = document.createElement('div');
-      line.textContent = text;
-      n.append(line);
-      while (n.childElementCount > 12) n.firstElementChild!.remove();
-    }
-    n.classList.add('on');
-    clearTimeout(this.noteTimer);
-    this.noteTimer = window.setTimeout(() => n.classList.remove('on'), 6000);
+    if (last && last.textContent === line.textContent) { last.remove(); line.className = 'again'; }
+    line.addEventListener('animationend', () => line.remove());
+    all.append(line);
+    while (all.childElementCount > 5) all.firstElementChild!.remove();
   }
 
   /** The box being dragged around workers, in screen pixels. */
@@ -479,6 +512,7 @@ export class Hud {
   }
 
   update(s: GameState, focus: Point, zoom: number, selected: number | null, placing: BuildingKind | null, chosen: ReadonlySet<number>, using: boolean) {
+    this.state = s;
     const p = s.players[this.player];
     const stock = s.stock[p.team];
     const hero = heroOf(s, this.player);
@@ -531,7 +565,7 @@ export class Hud {
     train.classList.toggle('poor', stock.food < WORKER.cost.food);
     this.html(this.get('#buffs'), (Object.keys(hero.buffs) as BuffKind[]).map((k) =>
       `<span title="${BUFFS[k].about}"><i class="dot" style="background:${css(BUFFS[k].color)}"></i>${BUFFS[k].name} ${Math.ceil(hero.buffs[k]!)}s</span>`).join('')
-      + (Object.keys(hero.fx) as FxKind[]).flatMap((k) => (FX_CHIPS[k] ? [`<span><i class="dot" style="background:${css(FX_CHIPS[k][1])}"></i>${FX_CHIPS[k][0]}${k === 'shield' || k === 'plate' || k === 'bark' ? ` ${Math.ceil(hero.fx[k]!.power)}` : ''}</span>`] : [])).join(''));
+      + (Object.keys(hero.fx) as FxKind[]).flatMap((k) => (FX_CHIPS[k] ? [`<span><i class="dot" style="background:${css(FX_CHIPS[k][1])}"></i>${paint(FX_CHIPS[k][0])}${k === 'shield' || k === 'plate' || k === 'bark' ? ` ${Math.ceil(hero.fx[k]!.power)}` : ''}</span>`] : [])).join(''));
 
     for (const k of BUILDABLE) {
       const b = this.get(`[data-build=${k}]`);
@@ -543,39 +577,37 @@ export class Hud {
     this.drawSite(s, selected === null ? undefined : buildingById(s, selected), stock);
     this.drawPicked(s, chosen);
     this.drawScore(s);
+    this.scores.draw(s);
+    this.tips.draw();
     this.drawMap(s, focus, zoom);
   }
 
   /** Health left, for abilities that are paid with it. */
   private life: number | null = null;
 
-  /** What the texts of the abilities were last written for. */
-  private might = '';
   private drawStats(s: GameState) {
+    const p = s.players[this.player];
+    const hero = heroOf(s, this.player);
+    const m = mightOf(p, hero);
+    const values = { ad: wardenOf(p.warden).damage + m.ad, ap: m.ap, armor: armorOf(p, hero), resist: resistOf(p) };
+    for (const [k] of STATS) this.set(`[data-stat=${k}] b`, String(Math.round(values[k])));
+  }
+
+  private statTip(k: (typeof STATS)[number][0]) {
+    const s = this.state!;
     const p = s.players[this.player];
     const hero = heroOf(s, this.player);
     const m = mightOf(p, hero);
     const less = (n: number) => percent(1 - getsThrough(n));
     const [armor, resist] = [armorOf(p, hero), resistOf(p)];
     const tips = {
-      ad: `Attack damage. Each attack does ${Math.round(damageOf(s, hero))} ${dealsOf(s, hero)} damage. Bonus AD, ${m.ad} now, comes from items and some abilities`,
-      ap: 'Ability power. It comes from items',
-      armor: `Armor. You take ${less(armor)} less physical damage. Soldiers and mercenaries do true damage, which ignores it`,
-      resist: `Magic resistance. You take ${less(resist)} less magical damage. Soldiers and mercenaries do true damage, which ignores it`,
+      ad: ['Attack damage', `Each attack does ${Math.round(damageOf(s, hero))} ${dealsOf(s, hero)} damage. Bonus AD, ${m.ad} now, comes from items and some abilities`],
+      ap: ['Ability power', `It makes the abilities of magical and hybrid wardens stronger${wardenOf(p.warden).class === 'Physical' ? `, but none of ${wardenOf(p.warden).name}'s` : ''}. It comes from items`],
+      armor: ['Armor', `You take ${less(armor)} less physical damage. Soldiers and mercenaries do true damage, which ignores it`],
+      resist: ['Magic resistance', `You take ${less(resist)} less magical damage. Soldiers and mercenaries do true damage, which ignores it`],
     };
-    const values = { ad: wardenOf(p.warden).damage + m.ad, ap: m.ap, armor, resist };
-    for (const [k] of STATS) {
-      this.set(`[data-stat=${k}] b`, String(Math.round(values[k])));
-      const e = this.get(`[data-stat=${k}]`);
-      if (e.title !== tips[k]) e.title = tips[k];
-    }
-    const now = `${this.warden} ${m.ad} ${m.ap}`;
-    if (this.might === now) return;
-    this.might = now;
-    for (const k of SLOTS) {
-      const a = wardenOf(this.warden).abilities[k];
-      this.get(`[data-spell=${k}] .icon`).title = `${a.name}: ${a.about}.\n${abilityFacts(a, m)}`;
-    }
+    const [name, about] = tips[k];
+    return plainTip(name, about);
   }
 
   private drawSpells(p: GameState['players'][number]) {
@@ -639,21 +671,21 @@ export class Hud {
         <div class="life"><i></i><span></span></div>
         <div class="soft what"></div>
         ${active ? `<div class="acts">
-          ${trains.map((u, i) => `<div class="kind"><button data-train="${u}" title="${SOLDIERS[u].about}"><div class="row"><span>${plural(u, squadOf(b, u))}</span><kbd>${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button>
+          ${trains.map((u, i) => `<div class="kind"><button data-train="${u}" title="${SOLDIERS[u].about}"><div class="row"><span>${plural(u, squadOf(b, u))}</span>${kbd(TRAIN_KEYS[i])}</div><div class="price"></div></button>
             <button data-repeat="${u}" class="${b.repeat === u ? 'on' : ''}" title="Keep training these whenever you can afford it">Repeat</button></div>`).join('')}
-          ${levelCost(b) ? `<button data-improve title="${LEVELS.squad} more soldiers in every squad for the same price, and room for ${LEVELS.room} more in your army, up to ${LEVELS.most}"><div class="row"><span>Level ${b.level + 2}</span><kbd>U</kbd></div><div class="price"></div></button>` : ''}
-          <button data-lane title="Where units from here will march, also those waiting for the next wave">Lane: ${b.lane}<br><kbd>L</kbd> to switch</button>
+          ${levelCost(b) ? `<button data-improve title="${LEVELS.squad} more soldiers in every squad for the same price, and room for ${LEVELS.room} more in your army, up to ${LEVELS.most}"><div class="row"><span>Level ${b.level + 2}</span>${kbd('improve')}</div><div class="price"></div></button>` : ''}
+          <button data-lane title="Where units from here will march, also those waiting for the next wave">Lane: ${b.lane}<br>${kbd('lane')} to switch</button>
         </div>` : ''}
         ${takesKits(b.kind) && b.team === team && b.built >= 1 ? `<div class="kits"><span class="soft">Tower kits</span>${Array.from({ length: TOWER_KIT.most }, (_, i) => `<i class="${i < b.level ? 'in' : ''}"></i>`).join('')}<button data-fit hidden>Use a kit</button></div>` : ''}
         ${hires ? `<div class="hires" title="Your whole team shares these. Every hire uses one">${'<i></i>'.repeat(HIRES.charges)}</div>
         <div class="acts">
-          ${s.players[this.player].mercs.map((u, i) => `<div class="kind"><button data-hire="${u}" title="${SOLDIERS[u].about}. They set out from your keep with the next wave"><div class="row"><span>${SOLDIERS[u].squad} ${PLURAL[u] ?? SOLDIERS[u].name.toLowerCase()}</span><kbd>${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button>
-            <button data-hire="${u}" data-now title="They march from this camp at once, for more gold"><div class="row"><span>Send now</span><kbd>Shift ${TRAIN_KEYS[i]}</kbd></div><div class="price"></div></button></div>`).join('')}
-          <button data-lane title="Where mercenaries from here will march, also those of yours waiting for the next wave">Lane: ${b.lane}<br><kbd>L</kbd> to switch</button>
+          ${s.players[this.player].mercs.map((u, i) => `<div class="kind"><button data-hire="${u}" title="${SOLDIERS[u].about}. They set out from your keep with the next wave"><div class="row"><span>${SOLDIERS[u].squad} ${PLURAL[u] ?? SOLDIERS[u].name.toLowerCase()}</span>${kbd(TRAIN_KEYS[i])}</div><div class="price"></div></button>
+            <button data-hire="${u}" data-now title="They march from this camp at once, for more gold"><div class="row"><span>Send now</span><kbd>Shift ${keyText(TRAIN_KEYS[i])}</kbd></div><div class="price"></div></button></div>`).join('')}
+          <button data-lane title="Where mercenaries from here will march, also those of yours waiting for the next wave">Lane: ${b.lane}<br>${kbd('lane')} to switch</button>
         </div>` : ''}
         ${this.targets.length ? `<div class="acts">
           ${this.targets.map((t, i) => `<button data-raid="${t.id}" title="Send raiders here. The number is on the minimap">
-            <div class="row"><span>Raid camp ${i + 1}</span>${TRAIN_KEYS[i] ? `<kbd>${TRAIN_KEYS[i]}</kbd>` : ''}</div><div class="price">${t.kind === 'raiders' ? 'Raiders' : t.kind === 'supplies' ? title(CAMPS[t.camp!].holds!) : 'Mercenaries'}, ${t.x + t.z < 0 ? 'top' : 'bottom'} side</div></button>`).join('')}
+            <div class="row"><span>Raid camp ${i + 1}</span>${TRAIN_KEYS[i] ? kbd(TRAIN_KEYS[i]) : ''}</div><div class="price">${t.kind === 'raiders' ? 'Raiders' : t.kind === 'supplies' ? title(CAMPS[t.camp!].holds!) : 'Mercenaries'}, ${t.x + t.z < 0 ? 'top' : 'bottom'} side</div></button>`).join('')}
         </div>` : ''}`;
       for (const e of site.querySelectorAll<HTMLElement>('[data-hire]')) {
         e.addEventListener('click', () => this.act.send({ player: this.player, type: 'hire', building: b.id, unit: e.dataset.hire as SoldierKind, ...('now' in e.dataset ? { now: true } : {}) }));
@@ -731,8 +763,8 @@ export class Hud {
     const total = (st: Stock) => Math.round(RESOURCES.reduce((n, r) => n + st[r], 0));
     return `<h1>${won ? 'Victory' : 'Defeat'}</h1>
       <p>${won ? 'The enemy keep has fallen' : 'Your keep has fallen'} after ${clock(s)}.</p>
-      <table><tr><th></th><th>Warden</th><th>Kills</th><th>Deaths</th><th>Gathered</th><th>Spent</th></tr>
-      ${s.players.map((p) => `<tr><td>${this.name(s, p.id)}</td><td>${wardenOf(p.warden).name}</td><td>${p.kills}</td><td>${p.deaths}</td><td>${total(p.gathered)}</td><td>${total(p.spent)}</td></tr>`).join('')}</table>`;
+      <table><tr><th></th><th>Warden</th><th title="Kills, deaths and assists">K / D / A</th><th title="Soldiers and mercenaries killed">CS</th><th title="Workers killed">WS</th><th>Gathered</th><th>Spent</th></tr>
+      ${s.players.map((p) => `<tr><td>${this.name(s, p.id)}</td><td>${wardenOf(p.warden).name}</td><td>${p.kills} / ${p.deaths} / ${p.assists}</td><td>${p.soldiers}</td><td>${p.workers}</td><td>${total(p.gathered)}</td><td>${total(p.spent)}</td></tr>`).join('')}</table>`;
   }
 
   private drawMap(s: GameState, focus: Point, zoom: number) {
@@ -777,8 +809,10 @@ export class Hud {
     for (const u of s.units) {
       if (!isAlive(u) || u.kind === 'hero' || !this.sight.sees(u)) continue;
       if (isMonster(u) && u.team === 'neutral') dot(u, isBoss(u.kind) ? 9 : 3, isBoss(u.kind) ? '#e8853a' : '#9bd04a');
-      else dot(u, u.kind === 'worker' ? 3 : 4, u.team === 'good' ? (u.kind === 'worker' ? '#bcd3ff' : '#5f9bff') : u.kind === 'worker' ? '#ffc4bd' : '#ff5a4c');
+      else if (u.kind !== 'worker' || u.owner !== this.player) dot(u, u.kind === 'worker' ? 3 : 4, u.team === 'good' ? '#5f9bff' : '#ff5a4c');
     }
+    // Your own workers are lighter and larger than anyone else's, and on top of them, so they are easy to find.
+    for (const u of s.units) if (u.kind === 'worker' && u.owner === this.player && isAlive(u)) dot(u, 6, u.team === 'good' ? '#9fd0ff' : '#ffb0a4', '#000');
     for (const p of s.players) {
       const h = heroOf(s, p.id);
       if (isAlive(h) && this.sight.sees(h)) dot(h, 9, css(TEAM_COLOR[p.team]), p.id === this.player ? '#fff' : '#000');

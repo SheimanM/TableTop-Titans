@@ -32,7 +32,7 @@ const MAKING_SECONDS = 20;
 
 /** `most` is how long a message that arrives squeezed may be once it is unpacked. Guests have nothing that long to say. */
 function linkOf(conn: DataConnection, most = 0): Link {
-  const squeeze = squeezer((data) => { if (conn.open) void conn.send(data); }, (text) => link.onMessage(text), most);
+  const squeeze = squeezer((data) => { if (conn.open) void conn.send(data); }, (text) => link.onMessage(text), most, () => { conn.close(); link.onClose(); });
   const link: Link = {
     send: (text) => squeeze.send(text),
     close: () => conn.close(),
@@ -48,13 +48,21 @@ function linkOf(conn: DataConnection, most = 0): Link {
   return link;
 }
 
+/** Turns away what this game never uses, so that a stranger who knows the code can't fill this computer's memory with it. */
+function strict(peer: Peer) {
+  peer.on('call', (call) => call.close());
+  // PeerJS keeps messages about connections it has never heard of, forever. Ours always come after the connection.
+  (peer as unknown as { _storeMessage(): void })._storeMessage = () => {};
+  return peer;
+}
+
 export interface Hosting { code: string; close(): void }
 
 export function openRoom(onGuest: (link: Link) => void): Promise<Hosting> {
   return new Promise((resolve, reject) => {
     const attempt = (tries: number) => {
       const code = newCode();
-      const peer = new Peer(PREFIX + code, OPTIONS);
+      const peer = strict(new Peer(PREFIX + code, OPTIONS));
       let open = false;
       const timer = setTimeout(() => { peer.destroy(); reject(new Error(NO_SERVICE)); }, 15_000);
       peer.on('open', () => {
@@ -65,6 +73,8 @@ export function openRoom(onGuest: (link: Link) => void): Promise<Hosting> {
       });
       let making = 0;
       peer.on('connection', (conn) => {
+        // The other side names the way to pack messages, and a made-up name brings something that isn't a connection.
+        if (!((conn as unknown) instanceof Plain)) return;
         if (making >= MAX_MAKING) return conn.close();
         making++;
         let made = false;
@@ -104,7 +114,7 @@ const NO_SERVICE = "Couldn't reach the service that connects players. Check your
 
 export function joinRoom(code: string): Promise<Link> {
   return new Promise((resolve, reject) => {
-    const peer = new Peer(OPTIONS);
+    const peer = strict(new Peer(OPTIONS));
     let done = false;
     const fail = (why: string) => {
       if (done) return;

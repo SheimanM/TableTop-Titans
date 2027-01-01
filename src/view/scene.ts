@@ -74,6 +74,8 @@ function shows(o: THREE.Object3D): boolean {
   for (const c of o.children) if (shows(c)) return true;
   return false;
 }
+/** What is asked of whoever knows what can be seen. */
+export type Sight = { [K in 'sees' | 'seesAt' | 'sync' | 'fade' | 'nodes' | 'known']: TeamSight[K] };
 export interface Ground { group: THREE.Group; colorAt: Terrain['colorAt'] }
 
 export type Pick = { kind: 'unit'; id: number } | { kind: 'building'; id: number } | { kind: 'node'; id: number } | { kind: 'shop' } | { kind: 'ground'; x: number; z: number };
@@ -109,6 +111,17 @@ const ACROSS = (() => {
   const right = new THREE.Vector3(0, 1, 0).cross(SUN).normalize();
   return [right, SUN.clone().cross(right).normalize()];
 })();
+
+/** The one renderer of a page. The menu uses it first, and then every match. */
+export function makeRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
+  const r = new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, powerPreference: 'high-performance' });
+  r.info.autoReset = false; // the picture is drawn in two goes
+  r.debug.checkShaderErrors = false; // asking for errors makes the browser wait
+  r.shadowMap.enabled = true;
+  r.toneMapping = THREE.ACESFilmicToneMapping;
+  r.toneMappingExposure = 1.15;
+  return r;
+}
 
 const TILT = 0.98; // radians above the horizon
 interface Drawn extends UnitModel { kind: UnitKind; owner: number | null; from: Point; to: Point; swing: number; flash: number; ring: THREE.Mesh | null; aura: THREE.Mesh | null; beam: THREE.Mesh | null; /** Whether shadows fall on them, see shade(). */ shaded: boolean; /** Under a worker waiting for an order. */ chosen: THREE.Mesh | null; seen: boolean; /** Their body, for clicks. */ radius: number; high: number; warden: boolean; small: boolean; marks: Marks; ghost: boolean; down: number | null; /** Seconds since it was first drawn, and what flies off it. Only for flower people. */ age: number; petals: Drip; /** How far off the ground they fly. */ aloft: number }
@@ -189,7 +202,7 @@ export class SceneView {
   get board(): THREE.Object3D { return this.scene; }
   private sun = new THREE.DirectionalLight(0xfff0d6, 2.6);
   private units = new Map<number, Drawn>();
-  private nodes = NODES.map((n) => nodeModel(n));
+  private nodes: ReturnType<typeof nodeModel>[];
   private marker: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   private markerAge = 9;
   private hover: THREE.Mesh;
@@ -244,8 +257,8 @@ export class SceneView {
   });
   private knacks = new Knacks(this.fire, this.blood, this.magic, (id) => this.position(id));
   private falling = new Map<number, Falling>();
-  private pools = (['good', 'evil'] as const).map((t) => ({ ...fountainModel(t), at: FOUNTAINS[t] }));
-  private shops = (['good', 'evil'] as const).map((team) => ({ team, root: shopModel(team) }));
+  private pools: Array<ReturnType<typeof fountainModel> & { at: Point }>;
+  private shops: Array<{ team: Team; root: THREE.Object3D }>;
   /** Under the towers that a kit can go on, while one is in hand. */
   private fits: THREE.Mesh[] = [];
   private spots: THREE.Mesh[] = [];
@@ -265,17 +278,26 @@ export class SceneView {
   /** Nothing more to gain. */
   private settled = false;
 
-  /** `borrowed` is the renderer of the view on the page, for one that only rehearses. */
-  constructor(canvas: HTMLCanvasElement, private terrain: Ground, private sight: TeamSight, private borrowed?: THREE.WebGLRenderer) {
-    this.renderer = borrowed ?? new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, powerPreference: 'high-performance' });
-    this.renderer.info.autoReset = false; // the picture is drawn in two goes
-    this.renderer.debug.checkShaderErrors = false; // asking for errors makes the browser wait
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+  /** `borrowed` is the renderer of the view on the page, for one that only rehearses. `made` is one that the page has already.
+   *  `within` is someone else's scene that this one becomes a part of: then it only has the units and what they do, and is drawn with the rest of it, see act(). */
+  constructor(canvas: HTMLCanvasElement, private terrain: Ground, private sight: Sight, private borrowed?: THREE.WebGLRenderer, made?: THREE.WebGLRenderer, private within?: THREE.Scene) {
+    this.renderer = borrowed ?? made ?? makeRenderer(canvas);
     const s = this.scene;
-    s.background = new THREE.Color(0x1b1512);
     s.matrixWorldAutoUpdate = false; // gather() does it
+    const sides = within ? [] : (['good', 'evil'] as const);
+    this.nodes = within ? [] : NODES.map((n) => nodeModel(n));
+    this.pools = sides.map((t) => ({ ...fountainModel(t), at: FOUNTAINS[t] }));
+    this.shops = sides.map((team) => ({ team, root: shopModel(team) }));
+    const ring = (inner: number, color: number) => new THREE.Mesh(
+      new THREE.RingGeometry(inner, 1, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, toneMapped: false }),
+    );
+    this.marker = ring(0.72, 0xffffff);
+    this.hover = ring(0.86, 0xffffff);
+    this.chosen = ring(0.92, 0xffffff);
+    this.marker.visible = this.hover.visible = this.chosen.visible = false;
+    if (within) { this.plots = []; within.add(s); return; }
+    s.background = new THREE.Color(0x1b1512);
     s.add(new THREE.HemisphereLight(0xdfeaff, 0x5a4a3c, 1.7), this.sun, this.sun.target);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.setScalar(borrowed ? 64 : 4096);
@@ -320,14 +342,6 @@ export class SceneView {
       s.add(m);
     }
 
-    const ring = (inner: number, color: number) => new THREE.Mesh(
-      new THREE.RingGeometry(inner, 1, 32).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, toneMapped: false }),
-    );
-    this.marker = ring(0.72, 0xffffff);
-    this.hover = ring(0.86, 0xffffff);
-    this.chosen = ring(0.92, 0xffffff);
-    this.marker.visible = this.hover.visible = this.chosen.visible = false;
     s.add(this.marker, this.hover, this.chosen);
     if (!borrowed) this.resize();
   }
@@ -458,7 +472,7 @@ export class SceneView {
       this.magic.show(state, e);
       if (e.type === 'cast') { const by = this.units.get(state.players[e.player].heroId); if (by) { by.swing = 0; by.troop?.cast(e.spell, new THREE.Vector3(e.to.x, 0, e.to.z)); } }
       if ('x' in e && !this.sight.seesAt(e)) continue;
-      if (e.type === 'death' && !(e.kind in SOLDIERS) && !isGuard(e.kind) && e.kind !== 'lookout' && !isBoss(e.kind)) this.puff(e, e.kind in BUILDINGS ? 5 : e.kind === 'hero' ? 2.4 : 1.1, KNACKS[e.kind]?.flies ? FLIGHT + 1.5 : 0);
+      if (e.type === 'death' && !(e.kind in SOLDIERS) && !isGuard(e.kind) && e.kind !== 'worker' && e.kind !== 'lookout' && !isBoss(e.kind)) this.puff(e, e.kind in BUILDINGS ? 5 : e.kind === 'hero' ? 2.4 : 1.1, KNACKS[e.kind]?.flies ? FLIGHT + 1.5 : 0);
       if (e.type === 'splash') this.splash(state, e);
       if (e.type === 'fitted') { this.magic.pillar(e, GEM_COLOR, 3.4, 1.2); this.magic.wave(e, 7, GEM_COLOR); }
       if (e.type === 'claimed') this.magic.pillar(e, e.team === 'neutral' ? 0xd8cbb4 : TEAM_COLOR[e.team]);
@@ -497,9 +511,9 @@ export class SceneView {
       this.land(f);
       this.falling.delete(id);
     }
-    this.sight.nodes.forEach((amount, i) => {
-      this.nodes[i].full.visible = amount > 0;
-      this.nodes[i].spent.visible = amount <= 0;
+    this.nodes.forEach((n, i) => {
+      n.full.visible = this.sight.nodes[i] > 0;
+      n.spent.visible = this.sight.nodes[i] <= 0;
     });
   }
 
@@ -1020,6 +1034,39 @@ export class SceneView {
     return { x: at?.x ?? x, y: at?.y ?? 2, z: at?.z ?? z, facing: d.figure.rotation.y, size: Math.min(1.25, Math.max(0.4, ((at?.y ?? 2) - d.root.position.y) / 4.6)) };
   }
 
+  /** For a part of someone else's scene: gets everyone ready for its next picture, as `eye` will see it. Call rest() once that is drawn. */
+  act(state: GameState, blend: number, dt: number, eye: THREE.PerspectiveCamera) {
+    this.camera.copy(eye);
+    this.camera.updateMatrixWorld();
+    this.zoom = eye.position.distanceTo(new THREE.Vector3(this.focus.x, 0, this.focus.z));
+    for (const u of state.units) {
+      const d = this.units.get(u.id);
+      if (!d) continue;
+      this.poseUnit(state, u, d, state.tick + blend, blend, dt);
+      // This is only to look at, so nothing tells whose side they are on or how they are doing.
+      d.bar.group.visible = false;
+      if (d.ring) d.ring.visible = false;
+    }
+    this.moveEffects(dt, blend);
+    this.frames++;
+    this.gather(true);
+  }
+
+  rest() {
+    for (const o of this.left) o.visible = true;
+    this.left.length = 0;
+    for (const d of this.units.values()) d.troop?.restore();
+    // Swallowed archers and the like have no troop.
+    for (const f of this.fallen) f.d.troop?.restore();
+    this.keep();
+  }
+
+  /** Has the card prepare for everything that is in the picture now. */
+  announce() { this.renderer.compile(this.scene, this.camera, this.within); }
+
+  /** Whether it is part of the picture at all. */
+  set shown(on: boolean) { this.scene.visible = on; }
+
   /** `blend` is how far we are between the last game step and the next, 0 to 1. */
   render(state: GameState, blend: number, dt: number, selected: number | null, how: 'show' | 'draw' | 'announce' = 'show') {
     this.sight.fade(dt);
@@ -1071,12 +1118,7 @@ export class SceneView {
       else this.renderer.render(this.scene, this.camera);
       for (const o of news) o.frustumCulled = true;
     }
-    for (const o of this.left) o.visible = true;
-    this.left.length = 0;
-    for (const d of this.units.values()) d.troop?.restore();
-    // Swallowed archers and the like have no troop.
-    for (const f of this.fallen) f.d.troop?.restore();
-    this.keep();
+    this.rest();
   }
 
   /** Shows someone who is hidden as a ghost, or as themselves again. Whoever falls needs their own paints back first, because endings change them. */
@@ -1108,7 +1150,7 @@ export class SceneView {
     for (const o of own) {
       const paint = o.material as THREE.ShaderMaterial;
       o.material = TWINS.get(paint.vertexShader + paint.fragmentShader)!;
-      this.renderer.compile(o, this.camera, this.scene);
+      this.renderer.compile(o, this.camera, this.within ?? this.scene);
       o.material = paint;
     }
   }
@@ -1272,8 +1314,9 @@ export class SceneView {
   }
 
   private poseUnit(state: GameState, u: Unit, d: Drawn, time: number, blend: number, dt: number) {
-    const x = d.from.x + (d.to.x - d.from.x) * blend;
-    const z = d.from.z + (d.to.z - d.from.z) * blend;
+    const near = d.troop?.toil?.near ?? 0;
+    const x = d.from.x + (d.to.x - d.from.x) * blend + Math.sin(u.facing) * near;
+    const z = d.from.z + (d.to.z - d.from.z) * blend + Math.cos(u.facing) * near;
     if (d.down !== null) d.down += dt;
     d.root.position.set(x, d.down === null ? (u.kind === 'lookout' ? WALKWAY : 0) : -Math.max(0, d.down - (d.troop?.lies ?? FALL_SECONDS) + 0.6) * 5, z);
     const lift = d.down === null ? this.magic.lifts(u, dt) : 0;
@@ -1285,6 +1328,7 @@ export class SceneView {
     d.figure.rotation.y += turn * Math.min(1, dt * 14);
 
     const moving = Math.hypot(d.to.x - d.from.x, d.to.z - d.from.z) > 0.02;
+    d.troop?.toil?.see(u, moving, dt);
     // Nobody can tell what a soldier far outside the picture is doing.
     if (d.troop && d.root.visible && Math.hypot(x - this.focus.x, z - this.focus.z) < this.zoom * 1.3) {
       d.troop.move(dt, moving, Math.hypot(d.to.x - d.from.x, d.to.z - d.from.z) * TICK_RATE);

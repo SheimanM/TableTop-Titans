@@ -19,6 +19,19 @@ const BUILDING_KINDS = Object.keys(BUILDINGS) as Array<keyof typeof BUILDINGS>;
 export const cleanName = (raw: unknown) =>
   (typeof raw === 'string' ? raw.slice(0, 200) : '').replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 16) || 'Player';
 
+export type ChatTo = 'team' | 'all';
+export const isChatTo = (raw: unknown): raw is ChatTo => raw === 'team' || raw === 'all';
+export const CHAT_LONGEST = 120;
+/** One line of plain text, or null when nothing is left of it. Signs like < are fine, because the chat never reads a message as HTML. */
+export const cleanChat = (raw: unknown): string | null => {
+  if (typeof raw !== 'string') return null;
+  const text = raw.slice(0, CHAT_LONGEST * 4).normalize('NFC')
+    .replace(/[\p{Cf}\p{Cs}]/gu, '') // invisible signs, such as those that turn the writing direction around
+    .replace(/[\p{C}\p{Z}]+/gu, ' ')
+    .replace(/(\p{M}{2})\p{M}+/gu, '$1'); // accents piled up over other lines
+  return [...text].slice(0, CHAT_LONGEST).join('').trim() || null;
+};
+
 /** How far everyone is with loading, or null when that isn't what it is. */
 export const cleanLoading = (raw: unknown, players: number): Loaded[] | null =>
   Array.isArray(raw) && raw.length === players
@@ -73,6 +86,33 @@ export function cleanCommand(raw: unknown, player: number): Command | null {
   if (c.type === 'repeat') return { player, type: 'repeat', building, unit };
   if (c.type === 'setLane') { const lane = one('lane', LANE_NAMES); return lane && { player, type: 'setLane', building, lane }; }
   return null;
+}
+
+/**
+ * Only the last walk of a tick counts, for a warden and for each worker. Finding a way is slow, so the earlier ones are left out:
+ * otherwise a few hundred orders in one tick would stop the match for everyone. Thinning a thin list changes nothing.
+ */
+export function thin(all: readonly Command[]): Command[] {
+  const sent = new Map<number, { walks: boolean; workers: Set<number> }>();
+  const out: Command[] = [];
+  for (let i = all.length - 1; i >= 0; i--) {
+    const c = all[i];
+    let p = sent.get(c.player);
+    if (!p) sent.set(c.player, (p = { walks: false, workers: new Set() }));
+    if (c.type === 'move') {
+      if (p.walks) continue;
+      p.walks = true;
+    } else if (c.type === 'sendWorkers' || c.type === 'workersGather') {
+      const { workers } = p;
+      const left = [...new Set(c.workers)].filter((id) => !workers.has(id));
+      if (!left.length) continue;
+      for (const id of left) workers.add(id);
+      out.push({ ...c, workers: left });
+      continue;
+    }
+    out.push(c);
+  }
+  return out.reverse();
 }
 
 // ---------------------------------------------------------------- whole states
@@ -150,7 +190,7 @@ const potions: Check = (v) => list(SECONDS, POTIONS.length, POTIONS.length)(v) &
 const PLAYER = obj<Of<'players'>>({
   id: OWNER, team: word(TEAMS), heroId: ID, training: list(SECONDS, 0, WORKER.max),
   ready: list(obj({ unit: word(SOLDIER_KINDS), count: int(1, 12), from: ID, lane: word(LANE_NAMES) }), 0, 200), hold: bool, gear, rests: obj({ wind: num(0, RESTS.wind), ward: num(0, RESTS.ward), veil: num(0, RESTS.veil) }), calm: num(0, CALM), potions, kits: int(0, TOWER_KIT.stack),
-  gathered: STOCK, spent: STOCK, kills: int(0, 1e6), deaths: int(0, 1e6), mana: num(0, 1e4), kept: num(0, 1e4),
+  gathered: STOCK, spent: STOCK, kills: int(0, 1e6), deaths: int(0, 1e6), assists: int(0, 1e6), soldiers: int(0, 1e6), workers: int(0, 1e6), lately: list(int(0, 1.1e8), 1, PLAYERS_MAX), mana: num(0, 1e4), kept: num(0, 1e4),
   level: int(1, LEVEL_MAX), xp: num(0, 1e6), points: int(0, LEVEL_MAX), warden: word(WARDEN_IDS), mercs: isLoadout, spells: each(SLOTS, int(0, SPELL_RANKS)), cooldowns: each(SLOTS, SECONDS),
   busy: maybe(obj({ slot: word(SLOTS), left: num(0, 10), prey: maybe(ID) })), next: maybe(obj({ slot: word(SLOTS), x: AT, z: AT })), auto: bool,
 });
@@ -171,10 +211,22 @@ const STATE = obj<GameState>({
   events: list(() => false, 0, 0),
 });
 
+/** Everyone who can be on a player's side. The models of anybody else were never loaded, and drawing them would stop the page. */
+const serves = (p: GameState['players'][number], kind: string) =>
+  kind === 'hero' || kind === 'worker' || kind === 'raider' || TRAINED.has(kind) || (p.mercs as readonly string[]).includes(kind) || SLOTS.some((k) => wardenOf(p.warden).abilities[k].summon?.kind === kind);
+const TRAINED = new Set<string>(Object.values(BUILDINGS).flatMap((b) => b.trains));
+
+/** Whether a state can be a later moment of the same match. The wardens and mercenaries of a match never change. */
+export const isSameMatch = (a: GameState, b: GameState) => a.players.length === b.players.length
+  && a.players.every((p, i) => { const q = b.players[i]; return p.team === q.team && p.warden === q.warden && p.mercs.every((m, k) => m === q.mercs[k]); });
+
 /** True when a state from another browser is safe to run and to draw. */
 export function isGameState(raw: unknown): raw is GameState {
   if (!STATE(raw)) return false;
   const s = raw as GameState;
+  // Newer ones stand further back, which is how the rules find them.
+  const inOrder = (l: ReadonlyArray<{ id: number }>) => l.every((t, i) => !i || l[i - 1].id < t.id);
+  if (!inOrder(s.units) || !inOrder(s.buildings)) return false;
   const ids = [...s.units, ...s.buildings].map((t) => t.id);
   if (new Set(ids).size !== ids.length || ids.some((id) => id >= s.nextId)) return false;
   // Whatever flies or lies on the ground must come from an ability that makes such things.
@@ -186,7 +238,8 @@ export function isGameState(raw: unknown): raw is GameState {
   };
   if (!s.shots.every(throwable) || !s.zones.every((z) => (z.lands ? made(z)?.shape?.kind === 'area' || !!made(z)?.zone?.after : !!made(z)?.zone || !!made(z)?.trap || !!made(z)?.wall || !!made(z)?.drops))) return false;
   const ownerFits = (t: { owner: number | null; team: string }) => t.owner === null || s.players[t.owner]?.team === t.team;
-  return s.players.every((p, i) => p.id === i && (!p.busy || p.busy.left <= wardenOf(p.warden).abilities[p.busy.slot].takes) && s.units.some((u) => u.id === p.heroId && u.kind === 'hero' && u.owner === i && u.warden === p.warden))
+  if (!TEAMS.every((t) => s.players.some((p) => p.team === t)) && s.players.length > 1) return false;
+  return s.players.every((p, i) => p.id === i && p.ready.every((r) => (p.mercs as readonly string[]).includes(r.unit) || TRAINED.has(r.unit)) && p.lately.length === s.players.length && (!p.busy || p.busy.left <= wardenOf(p.warden).abilities[p.busy.slot].takes) && s.units.some((u) => u.id === p.heroId && u.kind === 'hero' && u.owner === i && u.warden === p.warden))
     && s.units.every((u) => {
       if (!ownerFits(u)) return false;
       const hero = u.kind === 'hero';
@@ -196,10 +249,10 @@ export function isGameState(raw: unknown): raw is GameState {
       if (u.kind === 'lookout') return u.camp !== null && CAMPS[u.camp].outpost === 'guardhouse' && u.owner === null;
       if (u.camp !== null) return (CAMPS[u.camp].kind === 'boss' ? isBoss(u.kind) : CAMPS[u.camp].crew?.some((k) => k === u.kind) ?? u.kind === CAMPS[u.camp].kind) && u.team === 'neutral' && u.owner === null;
       if (u.kind === 'goblin' || isBoss(u.kind) || u.kind === 'brute') return false;
-      return u.owner !== null && (!hero || s.players[u.owner].heroId === u.id);
+      return u.owner !== null && serves(s.players[u.owner], u.kind) && (!hero || s.players[u.owner].heroId === u.id);
     })
     // Only halfway wizard towers and outposts can be claimed, and only they can be nobody's.
-    && s.buildings.every((b) => ownerFits(b) && (b.level === 0 || b.kind === 'barracks' || (takesKits(b.kind) && b.level <= TOWER_KIT.most && b.team !== 'neutral')) && (b.claim === null ? b.team !== 'neutral' : b.owner === null && (b.kind === 'guardhouse' || !!claimOf(b.kind)))
+    && s.buildings.every((b) => ownerFits(b) && [...b.queue.map((q) => q.unit), ...(b.repeat ? [b.repeat] : [])].every((k) => (BUILDINGS[b.kind].trains as readonly string[]).includes(k)) && (b.level === 0 || b.kind === 'barracks' || (takesKits(b.kind) && b.level <= TOWER_KIT.most && b.team !== 'neutral')) && (b.claim === null ? b.team !== 'neutral' : b.owner === null && (b.kind === 'guardhouse' || !!claimOf(b.kind)))
       && (b.camp === null ? !OUTPOSTS.includes(b.kind) : CAMPS[b.camp].outpost === b.kind && b.claim !== null))
     && CAMPS.every((c) => s.buildings.filter((b) => b.camp === c.id).length <= 1);
 }

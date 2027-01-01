@@ -40,9 +40,15 @@ export function inTheWay(s: GameState, u: Unit, to: Point): InTheWay | null {
   const reach = Math.min(AHEAD, far);
   let by: Unit | null = null;
   let gap = reach;
-  for (const o of s.units) {
-    if (Math.abs(o.x - u.x) > AHEAD + 6 || Math.abs(o.z - u.z) > AHEAD + 6 || !solid(s, u, o) || isAfter(u, o)) continue;
-    const [x, z, need] = [o.x - u.x, o.z - u.z, mine + radiusOf(o)];
+  const { units } = s;
+  const { x: ux, z: uz, team } = u;
+  for (let i = 0; i < units.length; i++) {
+    const o = units[i];
+    const x = o.x - ux;
+    const z = o.z - uz;
+    // Nearly everyone is a friend or far away.
+    if (o.team === team || x > AHEAD + 6 || x < -AHEAD - 6 || z > AHEAD + 6 || z < -AHEAD - 6 || !solid(s, u, o) || isAfter(u, o)) continue;
+    const need = mine + radiusOf(o);
     const ahead = x * dx + z * dz;
     const off = Math.abs(x * dz - z * dx);
     if (ahead <= 1e-6 || off >= need) continue;

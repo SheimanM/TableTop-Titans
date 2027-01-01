@@ -1,59 +1,12 @@
-// The real 3D models and their moves: the soldiers, the mercenaries, the goblins and brutes at the camps, the bosses and the 20 wardens. Some soldiers are someone else on the evil side, like the footman's Dreadsworn.
+// The real 3D models and their moves: the soldiers, the mercenaries, the workers, the goblins and brutes at the camps, the bosses and the 20 wardens. Some soldiers are someone else on the evil side, like the footman's Dreadsworn.
 // The skeleton and moves are from KayKit Adventurers by Kay Lousberg (CC0). The shapes are our own.
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import simplerModels from '../assets/simpler.bin.gz?inline';
 import type { Army } from './army';
+import { asset } from './assets';
 import { Detail, castSimply, readSimpler } from './lod';
-import footman from '../assets/footman.glb.gz?inline';
-import dreadsworn from '../assets/dreadsworn.glb.gz?inline';
-import spearman from '../assets/spearman.glb.gz?inline';
-import spearorc from '../assets/spearorc.glb.gz?inline';
-import archer from '../assets/archer.glb.gz?inline';
-import archorc from '../assets/archorc.glb.gz?inline';
-import cavalry from '../assets/cavalry.glb.gz?inline';
-import cavalorc from '../assets/cavalorc.glb.gz?inline';
-import ram from '../assets/ram.glb.gz?inline';
-import raider from '../assets/raider.glb.gz?inline';
-import wolfrider from '../assets/wolfrider.glb.gz?inline';
-import axethrower from '../assets/axethrower.glb.gz?inline';
-import mauler from '../assets/mauler.glb.gz?inline';
-import bogwitch from '../assets/bogwitch.glb.gz?inline';
-import frostmage from '../assets/frostmage.glb.gz?inline';
-import sapper from '../assets/sapper.glb.gz?inline';
-import hurler from '../assets/hurler.glb.gz?inline';
-import golem from '../assets/golem.glb.gz?inline';
-import stalker from '../assets/stalker.glb.gz?inline';
-import drummer from '../assets/drummer.glb.gz?inline';
-import shieldbearer from '../assets/shieldbearer.glb.gz?inline';
-import drake from '../assets/drake.glb.gz?inline';
-import goblin from '../assets/goblin.glb.gz?inline';
-import brute from '../assets/brute.glb.gz?inline';
-import ogre from '../assets/ogre.glb.gz?inline';
-import whelp from '../assets/whelp.glb.gz?inline';
-import dragon from '../assets/dragon.glb.gz?inline';
-import brannoc from '../assets/brannoc.glb.gz?inline';
-import hookmaw from '../assets/hookmaw.glb.gz?inline';
-import torrgar from '../assets/torrgar.glb.gz?inline';
-import grusk from '../assets/grusk.glb.gz?inline';
-import edric from '../assets/edric.glb.gz?inline';
-import vesper from '../assets/vesper.glb.gz?inline';
-import kiru from '../assets/kiru.glb.gz?inline';
-import fenra from '../assets/fenra.glb.gz?inline';
-import lyris from '../assets/lyris.glb.gz?inline';
-import bram from '../assets/bram.glb.gz?inline';
-import pim from '../assets/pim.glb.gz?inline';
-import ignara from '../assets/ignara.glb.gz?inline';
-import isolde from '../assets/isolde.glb.gz?inline';
-import zephon from '../assets/zephon.glb.gz?inline';
-import morwen from '../assets/morwen.glb.gz?inline';
-import sythar from '../assets/sythar.glb.gz?inline';
-import ellewyn from '../assets/ellewyn.glb.gz?inline';
-import marrow from '../assets/marrow.glb.gz?inline';
-import caelia from '../assets/caelia.glb.gz?inline';
-import vorgath from '../assets/vorgath.glb.gz?inline';
 import soldiersBlue from '../assets/soldiers-blue.png?inline';
 import soldiersRed from '../assets/soldiers-red.png?inline';
 import soldiersNone from '../assets/soldiers-none.png?inline';
@@ -84,12 +37,12 @@ import { Vampire } from './blood';
 import { Queen } from './frost';
 import { Shadow } from './shadow';
 import { loadPups, Wolfman } from './pack';
-import pup from '../assets/pup.glb.gz?inline';
 import { Hollow } from './hollow';
 import { Dryad } from './dryad';
 import { HotOrb } from './orb';
 import { BOSSES, HERO, isBoss, type BossKind, type SoldierKind } from '../sim/balance';
 import { Mist } from './bosses';
+import { HURRY, Toil } from './toil';
 import { Hop, TOES, paceOf, type Footprints } from './grove';
 import { Drip, blazeAround, jitter, livingFire, type Fire, type Ramp } from './fire';
 import { fogged } from './sight';
@@ -124,7 +77,7 @@ interface Move {
   wraps?: boolean;
 }
 interface Look {
-  model: string; scale: number; stand: string; strikes: string[];
+  scale: number; stand: string; strikes: string[];
   /** Soldiers and bosses only: how wide their health bar is, and how high it hangs. */
   bar?: [width: number, height: number];
   /** Where what they shoot, breathe or shed comes from: a bone, and the place in the model as it was made, arms spread. */
@@ -175,6 +128,8 @@ interface Look {
   butchers?: boolean;
   /** A round shield, and a scimitar with a phantom of its own. See captain.ts. */
   captains?: boolean;
+  /** Works with a tool and carries a basket. See toil.ts. */
+  toils?: boolean;
   /** Vesper's specks come off them all the time, and they fall apart into them in the end. See bosses.ts. */
   mists?: boolean;
   /** Purple footsteps, and a dagger that can be thrown. See shadow.ts. */
@@ -231,37 +186,40 @@ const RELOADS = 1.16;
 const [CHAIN, RESTS, EASES] = [1.15, 0.2, 0.12];
 /** Moves are borrowed for now, so more than one spell may share one. */
 export const LOOKS = {
-  footman: { model: footman, scale: 1.15, bar: [1.5, 3.4], stand: 'Idle', strikes: [SLICE, CHOP] },
-  dreadsworn: { model: dreadsworn, scale: 1.15, bar: [1.5, 3.4], stand: 'Idle', strikes: [SLICE, CHOP] },
-  spearman: { model: spearman, scale: 1.15, bar: [1.5, 3.6], stand: 'Idle', strikes: [STAB] },
-  spearorc: { model: spearorc, scale: 1.15, bar: [1.5, 3.6], stand: 'Idle', strikes: [STAB] },
-  archer: { model: archer, scale: 1.1, bar: [1.5, 3.4], stand: 'Idle', strikes: ['Loose'], muzzle: ['handslotl', 0.88, 1.05, 0] },
-  archorc: { model: archorc, scale: 1.1, bar: [1.5, 3.4], stand: 'Idle', strikes: ['Loose'], muzzle: ['handslotl', 0.88, 1.05, 0] },
-  cavalry: { model: cavalry, scale: 1.2, bar: [2.1, 4.6], stand: 'Idle', strikes: ['Lance'] },
-  cavalorc: { model: cavalorc, scale: 1.2, bar: [2.1, 4.6], stand: 'Idle', strikes: ['Lance'] },
-  ram: { model: ram, scale: 1.15, bar: [2.4, 3.9], stand: 'Idle', strikes: ['Batter'] },
-  raider: { model: raider, scale: 1.2, bar: [1.5, 3.5], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Chop'] },
-  wolfrider: { model: wolfrider, scale: 1.3, bar: [2.4, 4.6], stand: 'Idle', strikes: ['Hew'] },
-  axethrower: { model: axethrower, scale: 1.5, bar: [1.9, 4.4], stand: 'Idle', strikes: ['Throw'], muzzle: ['handslotr', -0.88, 1.05, 0.6] },
-  mauler: { model: mauler, scale: 2.15, bar: [3.4, 5.7], stand: 'Idle', strikes: [CHOP, SLICE], strides: { clip: 'Running_A', speed: 1.52 } },
-  bogwitch: { model: bogwitch, scale: 1.5, bar: [2, 4.9], stand: 'Idle', strikes: ['Spellcast_Shoot'], muzzle: ['handslotr', -0.88, 1.05, 1.16] },
-  frostmage: { model: frostmage, scale: 1.4, bar: [1.7, 4.3], stand: 'Idle', strikes: ['Spellcast_Shoot'], muzzle: ['handslotr', -0.88, 1.05, 1.4] },
-  sapper: { model: sapper, scale: 1.05, bar: [1.4, 3.2], stand: 'Idle', strikes: [CHOP], muzzle: ['chest', 0.22, 1.78, -0.77] },
-  hurler: { model: hurler, scale: 2.1, bar: [3, 5.4], stand: 'Idle', strikes: ['Throw'], muzzle: ['handr', -1.14, 1.2, 0.24], strides: { clip: 'Running_A', speed: 1.52 } },
-  golem: { model: golem, scale: 2.15, bar: [3.3, 5.4], stand: 'Idle', strikes: ['2H_Melee_Attack_Chop'], strides: { clip: 'Running_A', speed: 1.52 } },
-  stalker: { model: stalker, scale: 1.35, bar: [1.8, 4], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Stab'] },
-  drummer: { model: drummer, scale: 1.55, bar: [2.4, 4.9], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Chop'] },
-  shieldbearer: { model: shieldbearer, scale: 1.35, bar: [1.9, 4], stand: 'Idle', strikes: [CHOP] },
-  drake: { model: drake, scale: 1.5, bar: [2.8, 5], stand: 'Idle', strikes: ['Breath'], muzzle: ['head', 0, 2.02, 1.95] },
+  footman: { scale: 1.15, bar: [1.5, 3.4], stand: 'Idle', strikes: [SLICE, CHOP] },
+  dreadsworn: { scale: 1.15, bar: [1.5, 3.4], stand: 'Idle', strikes: [SLICE, CHOP] },
+  spearman: { scale: 1.15, bar: [1.5, 3.6], stand: 'Idle', strikes: [STAB] },
+  spearorc: { scale: 1.15, bar: [1.5, 3.6], stand: 'Idle', strikes: [STAB] },
+  archer: { scale: 1.1, bar: [1.5, 3.4], stand: 'Idle', strikes: ['Loose'], muzzle: ['handslotl', 0.88, 1.05, 0] },
+  archorc: { scale: 1.1, bar: [1.5, 3.4], stand: 'Idle', strikes: ['Loose'], muzzle: ['handslotl', 0.88, 1.05, 0] },
+  cavalry: { scale: 1.2, bar: [2.1, 4.6], stand: 'Idle', strikes: ['Lance'] },
+  cavalorc: { scale: 1.2, bar: [2.1, 4.6], stand: 'Idle', strikes: ['Lance'] },
+  ram: { scale: 1.15, bar: [2.4, 3.9], stand: 'Idle', strikes: ['Batter'] },
+  raider: { scale: 1.2, bar: [1.5, 3.5], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Chop'] },
+  wolfrider: { scale: 1.3, bar: [2.4, 4.6], stand: 'Idle', strikes: ['Hew'] },
+  axethrower: { scale: 1.5, bar: [1.9, 4.4], stand: 'Idle', strikes: ['Throw'], muzzle: ['handslotr', -0.88, 1.05, 0.6] },
+  mauler: { scale: 2.15, bar: [3.4, 5.7], stand: 'Idle', strikes: [CHOP, SLICE], strides: { clip: 'Running_A', speed: 1.52 } },
+  bogwitch: { scale: 1.5, bar: [2, 4.9], stand: 'Idle', strikes: ['Spellcast_Shoot'], muzzle: ['handslotr', -0.88, 1.05, 1.16] },
+  frostmage: { scale: 1.4, bar: [1.7, 4.3], stand: 'Idle', strikes: ['Spellcast_Shoot'], muzzle: ['handslotr', -0.88, 1.05, 1.4] },
+  sapper: { scale: 1.05, bar: [1.4, 3.2], stand: 'Idle', strikes: [CHOP], muzzle: ['chest', 0.22, 1.78, -0.77] },
+  hurler: { scale: 2.1, bar: [3, 5.4], stand: 'Idle', strikes: ['Throw'], muzzle: ['handr', -1.14, 1.2, 0.24], strides: { clip: 'Running_A', speed: 1.52 } },
+  golem: { scale: 2.15, bar: [3.3, 5.4], stand: 'Idle', strikes: ['2H_Melee_Attack_Chop'], strides: { clip: 'Running_A', speed: 1.52 } },
+  stalker: { scale: 1.35, bar: [1.8, 4], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Stab'] },
+  drummer: { scale: 1.55, bar: [2.4, 4.9], stand: 'Idle', strikes: ['Dualwield_Melee_Attack_Chop'] },
+  shieldbearer: { scale: 1.35, bar: [1.9, 4], stand: 'Idle', strikes: [CHOP] },
+  drake: { scale: 1.5, bar: [2.8, 5], stand: 'Idle', strikes: ['Breath'], muzzle: ['head', 0, 2.02, 1.95] },
+  // The workers, who never strike anyone.
+  worker: { scale: 1.02, bar: [1.3, 3.1], stand: 'Idle', strikes: [CHOP], toils: true },
+  peon: { scale: 1, bar: [1.3, 3.3], stand: 'Idle', strikes: [CHOP], toils: true },
   // Those who wait at the camps and in the gold forts.
-  goblin: { model: goblin, scale: 1.22, bar: [1.6, 3.8], stand: 'Idle', strikes: [CHOP, SLICE] },
-  brute: { model: brute, scale: 2.05, bar: [3.2, 5.7], stand: 'Idle', strikes: [CHOP, SLICE], strides: { clip: 'Running_A', speed: 1.52 } },
+  goblin: { scale: 1.22, bar: [1.6, 3.8], stand: 'Idle', strikes: [CHOP, SLICE] },
+  brute: { scale: 2.05, bar: [3.2, 5.7], stand: 'Idle', strikes: [CHOP, SLICE], strides: { clip: 'Running_A', speed: 1.52 } },
   // The bosses. Their size comes on top of BOSSES in balance.ts.
-  ogre: { model: ogre, scale: 2, bar: [7, 11.6], stand: 'Idle', strikes: [CHOP, SLICE], lies: 3, strides: { clip: 'Running_A', speed: 1.52 } },
-  whelp: { model: whelp, scale: 2.1, bar: [7, 12.2], stand: 'Idle', strikes: ['Arcane'], lies: 2.9, mists: true, muzzle: ['head', 0, 1.68, 1.02] },
-  dragon: { model: dragon, scale: 1.42, bar: [7, 11.6], stand: 'Idle', strikes: ['Swipe', 'Gout'], lies: 3.2, muzzle: ['head', 0, 2.5, 2.2], strides: { clip: 'Running_A', speed: 1.75 } },
+  ogre: { scale: 2, bar: [7, 11.6], stand: 'Idle', strikes: [CHOP, SLICE], lies: 3, strides: { clip: 'Running_A', speed: 1.52 } },
+  whelp: { scale: 2.1, bar: [7, 12.2], stand: 'Idle', strikes: ['Arcane'], lies: 2.9, mists: true, muzzle: ['head', 0, 1.68, 1.02] },
+  dragon: { scale: 1.42, bar: [7, 11.6], stand: 'Idle', strikes: ['Swipe', 'Gout'], lies: 3.2, muzzle: ['head', 0, 2.5, 2.2], strides: { clip: 'Running_A', speed: 1.75 } },
   brannoc: {
-    model: brannoc, scale: 1.9, tall: 0.6, stand: 'Idle', captains: true, strides: { clip: 'Charge', speed: 3.29 }, strikes: [SLICE, CHOP],
+    scale: 1.9, tall: 0.6, stand: 'Idle', captains: true, strides: { clip: 'Charge', speed: 3.29 }, strikes: [SLICE, CHOP],
     spells: {
       q: { clip: 'Combo', from: 0, speed: 1, lasts: 1.5, strolls: true },
       w: { clip: 'Pierce', from: 0, speed: 1, lasts: 0.8 },
@@ -271,7 +229,7 @@ export const LOOKS = {
   },
   hookmaw: {
     // Moves of his own but for the attacks. The hook leaves the hand at the end of Q's windup in wardens.ts, and he bites when `bites` there says so.
-    model: hookmaw, scale: 2.34, tall: 1.9, stand: 'Idle', butchers: true, falls: 'Topple', lies: 2.6, strides: { clip: 'Stomp', speed: 2.35 }, strikes: [CHOP, SLICE],
+    scale: 2.34, tall: 1.9, stand: 'Idle', butchers: true, falls: 'Topple', lies: 2.6, strides: { clip: 'Stomp', speed: 2.35 }, strikes: [CHOP, SLICE],
     spells: {
       q: { clip: 'Heave', from: 0, speed: 1, lasts: 1.6 },
       w: { clip: 'Spill', from: 0, speed: 1, strolls: true, yields: true, lasts: 5.3 },
@@ -280,7 +238,7 @@ export const LOOKS = {
     },
   },
   torrgar: {
-    model: torrgar, scale: 2.07, tall: 1.4, stand: '2H_Melee_Idle', snorts: true, falls: 'Topple', lies: 2.9, strides: { clip: 'Stomp', speed: 2.9 }, strikes: ['2H_Melee_Attack_Slice', '2H_Melee_Attack_Chop', 'Gore'], hardens: { spell: 'w', while: 'shield' },
+    scale: 2.07, tall: 1.4, stand: '2H_Melee_Idle', snorts: true, falls: 'Topple', lies: 2.9, strides: { clip: 'Stomp', speed: 2.9 }, strikes: ['2H_Melee_Attack_Slice', '2H_Melee_Attack_Chop', 'Gore'], hardens: { spell: 'w', while: 'shield' },
     spells: {
       // Q and R land at the end of their windup in wardens.ts.
       q: { clip: 'Slam', from: 0, speed: 1.15 },
@@ -290,7 +248,7 @@ export const LOOKS = {
     },
   },
   grusk: {
-    model: grusk, scale: 2.145, tall: 1, stand: 'Restless', falls: 'Refuse', lies: 2.1, strides: { clip: 'Stomp', speed: 2.9 }, brawls: true, strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Chop'],
+    scale: 2.145, tall: 1, stand: 'Restless', falls: 'Refuse', lies: 2.1, strides: { clip: 'Stomp', speed: 2.9 }, brawls: true, strikes: ['Dualwield_Melee_Attack_Slice', 'Dualwield_Melee_Attack_Chop'],
     spells: {
       // The axe leaves the hand at the end of the windup in wardens.ts.
       q: { clip: 'Toss', from: 0, speed: 1, upper: true },
@@ -300,7 +258,7 @@ export const LOOKS = {
     },
   },
   edric: {
-    model: edric, scale: 1.95, stand: 'Idle', prays: true, falls: 'Lapse', lies: 2.9, lingers: { clip: 'Read', after: 5 }, chains: true, strides: { clip: 'March', speed: 3.05 }, strikes: [CHOP, SLICE],
+    scale: 1.95, stand: 'Idle', prays: true, falls: 'Lapse', lies: 2.9, lingers: { clip: 'Read', after: 5 }, chains: true, strides: { clip: 'March', speed: 3.05 }, strikes: [CHOP, SLICE],
     // The light leaves the hammer partway through Q, see paladin.ts.
     spells: {
       q: { clip: 'Smite', from: 0, speed: 1, lasts: 0.85 },
@@ -311,7 +269,7 @@ export const LOOKS = {
   },
   vesper: {
     // 15% smaller than the others.
-    model: vesper, scale: 1.615, tall: -1.1, stand: 'Idle', shades: true, strides: { clip: 'Dash', speed: 3.9 }, strikes: ['Flurry_A', 'Flurry_B'],
+    scale: 1.615, tall: -1.1, stand: 'Idle', shades: true, strides: { clip: 'Dash', speed: 3.9 }, strikes: ['Flurry_A', 'Flurry_B'],
     // The dagger leaves the hand, and both of them land, partway through Q and R. See shadow.ts.
     spells: {
       q: { clip: 'Fling', from: 0, speed: 1, lasts: 1.05 },
@@ -321,7 +279,7 @@ export const LOOKS = {
     },
   },
   kiru: {
-    model: kiru, scale: 1.9, stand: '2H_Melee_Idle', strides: { clip: 'Dash', speed: 3.9 }, strikes: ['2H_Melee_Attack_Slice', '2H_Melee_Attack_Chop'],
+    scale: 1.9, stand: '2H_Melee_Idle', strides: { clip: 'Dash', speed: 3.9 }, strikes: ['2H_Melee_Attack_Slice', '2H_Melee_Attack_Chop'],
     spells: {
       // The blade leaves, and the sword is put away, partway through Q and W. See wind.ts.
       q: { clip: 'Cleave', from: 0.02, speed: 1.2, lasts: 0.7 },
@@ -332,7 +290,7 @@ export const LOOKS = {
   },
   fenra: {
     // He runs on all fours, and in R he also stands and strikes that way. Q lands at the end of its windup in wardens.ts.
-    model: fenra, scale: 1.9, stand: 'Idle', prowls: true, falls: 'Fall', lies: 2, strides: { clip: 'Gallop', speed: 4.6 }, strikes: ['Dualwield_Melee_Attack_Slice', 'Bite', 'Dualwield_Melee_Attack_Stab', 'Bite'],
+    scale: 1.9, stand: 'Idle', prowls: true, falls: 'Fall', lies: 2, strides: { clip: 'Gallop', speed: 4.6 }, strikes: ['Dualwield_Melee_Attack_Slice', 'Bite', 'Dualwield_Melee_Attack_Stab', 'Bite'],
     wild: { while: ['frenzy', 'leech', 'speed'], stand: 'Prowl', strikes: ['Maul_R', 'Snap', 'Maul_L', 'Snap'] },
     spells: {
       q: { clip: 'Rend', from: 0, speed: 1, lasts: 0.9 },
@@ -343,7 +301,7 @@ export const LOOKS = {
   },
   lyris: {
     // Moves of her own. Q, W and R let go at the end of their windup in wardens.ts, and E picks one of four steps.
-    model: lyris, scale: 1.95, tall: 1.2, stand: 'Idle', hunts: true, falls: 'Rest', lies: 3, strides: { clip: 'Dart', speed: 3.18 }, strikes: ['Shoot'],
+    scale: 1.95, tall: 1.2, stand: 'Idle', hunts: true, falls: 'Rest', lies: 3, strides: { clip: 'Dart', speed: 3.18 }, strikes: ['Shoot'],
     spells: {
       q: { clip: 'Frost', from: 0, speed: 1, lasts: 0.8 },
       w: { clip: 'Volley', from: 0, speed: 1, lasts: 0.8 },
@@ -353,7 +311,7 @@ export const LOOKS = {
   },
   bram: {
     // Moves of his own. Both barrels go off at the end of Q's windup in wardens.ts, the flask lands with W's delay, and R fires at its bite.
-    model: bram, scale: 1.73, tall: -0.5, stand: 'Idle', guns: true, falls: 'Tip_Over', lies: 2.6, strides: { clip: 'Waddle', speed: 3.45 }, strikes: ['Shot_A', 'Shot_B'],
+    scale: 1.73, tall: -0.5, stand: 'Idle', guns: true, falls: 'Tip_Over', lies: 2.6, strides: { clip: 'Waddle', speed: 3.45 }, strikes: ['Shot_A', 'Shot_B'],
     spells: {
       q: { clip: 'Buckshot', from: 0, speed: 1, lasts: 1.1 },
       w: { clip: 'Toss', from: 0, speed: 1, lasts: 0.95 },
@@ -363,7 +321,7 @@ export const LOOKS = {
   },
   pim: {
     // Moves of his own. What he throws leaves partway through Q and E, see bomber.ts, and he comes down in R just as its delay in wardens.ts is over.
-    model: pim, scale: 2.07, stand: 'Idle', bombs: true, falls: 'Clutch', lies: 2.6, walks: 'Skip', bounds: { stands: 0.22, carries: 0.27 }, strikes: ['Toss_R', 'Toss_L', 'Dig_L', 'Dig_R'],
+    scale: 2.07, stand: 'Idle', bombs: true, falls: 'Clutch', lies: 2.6, walks: 'Skip', bounds: { stands: 0.22, carries: 0.27 }, strikes: ['Toss_R', 'Toss_L', 'Dig_L', 'Dig_R'],
     spells: {
       q: { clip: 'Fling', from: 0, speed: 1, strolls: true, lasts: 0.95 },
       w: { clip: 'Flap', from: 0, speed: 1, lasts: 0.8 },
@@ -373,7 +331,7 @@ export const LOOKS = {
   },
   ignara: {
     // Moves of her own. Q and R let go at the end of their windup in wardens.ts, and W lands with its delay.
-    model: ignara, scale: 1.9, stand: 'Idle', strikes: ['Fireball_R', 'Fireball_L'], throws: { hands: ['r', 'l'], leaves: 0.2 }, burns: 'frenzy', falls: 'Gutter', lies: 2.7, floats: { clip: 'Glide', high: 1 },
+    scale: 1.9, stand: 'Idle', strikes: ['Fireball_R', 'Fireball_L'], throws: { hands: ['r', 'l'], leaves: 0.2 }, burns: 'frenzy', falls: 'Gutter', lies: 2.7, floats: { clip: 'Glide', high: 1 },
     spells: {
       q: { clip: 'Breath', from: 0, speed: 1, upper: true },
       w: { clip: 'Sunspot', from: 0, speed: 1, upper: true },
@@ -383,7 +341,7 @@ export const LOOKS = {
   },
   isolde: {
     // Moves of her own. Her staff meets the ground just as Q's delay in wardens.ts is over.
-    model: isolde, scale: 1.9, tall: 0.5, stand: 'Idle', chills: true, strides: { clip: 'Stroll', speed: 2.98 }, strikes: ['Icicle'],
+    scale: 1.9, tall: 0.5, stand: 'Idle', chills: true, strides: { clip: 'Stroll', speed: 2.98 }, strikes: ['Icicle'],
     spells: {
       q: { clip: 'Tap_Ice', from: 0, speed: 1 },
       w: { clip: 'Raise', from: 0, speed: 1, lasts: 0.85 },
@@ -393,7 +351,7 @@ export const LOOKS = {
   },
   zephon: {
     // Moves of his own. He has no legs, so he floats. The hands come down just as R strikes.
-    model: zephon, scale: 1.9, stand: 'Idle', storms: true, falls: 'Discharge', lies: 2.8, floats: { clip: 'Glide', high: 0.15, clean: true }, strikes: ['Hurl_R', 'Hurl_L'],
+    scale: 1.9, stand: 'Idle', storms: true, falls: 'Discharge', lies: 2.8, floats: { clip: 'Glide', high: 0.15, clean: true }, strikes: ['Hurl_R', 'Hurl_L'],
     spells: {
       q: { clip: 'Fork', from: 0, speed: 1 },
       w: { clip: 'Exalt', from: 0, speed: 1 },
@@ -403,7 +361,7 @@ export const LOOKS = {
   },
   morwen: {
     // Moves of her own, all around her orb. Q lets go at the end of its windup in wardens.ts.
-    model: morwen, scale: 1.9, stand: 'Idle', hollow: true, falls: 'Unmake', strikes: ['Channel'], throws: { hands: ['orb'], leaves: 0.2, ramp: 'void' }, floats: { clip: 'Glide', high: 1, ramp: 'void' },
+    scale: 1.9, stand: 'Idle', hollow: true, falls: 'Unmake', strikes: ['Channel'], throws: { hands: ['orb'], leaves: 0.2, ramp: 'void' }, floats: { clip: 'Glide', high: 1, ramp: 'void' },
     spins: [
       { bone: 'ringa', speed: 0.8, axis: [0, 1, 0] }, { bone: 'ringb', speed: -0.65, axis: [0.45, 0.85, 0.2] },
       { bone: 'shardsa', speed: 0.42, axis: [0, 1, 0] }, { bone: 'shardsb', speed: 0.33, axis: [0, 1, 0] },
@@ -417,7 +375,7 @@ export const LOOKS = {
   },
   sythar: {
     // Moves of his own, but for Q. The staff meets the ground just as the light leaves the lantern.
-    model: sythar, scale: 1.85, stand: 'Idle', blights: true, falls: 'Taken', lies: 3.6, strides: { clip: 'Stride', speed: 3.4 }, strikes: ['Tap'], throws: { hands: ['lantern'], leaves: 0.3, ramp: 'murk' },
+    scale: 1.85, stand: 'Idle', blights: true, falls: 'Taken', lies: 3.6, strides: { clip: 'Stride', speed: 3.4 }, strikes: ['Tap'], throws: { hands: ['lantern'], leaves: 0.3, ramp: 'murk' },
     spells: {
       q: { clip: 'Spellcast_Raise', from: 0.3 },
       w: { clip: 'Flap', from: 0, speed: 1, lasts: 1.05 },
@@ -427,7 +385,7 @@ export const LOOKS = {
   },
   ellewyn: {
     // Moves of her own. The staff meets the ground a little before Q's roots come up, which is its delay in wardens.ts.
-    model: ellewyn, scale: 1.85, stand: 'Idle', grows: true, falls: 'Return', lies: 3.6, strikes: ['Swing_R', 'Swing_L'], throws: { hands: ['bloom'], leaves: 0.2, ramp: 'petal' }, walks: 'Drift',
+    scale: 1.85, stand: 'Idle', grows: true, falls: 'Return', lies: 3.6, strikes: ['Swing_R', 'Swing_L'], throws: { hands: ['bloom'], leaves: 0.2, ramp: 'petal' }, walks: 'Drift',
     spells: {
       q: { clip: 'Plant', from: 0, speed: 1 },
       w: { clip: 'Pirouette', from: 0, speed: 1, pours: [0.15, 1.15] },
@@ -437,7 +395,7 @@ export const LOOKS = {
   },
   marrow: {
     // Moves of his own. When things leave the staff has to fit `bites`, `windup` and `after` in wardens.ts, and voodoo.ts.
-    model: marrow, scale: 2.05, stand: 'Idle', hexes: true, falls: 'Crumple', lies: 2.6, strides: { clip: 'Lope', speed: 2.93 }, strikes: ['Skull_Bolt'],
+    scale: 2.05, stand: 'Idle', hexes: true, falls: 'Crumple', lies: 2.6, strides: { clip: 'Lope', speed: 2.93 }, strikes: ['Skull_Bolt'],
     spells: {
       q: { clip: 'Swirl', from: 0, speed: 1, lasts: 1.05 },
       w: { clip: 'Raise_Totem', from: 0, speed: 1, lasts: 1.35 },
@@ -447,7 +405,7 @@ export const LOOKS = {
   },
   caelia: {
     // Moves of their own. The lance leaves, and the swoop sets off, at the end of the windup in wardens.ts.
-    model: caelia, scale: 1.85, stand: 'Idle', strikes: ['Stab_High', 'Stab_Low'], soars: true, falls: 'Release', floats: { clip: 'Glide', high: 1, clean: true },
+    scale: 1.85, stand: 'Idle', strikes: ['Stab_High', 'Stab_Low'], soars: true, falls: 'Release', floats: { clip: 'Glide', high: 1, clean: true },
     spells: {
       q: { clip: 'Hurl', from: 0, speed: 1 },
       w: { clip: 'Praise', from: 0, speed: 1.3 },
@@ -457,7 +415,7 @@ export const LOOKS = {
   },
   vorgath: {
     // Moves of his own. When he bites, melts and lands has to fit wardens.ts and blood.ts.
-    model: vorgath, scale: 1.9, stand: 'Idle', drinks: true, falls: 'Perish', lies: 2.7, strides: { clip: 'Stalk', speed: 3.26 }, strikes: ['Cut', 'Riposte'],
+    scale: 1.9, stand: 'Idle', drinks: true, falls: 'Perish', lies: 2.7, strides: { clip: 'Stalk', speed: 3.26 }, strikes: ['Cut', 'Riposte'],
     spells: {
       q: { clip: 'Siphon', from: 0, speed: 1, lasts: 1.3 },
       w: { clip: 'Melt', from: 0, speed: 1 }, // channeled
@@ -465,10 +423,12 @@ export const LOOKS = {
       r: { clip: 'Feast', from: 0, speed: 1, lasts: 2.1 },
     },
   },
-} satisfies Record<SoldierKind | EvilTwin | GuardKind | BossKind | WardenId, Look>;
+} satisfies Record<SoldierKind | EvilTwin | GuardKind | WorkerLook | BossKind | WardenId, Look>;
 /** Camp monsters with a body of their own. The lookouts of a fort are archers. */
 export type GuardKind = 'goblin' | 'brute';
 export const isGuard = (kind: string): kind is GuardKind => kind === 'goblin' || kind === 'brute';
+type WorkerLook = 'worker' | 'peon';
+export const workerLook = (team: Team | 'neutral'): WorkerLook => (team === 'evil' ? 'peon' : 'worker');
 type EvilTwin = 'dreadsworn' | 'spearorc' | 'archorc' | 'cavalorc';
 export type LookId = keyof typeof LOOKS;
 /** Those who are someone else on the evil side. The rest only change their colors. */
@@ -494,12 +454,6 @@ interface Loaded { detail: Detail | null; scene: THREE.Group; clips: Map<string,
 const models = {} as Record<LookId, Loaded>;
 /** Soldiers wear the colors of their team. There is only one of each warden, so a warden looks the same on either side. */
 const skins = {} as { soldiers: Record<Team | 'neutral', THREE.Material>; wardens: THREE.Material; fire: THREE.Material; stone: THREE.Material };
-
-/** Unpacked by hand, because the page may not fetch anything, not even from itself. */
-export function unpack(url: string): Promise<ArrayBuffer> {
-  const zipped = Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-  return new Response(new Blob([zipped]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-}
 
 async function picture(url: string): Promise<THREE.Texture> {
   const map = await new THREE.TextureLoader().loadAsync(url);
@@ -530,8 +484,10 @@ function petrified(map: THREE.Texture): THREE.Texture {
 const paint = (map: THREE.Texture, glow?: THREE.Texture) =>
   fogged(new THREE.MeshStandardMaterial({ map, roughness: 0.62, ...(glow && { emissiveMap: glow, emissive: 0xffffff }) }));
 
-async function load(id: LookId, simpler: ReturnType<typeof readSimpler>) {
-  const gltf = await new GLTFLoader().parseAsync(await unpack(LOOKS[id].model), '');
+async function read(id: LookId): Promise<Loaded> {
+  // The bosses have no simpler versions: there is only ever one of them, and it is large on screen.
+  const [whole, simpler] = await Promise.all([asset(`${id}.glb`), isBoss(id) ? null : asset(`${id}.lod`).then(readSimpler)]);
+  const gltf = await new GLTFLoader().parseAsync(whole, '');
   gltf.scene.traverse((o) => {
     if (!(o instanceof THREE.Mesh)) return;
     o.castShadow = o.receiveShadow = true;
@@ -543,10 +499,10 @@ async function load(id: LookId, simpler: ReturnType<typeof readSimpler>) {
     if (!(o instanceof THREE.SkinnedMesh)) return;
     // How far they reach in any move. Working it out for each of them would mean going through every point.
     o.geometry.computeBoundingSphere();
-    const known = simpler.get(id);
+    const known = simpler?.get(id);
     if (known && known.points === o.geometry.attributes.position.count) detail = new Detail(o.geometry, known.lists);
   });
-  models[id] = { detail, scene: gltf.scene, clips: new Map(gltf.animations.map((a) => [a.name, { upper: halve(a, false), legs: halve(a, true), items: itemsOf(a) }])) };
+  return { detail, scene: gltf.scene, clips: new Map(gltf.animations.map((a) => [a.name, { upper: halve(a, false), legs: halve(a, true), items: itemsOf(a) }])) };
 }
 
 const turns = (clip: THREE.AnimationClip) =>
@@ -570,25 +526,50 @@ function lowered(model: Loaded) {
 }
 const BOW = { out: Math.PI - 0.6, up: -0.3 };
 
-/** Call once, before anything is drawn. */
-export async function loadTroops() {
-  const simpler = readSimpler(await unpack(simplerModels));
-  const [[soldiers, soldiersEvil, soldiersNeutral, lights, lightsEvil, wardens, glow]] = await Promise.all([
-    Promise.all([soldiersBlue, soldiersRed, soldiersNone, soldiersGlow, soldiersGlowRed, wardenColors, wardensGlow].map(picture)),
-    ...(Object.keys(LOOKS) as LookId[]).map((id) => load(id, simpler)),
-  ]);
-  // Soldiers on two legs stand, run and fall like the footman does, so only his file has those moves. They go by turns alone,
-  // because the places of the joints are those of his body.
-  for (const id of Object.keys(LOOKS) as LookId[]) {
-    if (id in WARDENS || !models[id]) continue;
-    for (const [name, own] of models.footman.clips) if (!models[id].clips.has(name)) models[id].clips.set(name, { upper: turns(own.upper), legs: turns(own.legs), items: null });
-  }
-  for (const id of ['archer', 'archorc'] as const) if (models[id]) lowered(models[id]);
+/** What everyone needs. */
+async function readSkins() {
+  const [soldiers, soldiersEvil, soldiersNeutral, lights, lightsEvil, wardens, glow] = await Promise.all([soldiersBlue, soldiersRed, soldiersNone, soldiersGlow, soldiersGlowRed, wardenColors, wardensGlow].map(picture));
   skins.soldiers = { good: paint(soldiers, lights), evil: paint(soldiersEvil, lightsEvil), neutral: paint(soldiersNeutral, lights) };
   skins.wardens = paint(wardens, glow);
   skins.stone = paint(petrified(wardens), glow);
   skins.fire = livingFire(wardens, glow);
-  await loadPups(await unpack(pup), skins.wardens);
+}
+
+async function load(id: LookId) {
+  const model = await read(id);
+  if (!(id in WARDENS) && id !== 'footman') {
+    // Soldiers on two legs stand, run and fall like the footman does, so only his file has those moves. They go by turns alone,
+    // because the places of the joints are those of his body.
+    await loadTroop('footman');
+    for (const [name, own] of models.footman.clips) if (!model.clips.has(name)) model.clips.set(name, { upper: turns(own.upper), legs: turns(own.legs), items: null });
+  }
+  if (id === 'peon') {
+    // Evil's workers go about it the way Good's do.
+    await loadTroop('worker');
+    for (const [name, own] of models.worker.clips) if (!model.clips.has(name)) model.clips.set(name, own);
+  }
+  if (id === 'archer' || id === 'archorc') lowered(model);
+  await (skinned ??= readSkins());
+  // His wolves come along with him.
+  if (id === 'fenra') await loadPups(await asset('pup.glb'), skins.wardens);
+  models[id] = model;
+}
+
+let skinned: Promise<void> | null = null;
+const loading = new Map<LookId, Promise<void>>();
+function loadTroop(id: LookId): Promise<void> {
+  const old = loading.get(id);
+  if (old) return old;
+  const now = load(id);
+  loading.set(id, now);
+  // If it didn't come, it can be asked for again.
+  now.catch(() => loading.delete(id));
+  return now;
+}
+/** Has to be done with everyone who will be drawn, before they are. Whoever is here already costs nothing. `told` hears how far it is, from 0 to 1. */
+export async function loadTroops(ids: readonly LookId[] = Object.keys(LOOKS) as LookId[], told?: (share: number) => void) {
+  let done = 0;
+  await Promise.all(ids.map((id) => loadTroop(id).then(() => told?.(++done / ids.length))));
 }
 
 /** A throw starts a little into its windup and is quick, because the damage is already on its way. */
@@ -712,6 +693,7 @@ export class Troop3D {
   readonly captain: Captain | null = null;
   readonly shadow: Shadow | null = null;
   private readonly mist: Mist | null = null;
+  readonly toil: Toil | null = null;
   readonly wolfman: Wolfman | null = null;
   readonly queen: Queen | null = null;
   readonly gunner: Gunner | null = null;
@@ -766,6 +748,7 @@ export class Troop3D {
     if (this.look.butchers && this.skin) this.butcher = new Butcher(this.body, this.skin, material);
     if (this.look.captains && this.skin) this.captain = new Captain(this.body, this.skin, material);
     if (this.look.mists && this.skin) this.mist = new Mist(this.body, this.skin);
+    if (this.look.toils) this.toil = new Toil(this.body);
     if (this.look.shades && this.skin) this.shadow = new Shadow(this.body, this.skin);
     if (this.look.prowls && this.skin) this.wolfman = new Wolfman(this.body, this.skin, material);
     if (this.look.chills && this.skin) this.queen = new Queen(this.body, this.skin, material);
@@ -1130,14 +1113,15 @@ export class Troop3D {
     const { floats, walks, strides } = this.look;
     const lingers = this.extras?.lingers ?? this.look.lingers;
     const bored = !!lingers && this.idles > lingers.after;
-    const stand = bored ? lingers.clip : this.wild ? this.look.wild!.stand : this.look.stand;
-    const own = floats?.clip ?? walks ?? strides?.clip;
+    const task = this.toil?.task;
+    const stand = task ? task[0] : bored ? lingers.clip : this.wild ? this.look.wild!.stand : this.look.stand;
+    const own = floats?.clip ?? walks ?? strides?.clip ?? this.toil?.run;
     const wants = this.extras?.wants;
     if (wants && free && !this.down) {
       this.extras!.wants = null;
       this.idles = 0;
       if (!moving) { this.play(wants.clip, 0.12, 1, true); this.striking = wants.lasts; this.upper = false; this.fills = true; }
-    } else if (free || this.upper) this.play(moving ? own ?? RUN : stand, floats || walks ? 0.25 : bored ? 0.6 : 0.15, moving && !own ? 1.3 : 1, false, 0, free ? HALVES : ['legs']);
+    } else if (free || this.upper) this.play(moving ? own ?? RUN : stand, floats || walks ? 0.25 : bored ? 0.6 : 0.15, this.toil ? (moving ? HURRY : task?.[1] ?? 1) : moving && !own ? 1.3 : 1, false, 0, free ? HALVES : ['legs']);
     if (strides && moving) {
       const pace = speed / (strides.speed * this.look.scale * HERO.scale * this.size);
       for (const half of HALVES) if (this.now[half]?.getClip().name === `${strides.clip} ${half}`) this.now[half]!.timeScale = Math.min(1.8, Math.max(0.5, pace));

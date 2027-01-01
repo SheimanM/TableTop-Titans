@@ -23,9 +23,17 @@ const centre = (i: number): Point => ({ x: (i % SIZE) - HALF + 0.5, z: Math.floo
   const thick = 0.6;
   for (let i = 0; i < blocked.length; i++) {
     const c = centre(i);
-    if (Math.max(Math.abs(c.x), Math.abs(c.z)) > HALF - 1.5) blocked[i] = 1;
-    else if (openness(c) < CLEARANCE || solids.some((s) => dist(c, s) < s.radius + CLEARANCE) || walls.some(([a, b]) => distToLine(c, a, b) < thick + CLEARANCE)) blocked[i] = 1;
+    if (Math.max(Math.abs(c.x), Math.abs(c.z)) > HALF - 1.5 || openness(c) < CLEARANCE) blocked[i] = 1;
   }
+  /** Blocks what is `near` enough to something that stands between these corners. Only looks there, since this has to be quick: the menu waits for it. */
+  const block = (x0: number, z0: number, x1: number, z1: number, far: number, near: (c: Point) => boolean) => {
+    for (let z = cellOf(z0 - far); z <= cellOf(z1 + far); z++) for (let x = cellOf(x0 - far); x <= cellOf(x1 + far); x++) {
+      const i = z * SIZE + x;
+      if (!blocked[i] && near(centre(i))) blocked[i] = 1;
+    }
+  };
+  for (const s of solids) block(s.x, s.z, s.x, s.z, s.radius + CLEARANCE, (c) => dist(c, s) < s.radius + CLEARANCE);
+  for (const [a, b] of walls) block(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z), thick + CLEARANCE, (c) => distToLine(c, a, b) < thick + CLEARANCE);
 }
 
 export const isBlocked = (p: Point) =>
@@ -61,6 +69,10 @@ const SPAN = SIZE / STEP;
 const squareOf = (p: Point) => Math.floor(cellOf(p.z) / STEP) * SPAN + Math.floor(cellOf(p.x) / STEP);
 const middle = (i: number): Point => ({ x: ((i % SPAN) + 0.5) * STEP - HALF, z: (Math.floor(i / SPAN) + 0.5) * STEP - HALF });
 const shut = Uint8Array.from({ length: SPAN * SPAN }, (_, i) => (isBlocked(middle(i)) ? 1 : 0));
+
+/** The middle of each square, for the search, which asks for them thousands of times. */
+const [MX, MZ] = [new Float64Array(SPAN * SPAN), new Float64Array(SPAN * SPAN)];
+for (let i = 0; i < SPAN * SPAN; i++) { const m = middle(i); MX[i] = m.x; MZ[i] = m.z; }
 
 const cost = new Float64Array(SPAN * SPAN);
 const from = new Int32Array(SPAN * SPAN);
@@ -138,12 +150,11 @@ function route(start: Point, goal: Point, reach = 0): Point[] {
   const goalSquare = squareOf(target);
   // Straight and diagonal steps to the goal. The slight bias makes long searches much quicker.
   const h = (i: number) => {
-    const m = middle(i);
-    const dx = Math.abs(m.x - target.x);
-    const dz = Math.abs(m.z - target.z);
+    const dx = Math.abs(MX[i] - target.x);
+    const dz = Math.abs(MZ[i] - target.z);
     return Math.max(0, Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz) - reach) * 1.15;
   };
-  const arrived = (i: number) => (reach > 0 ? dist(middle(i), target) <= reach + STEP * 0.7 : i === goalSquare);
+  const arrived = (i: number) => (reach > 0 ? Math.sqrt((MX[i] - target.x) * (MX[i] - target.x) + (MZ[i] - target.z) * (MZ[i] - target.z)) <= reach + STEP * 0.7 : i === goalSquare);
   open.size = 0;
   cost[s] = 0;
   from[s] = -1;
@@ -160,15 +171,17 @@ function route(start: Point, goal: Point, reach = 0): Point[] {
     if (hi < bestH) { best = i; bestH = hi; }
     const cx = i % SPAN;
     const cz = Math.floor(i / SPAN);
+    const here = cost[i];
     for (let dz = -1; dz <= 1; dz++) {
+      const nz = cz + dz;
+      if (nz < 0 || nz >= SPAN) continue;
       for (let dx = -1; dx <= 1; dx++) {
         const nx = cx + dx;
-        const nz = cz + dz;
-        if ((!dx && !dz) || nx < 0 || nz < 0 || nx >= SPAN || nz >= SPAN) continue;
+        if ((!dx && !dz) || nx < 0 || nx >= SPAN) continue;
         const n = nz * SPAN + nx;
         if (closed[n] || (shut[n] && n !== goalSquare)) continue;
         if (dx && dz && (shut[cz * SPAN + nx] || shut[nz * SPAN + cx])) continue;
-        const c = cost[i] + (dx && dz ? Math.SQRT2 : 1) * STEP;
+        const c = here + (dx && dz ? Math.SQRT2 : 1) * STEP;
         if (c < cost[n]) {
           cost[n] = c;
           from[n] = i;

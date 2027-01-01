@@ -37,6 +37,12 @@ export class Smooth {
     this.scene.add(sheet);
   }
 
+  /** Gives back the room it takes on the card, until the next picture. */
+  free() {
+    this.target?.dispose();
+    this.target = null;
+  }
+
   /** Draws `scene` and smooths it. With `samples` the card also looks at every pixel in that many places, which slow ones can do without. */
   draw(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, samples: number) {
     renderer.getDrawingBufferSize(this.size);

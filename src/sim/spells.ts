@@ -3,7 +3,7 @@
 
 import { DT, HERO, REVEAL_SECONDS, counter, isBoss } from './balance';
 import {
-  addUnit, approach, blow, face, fight, heroOf, mightOf, through, isAlive, isBuilding, isFlying, isSoldier, nearestEnemy, radiusOf, reaches, setOrder, statsOf, strike, targetById, traitOf, unitById, wornOf,
+  addUnit, approach, blow, face, fight, heroOf, involve, mightOf, through, isAlive, isBuilding, isFlying, isSoldier, nearestEnemy, radiusOf, reaches, setOrder, statsOf, strike, targetById, traitOf, unitById, wornOf,
   type Building, type GameState, type Player, type Unit,
 } from './game';
 import { RESTS } from './gear';
@@ -138,6 +138,7 @@ export function takeEdge(u: Unit, attacks = false): number {
 
 /** `from` is the middle of the blast, or the caster: pushes go away from it and pulls towards it. */
 function applyHit(s: GameState, by: Unit, t: Unit, hit: Hit, rank: number, from: Point, scale = 1, extra = 0) {
+  involve(s, by.owner!, t); // also when it only holds them
   const i = rank - 1;
   const near = hit.falloff && Math.min(1, Math.max(0, dist(by, t) - radiusOf(by) - radiusOf(t)) / hit.falloff.over);
   if (hit.falloff) scale *= hit.falloff.near + (hit.falloff.far - hit.falloff.near) * near!;
@@ -306,7 +307,7 @@ export function shapeHits(s: GameState, hero: Unit, shape: Shape, aim: Point): U
     }
     case 'arc': return foes.filter((o) => {
       const [x, z, r] = [o.x - hero.x, o.z - hero.z, radiusOf(o)];
-      const d = Math.hypot(x, z);
+      const d = Math.sqrt(x * x + z * z);
       return d - r < shape.range && (d < r + HERO.radius || Math.acos(Math.max(-1, Math.min(1, (x * dx + z * dz) / d))) < shape.arc / 2);
     });
     case 'area': return inside(foes, reachTo(hero, aim, shape.range), shape.radius);
@@ -497,10 +498,11 @@ export function cast(s: GameState, p: Player, hero: Unit, slot: Slot, aim: Point
   if (a.boost) {
     if (a.gives === 'self') boost(s, hero, a.boost, rank, 0, a.scales, might);
     else if (friend) {
+      involve(s, p.id, friend);
       boost(s, friend, a.boost, rank, a.keeps === 'blocked' ? hero.id : 0, a.scales, might);
       if (a.keeps === 'stacks') p.kept = Math.min(STACKS, p.kept + 1);
     }
-    else if (typeof a.gives === 'object' && 'friends' in a.gives) for (const o of friendsNear(s, hero, hero, a.gives.friends)) boost(s, o, a.boost, rank, 0, a.scales, might);
+    else if (typeof a.gives === 'object' && 'friends' in a.gives) for (const o of friendsNear(s, hero, hero, a.gives.friends)) { involve(s, p.id, o); boost(s, o, a.boost, rank, 0, a.scales, might); }
   }
   // What comes down first lies there from then on. See runZones().
   if (a.zone && shape?.kind !== 'area') {
@@ -747,7 +749,7 @@ export function runZones(s: GameState) {
         met.add(once);
         applyHit(s, hero, o, a.zone.hit, z.rank, z);
       }
-      if (a.zone.boost) for (const o of friendsNear(s, hero, z, a.zone.radius)) boost(s, o, a.zone.boost, z.rank, 0, a.scales, mightOf(s.players[z.player], hero));
+      if (a.zone.boost) for (const o of friendsNear(s, hero, z, a.zone.radius)) { involve(s, z.player, o); boost(s, o, a.zone.boost, z.rank, 0, a.scales, mightOf(s.players[z.player], hero)); }
     }
     return z.left > 1e-9;
   });

@@ -423,7 +423,7 @@ export class Serpent {
     this.high = aloft ? ALOFT : HOVERS;
     this.round = (aloft ? CIRCLES : radius) * 0.58;
     if (aloft) {
-      this.cone = new THREE.Mesh(new THREE.CylinderGeometry(this.round * 0.9, radius, ALOFT, 48, 1, true).translate(0, ALOFT / 2, 0), new THREE.MeshBasicMaterial({ color: 0xa050ff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+      this.cone = new THREE.Mesh(new THREE.CylinderGeometry(this.round * 0.9, radius, ALOFT, 48, 1, true).translate(0, ALOFT / 2, 0), new THREE.MeshBasicMaterial({ color: 0xa050ff, transparent: true, forceSinglePass: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
       this.cone.raycast = () => {};
       this.root.add(this.cone);
     }

@@ -36,8 +36,8 @@ function line() {
 
 export interface Squeezer { send(text: string): void; receive(data: unknown): void; /** Bytes of long messages, before and after. */ saved: { from: number; to: number } }
 
-/** `most` is how long an unpacked message may be. With 0, only plain ones are let in. */
-export function squeezer(send: (data: string | ArrayBuffer) => void, receive: (text: string) => void, most: number): Squeezer {
+/** `most` is how long an unpacked message may be. With 0, only plain ones are let in. `broken` hears of one that couldn't be unpacked, which an honest page never sends. */
+export function squeezer(send: (data: string | ArrayBuffer) => void, receive: (text: string) => void, most: number, broken = () => {}): Squeezer {
   const [out, back] = [line(), line()];
   let packed = 0;
   const saved = { from: 0, to: 0 };
@@ -58,7 +58,7 @@ export function squeezer(send: (data: string | ArrayBuffer) => void, receive: (t
       if (packed >= MAX_WAITING || bytes.length > most) return;
       packed++;
       back.next(() => through(bytes, new DecompressionStream('gzip'), most)
-        .then((plain) => { packed--; receive(new TextDecoder().decode(plain)); }, () => { packed--; }));
+        .then((plain) => { packed--; receive(new TextDecoder().decode(plain)); }, () => { packed--; broken(); }));
     },
   };
 }

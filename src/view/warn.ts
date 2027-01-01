@@ -100,7 +100,7 @@ export class Warning {
     const [w, from, to] = shape.kind === 'strip' ? [shape.wide, 0, shape.long] : [shape.radius * 2, -shape.radius, shape.radius];
     const size = shape.kind === 'round' ? [0, shape.radius, 0] : shape.kind === 'strip' ? [1, shape.long, shape.wide] : [2, shape.radius, shape.arc];
     this.root = new THREE.Mesh(new THREE.PlaneGeometry(w, to - from).rotateX(-Math.PI / 2).translate(0, 0, (from + to) / 2), new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: VERTEX, fragmentShader: FRAGMENT,
+      transparent: true, forceSinglePass: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: VERTEX, fragmentShader: FRAGMENT,
       uniforms: { dark: { value: new THREE.Color(dark) }, bright: { value: new THREE.Color(bright) }, rim: { value: new THREE.Color(rim) }, size: { value: new THREE.Vector4(...size as [number, number, number], how) }, filled: { value: 0 }, age: { value: 0 }, shown: { value: 1 } },
     }));
     this.root.position.y = 0.16;

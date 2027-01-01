@@ -302,7 +302,7 @@ describe('buildings and armies', () => {
     const t = s.buildings.find((b) => b.kind === 'tower')!;
     const h = heroOf(s, 1);
     h.x = t.x + 5; h.z = t.z;
-    s.units = [h, heroOf(s, 0)];
+    s.units = [heroOf(s, 0), h]; // always the older one first, as the game keeps them
     const gold = s.stock.evil.gold;
     step(s, [{ player: 1, type: 'attack', target: t.id }]);
     expect(runUntil(s, () => !s.buildings.includes(t), 30)).toBe(true);

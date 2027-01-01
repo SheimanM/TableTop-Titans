@@ -8,7 +8,7 @@ import { PNG } from 'pngjs';
 import { MeshoptSimplifier as S } from 'meshoptimizer';
 await S.ready;
 const root = process.argv[2];
-const soldiers = ['footman', 'dreadsworn', 'spearman', 'spearorc', 'archer', 'archorc', 'cavalry', 'cavalorc', 'ram', 'raider', 'wolfrider', 'axethrower', 'mauler', 'bogwitch', 'frostmage', 'sapper', 'hurler', 'golem', 'stalker', 'drummer', 'shieldbearer', 'drake', 'goblin', 'brute'];
+const soldiers = ['footman', 'dreadsworn', 'spearman', 'spearorc', 'archer', 'archorc', 'cavalry', 'cavalorc', 'ram', 'raider', 'wolfrider', 'axethrower', 'mauler', 'bogwitch', 'frostmage', 'sapper', 'hurler', 'golem', 'stalker', 'drummer', 'shieldbearer', 'drake', 'goblin', 'brute', 'worker', 'peon'];
 const names = [...soldiers, 'bram', 'brannoc', 'caelia', 'edric', 'ellewyn', 'fenra', 'grusk', 'hookmaw', 'ignara', 'isolde', 'kiru', 'lyris', 'marrow', 'morwen', 'pim', 'sythar', 'torrgar', 'vesper', 'vorgath', 'zephon'];
 const WINGED = ['caelia', 'sythar'];
 const png = (f) => PNG.sync.read(readFileSync(`${root}/src/assets/${f}.png`));

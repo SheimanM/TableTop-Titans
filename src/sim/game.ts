@@ -100,6 +100,10 @@ export interface Player {
   spent: Stock;
   kills: number;
   deaths: number;
+  assists: number; // enemy wardens a teammate ended soon after they hurt them, or helped that teammate
+  soldiers: number; // enemy soldiers and mercenaries their warden, or a creature it called, finished off
+  workers: number; // the same for enemy workers
+  lately: number[]; // for each player, the tick until which they have a part in what happens: enemies who hurt their warden, and teammates who helped it
   mana: number;
   level: number;
   xp: number; // towards the next level
@@ -242,7 +246,17 @@ export const enemyOf = (t: Team): Team => (t === 'good' ? 'evil' : 'good');
 const emptyStock = (): Stock => ({ food: 0, wood: 0, gold: 0 });
 
 // Asked for hundreds of times per step, so these make nothing new.
-const withId = <T extends { id: number }>(all: readonly T[], id: number): T | undefined => { for (let i = 0; i < all.length; i++) if (all[i].id === id) return all[i]; return undefined; };
+/** Whoever is newer has a higher number and stands further back, so half of them can be passed over each time. check.ts refuses lists in another order. */
+const withId = <T extends { id: number }>(all: readonly T[], id: number): T | undefined => {
+  let [low, high] = [0, all.length - 1];
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const o = all[mid];
+    if (o.id === id) return o;
+    if (o.id < id) low = mid + 1; else high = mid - 1;
+  }
+  return undefined;
+};
 export const unitById = (s: GameState, id: number) => withId(s.units, id);
 export const buildingById = (s: GameState, id: number) => withId(s.buildings, id);
 export const targetById = (s: GameState, id: number): Unit | Building | undefined => unitById(s, id) ?? buildingById(s, id);
@@ -314,7 +328,7 @@ export function createGame(teams: Team[], wardens: readonly WardenId[] = [], mer
     const hero = addUnit(s, 'hero', team, id, fountainPoint(team, seat), warden);
     s.players.push({
       id, team, heroId: hero.id, training: [], ready: [], hold: false, gear: { head: null, chest: null, legs: null, feet: null, main: null, off: null }, rests: { wind: 0, ward: 0, veil: 0 }, calm: 0, potions: POTIONS.map(() => 0), kits: 0,
-      gathered: emptyStock(), spent: emptyStock(), kills: 0, deaths: 0,
+      gathered: emptyStock(), spent: emptyStock(), kills: 0, deaths: 0, assists: 0, soldiers: 0, workers: 0, lately: teams.map(() => 0),
       mana: HERO.mana, level: 1, xp: 0, points: 1,
       warden, mercs: [...(mercs[id] ?? FIRST_MERCS)], spells: { q: 0, w: 0, e: 0, r: 0 }, cooldowns: { q: 0, w: 0, e: 0, r: 0 }, busy: null, next: null, auto: false, kept: 0,
     });
@@ -1165,12 +1179,13 @@ function firstStop(from: Point, lane: Lane, team: Team): number {
 
 const SHOPS = [shopOf('good'), shopOf('evil')];
 /** Slide units around buildings. Building spots always leave room to pass. */
+/** No building is wider than this from its middle. */
+const BROADEST = Math.max(...Object.values(BUILDINGS).map((b) => b.radius));
 function keepOutOfBuildings(s: GameState, u: Unit) {
   if (isFlying(u)) return;
   const wide = statsOf(u).radius * 0.8;
   const stay = (b: Point, radius: number) => {
     const need = radius + wide;
-    if (Math.abs(u.x - b.x) >= need || Math.abs(u.z - b.z) >= need) return;
     const d = dist(u, b);
     if (d >= need) return;
     const nx = d > 1e-3 ? (u.x - b.x) / d : 1;
@@ -1183,7 +1198,12 @@ function keepOutOfBuildings(s: GameState, u: Unit) {
     while (u.path.length > 0 && dist(u.path[0], b) < need) u.path.shift();
   };
   // Path finding already goes around the keeps.
-  for (const b of s.buildings) if (b.kind !== 'keep') stay(b, BUILDINGS[b.kind].radius);
+  const { buildings } = s;
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    if (Math.abs(u.x - b.x) >= BROADEST + wide || Math.abs(u.z - b.z) >= BROADEST + wide || b.kind === 'keep') continue;
+    stay(b, BUILDINGS[b.kind].radius);
+  }
   if (u.kind === 'hero') for (const at of SHOPS) stay(at, SHOP_RADIUS);
 }
 
@@ -1453,6 +1473,21 @@ export function strike(s: GameState, by: Unit | Building, target: Unit | Buildin
   s.events.push({ type: 'hit', target: target.id, by: by.id, ranged });
 }
 
+/** Seconds after hurting an enemy warden, or helping a teammate, in which a player still has a part in what comes of it. */
+export const ASSIST_SECONDS = 10;
+/** Remembers that a player has just done something to a warden, good or bad. */
+export function involve(s: GameState, player: number, u: Unit) {
+  if (u.kind === 'hero' && u.owner !== player) s.players[u.owner!].lately[player] = s.tick + ASSIST_SECONDS * TICK_RATE;
+}
+/** A warden has fallen: everyone on the other side who had a part in it gets an assist, except whoever gets the kill. */
+function assist(s: GameState, fallen: Player, slayer: number | null) {
+  for (const p of s.players) {
+    if (p.team === fallen.team || p.id === slayer) continue;
+    if (fallen.lately[p.id] > s.tick || (slayer !== null && s.players[slayer].lately[p.id] > s.tick)) p.assists++;
+  }
+  fallen.lately.fill(0);
+}
+
 /** Blows struck this tick. They all land together at the end, so nobody gains by acting first. */
 let blows: Array<{ by: Unit | Building; target: Unit | Building; damage: number; drain: number; echo?: boolean }> = [];
 /** Queue plain damage. `drain` is the share of it that heals whoever dealt it. */
@@ -1471,6 +1506,7 @@ function landBlows(s: GameState) {
     }
     target.hp -= damage;
     if (full > 0 && target.team !== by.team) for (const u of [target, by]) if (!isBuilding(u) && u.kind === 'hero') s.players[u.owner!].calm = 0;
+    if (full > 0 && !isBuilding(target) && !isBuilding(by) && target.team !== by.team && (by.kind === 'hero' || isPet(by))) involve(s, by.owner!, target);
     if (!isBuilding(target)) target.recall = 0;
     if (target.hp <= 0) {
       kill(s, target, by);
@@ -1497,6 +1533,7 @@ const refresh = (p: Player) => { p.mana = Math.min(maxMana(p), p.mana + maxMana(
 function reward(s: GameState, player: number, t: Unit) {
   gainXp(s, s.players[player], worth('hero'));
   s.players[player].kills++;
+  assist(s, s.players[t.owner!], player);
   plunder(s, player, HERO.bounty, t);
   refresh(s.players[player]);
 }
@@ -1537,6 +1574,7 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
     t.recall = 0;
     t.revealed = 0;
     setOrder(t, { kind: 'idle' });
+    if (!own) assist(s, p, by.owner);
     if (by.owner !== null && !own) {
       s.players[by.owner].kills++;
       plunder(s, by.owner, HERO.bounty, t);
@@ -1545,6 +1583,11 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
     return;
   }
   if (own) return;
+  // Camp guards count for neither, even those who look like mercenaries.
+  if (by.owner !== null && t.team !== 'neutral' && (slayer || (!isBuilding(by) && isPet(by)))) {
+    if (isSoldier(t)) s.players[by.owner].soldiers++;
+    else if (t.kind === 'worker') s.players[by.owner].workers++;
+  }
   // A gem goes to the team, whoever of them landed the blow.
   if (isBoss(t.kind) && by.team !== 'neutral') {
     s.gems[by.team] += BOSS_CAMP.gems;
@@ -1577,14 +1620,16 @@ function kill(s: GameState, t: Unit | Building, by: Unit | Building) {
 }
 
 /** The closest enemy in sight whose edge is within range. `minds` says who bothers with camps. */
-export function nearestEnemy(s: GameState, u: Unit | Building, range: number, wanted: (t: Unit | Building) => boolean = () => true) {
+export function nearestEnemy(s: GameState, u: Unit | Building, range: number, wanted: (t: Unit | Building) => boolean = () => true, among: 'all' | 'units' | 'buildings' = 'all') {
   let best: Unit | Building | undefined;
   let bestD = range;
   const hero = !isBuilding(u) && u.kind === 'hero';
+  // Most things are far away or friends, and this is the quickest way to tell. Nothing is wider than a keep.
+  const { x, z, team } = u;
+  const spare = BUILDINGS.keep.radius;
+  const far = (o: Unit | Building) => o.team === team || Math.abs(o.x - x) > bestD + spare || Math.abs(o.z - z) > bestD + spare;
   const consider = (o: Unit | Building) => {
-    // Most things are far away, and this is the quickest way to tell. Nothing is wider than a keep.
-    if (Math.abs(o.x - u.x) > bestD + BUILDINGS.keep.radius || Math.abs(o.z - u.z) > bestD + BUILDINGS.keep.radius) return;
-    if (o.team === u.team || isUnclaimed(o) || !isAlive(o) || !wanted(o) || (!isBuilding(o) && !reaches(s, u, o))) return;
+    if (isUnclaimed(o) || !isAlive(o) || !wanted(o) || (!isBuilding(o) && !reaches(s, u, o))) return;
     const d = dist(u, o) - radiusOf(o);
     if (d < bestD && canSee(s, u.team, o)) { best = o; bestD = d; }
   };
@@ -1594,10 +1639,10 @@ export function nearestEnemy(s: GameState, u: Unit | Building, range: number, wa
     if (o.kind === 'lookout') return !isBuilding(u) && u.team !== 'neutral' && (u.warden ? fromAfar(u.warden) : statsOf(u).range > 5) && o.team !== 'neutral';
     return o.team !== 'neutral' || (o.order.kind === 'attack' && !!CAMPS[o.camp!].outpost);
   };
-  // Being far away rules out nearly everyone, so that comes first here too.
-  for (const o of s.units) if (Math.abs(o.x - u.x) <= bestD + BUILDINGS.keep.radius && minds(o)) consider(o);
+  const { units, buildings } = s;
+  if (among !== 'buildings') for (let i = 0; i < units.length; i++) if (!far(units[i]) && minds(units[i])) consider(units[i]);
   // Armies stay on their way: only heroes and raiders go for outposts.
-  if (u.team !== 'neutral') for (const b of s.buildings) if (hero || b.camp === null) consider(b);
+  if (team !== 'neutral' && among !== 'units') for (let i = 0; i < buildings.length; i++) if (!far(buildings[i]) && (hero || buildings[i].camp === null)) consider(buildings[i]);
   return best;
 }
 
@@ -1643,12 +1688,12 @@ function thinkSoldier(s: GameState, u: Unit) {
   // Look around a few times a second, and always prefer enemies that can fight back over walls.
   const { razes, hunts } = KNACKS[u.kind] ?? {};
   if (!target || (isBuilding(target) && !razes && (s.tick + u.id) % 8 === 0)) {
-    const unit = razes ? undefined : nearestEnemy(s, u, st.aggro, (t) => !isBuilding(t));
-    target = unit ?? target ?? nearestEnemy(s, u, st.aggro, isBuilding);
+    const unit = razes ? undefined : nearestEnemy(s, u, st.aggro, undefined, 'units');
+    target = unit ?? target ?? nearestEnemy(s, u, st.aggro, undefined, 'buildings');
   }
   // A hunter drops anyone else for its prey, but keeps the one it is after.
   if (hunts && (s.tick + u.id) % 4 === 0) {
-    if (target?.kind !== 'hero') target = nearestEnemy(s, u, st.aggro, (t) => t.kind === 'hero') ?? target;
+    if (target?.kind !== 'hero') target = nearestEnemy(s, u, st.aggro, (t) => t.kind === 'hero', 'units') ?? target;
   }
   if ((target?.id ?? null) !== u.target) {
     u.target = target?.id ?? null;
@@ -1670,7 +1715,7 @@ function thinkSoldier(s: GameState, u: Unit) {
 function thinkRaid(s: GameState, u: Unit, o: Order & { kind: 'raid' }) {
   const target = buildingById(s, o.target);
   if (target && canRaid(target, u.team as Team)) {
-    return fight(s, u, nearestEnemy(s, u, SOLDIERS.raider.aggro, (t) => !isBuilding(t) && t.kind !== 'worker') ?? target);
+    return fight(s, u, nearestEnemy(s, u, SOLDIERS.raider.aggro, (t) => t.kind !== 'worker', 'units') ?? target);
   }
   const home = buildingById(s, o.home);
   if (!home || approach(s, u, home, radiusOf(home) + 3)) u.hp = 0;
@@ -1725,7 +1770,13 @@ function thinkWorker(s: GameState, u: Unit) {
 }
 
 export function isGuarded(s: GameState, node: number): boolean {
-  return s.units.some((u) => isMonster(u) && isAlive(u) && !isPeaceful(u) && dist(u, NODES[node]) < GUARD_RADIUS);
+  const at = NODES[node];
+  const { units } = s;
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (u.camp !== null && Math.abs(u.x - at.x) < GUARD_RADIUS && Math.abs(u.z - at.z) < GUARD_RADIUS && isAlive(u) && !isPeaceful(u) && dist(u, at) < GUARD_RADIUS) return true;
+  }
+  return false;
 }
 
 /** The team's closest place to hand over resources. */
@@ -1861,16 +1912,20 @@ function thinkLookout(s: GameState, u: Unit) {
 /** Nudge overlapping units apart. Workers pass through each other so they never jam. */
 function separate(s: GameState) {
   const us = s.units.filter((u) => isAlive(u) && u.kind !== 'worker' && u.kind !== 'lookout');
+  const n = us.length;
   const wide = us.map((u) => statsOf(u).radius);
   const high = us.map(isFlying);
-  for (let i = 0; i < us.length; i++) {
+  // Nearly every pair is far apart, so their places stand side by side for a quick look.
+  const [xs, zs] = [Float64Array.from(us, (u) => u.x), Float64Array.from(us, (u) => u.z)];
+  for (let i = 0; i < n; i++) {
     const a = us[i];
-    for (let j = i + 1; j < us.length; j++) {
-      const b = us[j];
+    const own = wide[i];
+    for (let j = i + 1; j < n; j++) {
+      const need = own + wide[j];
+      if (Math.abs(xs[i] - xs[j]) >= need || Math.abs(zs[i] - zs[j]) >= need) continue;
       if (high[i] !== high[j]) continue; // they pass over and under each other
+      const b = us[j];
       if (a.team !== b.team && ((a.path.length && tramples(s, a)) || (b.path.length && tramples(s, b)))) continue;
-      const need = wide[i] + wide[j];
-      if (Math.abs(a.x - b.x) >= need || Math.abs(a.z - b.z) >= need) continue;
       const d = dist(a, b);
       if (d >= need) continue;
       const nx = d > 1e-4 ? (a.x - b.x) / d : 1;
@@ -1878,8 +1933,8 @@ function separate(s: GameState) {
       const push = Math.min(need - d, 0.2) / 2;
       const na = { x: a.x + nx * push, z: a.z + nz * push };
       const nb = { x: b.x - nx * push, z: b.z - nz * push };
-      if (!isBlocked(na)) { a.x = na.x; a.z = na.z; }
-      if (!isBlocked(nb)) { b.x = nb.x; b.z = nb.z; }
+      if (!isBlocked(na)) { a.x = xs[i] = na.x; a.z = zs[i] = na.z; }
+      if (!isBlocked(nb)) { b.x = xs[j] = nb.x; b.z = zs[j] = nb.z; }
     }
   }
 }

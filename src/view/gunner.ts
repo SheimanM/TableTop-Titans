@@ -37,7 +37,7 @@ const near = (n: number) => (Math.random() - 0.5) * 2 * n;
 const round = () => Math.random() * Math.PI * 2;
 /** Fast at first, then slower and slower. */
 const slows = (k: number) => 1 - (1 - k) ** 2.4;
-const light = (color: number, opacity = 1) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+const light = (color: number, opacity = 1) => new THREE.MeshBasicMaterial({ color, transparent: true, forceSinglePass: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
 
 /** Fire that shoots out ahead, and smoke that rolls after it. `big` is 1 for a single barrel. */
 function blast(fire: Swarm, smoke: Swarm, from: THREE.Vector3, dir: THREE.Vector3, big: number, unit: number) {

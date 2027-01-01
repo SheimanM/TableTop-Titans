@@ -559,7 +559,7 @@ async function connect(code: string | null) {
   requestAnimationFrame(beat);
 }
 
-if (location.hash.includes('test')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, costs, paced, perWarden, step, rates, rehearse } });
+if (location.hash.includes('test') && (location.protocol === 'file:' || location.hostname === 'localhost')) Object.assign(window, { stress: { view, ROUNDS, setUp, orders, measure, costs, paced, perWarden, step, rates, rehearse } });
 else menu();
 
 function menu() {

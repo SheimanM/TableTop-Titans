@@ -9,7 +9,7 @@ import { PLUME } from './seraph';
 
 const paint = (color: number, glow = 0) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true, emissive: color, emissiveIntensity: glow });
 const [ROCK, DARK, SEED, SPROUT] = [paint(0x8a7460), paint(0x5c4a3c), paint(0xff8cc4, 0.5), paint(0x5ad05a, 0.35)];
-const glow = (color: number, opacity: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+const glow = (color: number, opacity: number) => new THREE.MeshBasicMaterial({ color, transparent: true, forceSinglePass: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
 const RING = new THREE.RingGeometry(0.86, 1, 40).rotateX(-Math.PI / 2);
 const STONE = new THREE.DodecahedronGeometry(1);
 const BALL = new THREE.IcosahedronGeometry(1, 2);

@@ -11,6 +11,12 @@ export interface Remembered extends Point { id: number; kind: BuildingKind; team
 /** Shared by every material that stands on the board, so they all gray out together. */
 export const seenMap = { value: null as THREE.DataTexture | null };
 
+/** Nothing is hidden: for a scene that isn't a match. */
+const ALL = new THREE.DataTexture(Uint8Array.of(255), 1, 1, THREE.RedFormat);
+ALL.unpackAlignment = 1;
+ALL.needsUpdate = true;
+export const seeAll = () => { seenMap.value = ALL; };
+
 /** Make a material gray out where the team can't see. */
 export function fogged<T extends THREE.Material>(m: T): T {
   m.onBeforeCompile = (shader) => {
@@ -51,18 +57,19 @@ export class TeamSight {
   private bytes = new Uint8Array(SIGHT_SIZE * SIGHT_SIZE);
   private map = new THREE.DataTexture(this.bytes, SIGHT_SIZE, SIGHT_SIZE, THREE.RedFormat);
 
-  /** Only one of them can gray out the board: the one that is `shown`. */
-  constructor(shown = true) {
+  /** Only one of them can gray out the board: the one that is `onBoard`. */
+  constructor(private onBoard = true) {
     this.map.minFilter = this.map.magFilter = THREE.LinearFilter;
     this.map.unpackAlignment = 1; // rows aren't padded
     this.map.needsUpdate = true;
-    if (shown) seenMap.value = this.map;
+    if (onBoard) seenMap.value = this.map;
     this.shade.width = this.shade.height = SIGHT_SIZE;
   }
 
   /** Forget everything, for a new match. Both teams know where the bases stand. */
   play(state: GameState, team: Team) {
     this.team = team;
+    if (this.onBoard) seenMap.value = this.map; // the menu may have shown something else meanwhile
     this.known.clear();
     for (const b of state.buildings) if (b.owner === null) this.remember(b);
     NODES.forEach((n, i) => { this.nodes[i] = n.amount; });

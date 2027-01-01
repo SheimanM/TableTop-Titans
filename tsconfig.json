@@ -9,6 +9,8 @@
     "noUnusedLocals": true,
     "noUncheckedIndexedAccess": false,
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "noEmit": true
   },
   "include": ["src", "tests"]

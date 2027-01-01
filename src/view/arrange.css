@@ -13,7 +13,7 @@
 #arranging [data-frame] { position: absolute; outline: 1px dashed #ffd86aa0; cursor: move; touch-action: none; }
 #arranging [data-frame] span { position: absolute; left: 0; top: 0; padding: 0 5px; font-size: 11px; line-height: 15px; color: #17110d; background: #ffd86ac0; pointer-events: none; white-space: nowrap; }
 #arranging [data-frame].picked { outline: 2px solid var(--gold); background: #ffd86a14; z-index: 1; }
-#arranging [data-frame].stand-in { background: #211a15b0; }
+#arranging [data-frame].stand-in { background: var(--note); opacity: 0.8; }
 #arranging [data-frame=shop] { background: none; }
 #arranging [data-corner] { position: absolute; width: 14px; height: 14px; background: var(--gold); border: 2px solid #17110d; border-radius: 3px; }
 #arranging [data-corner=nw] { left: -7px; top: -7px; cursor: nwse-resize; }
@@ -41,7 +41,7 @@
 #arranging label { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 #arranging input[type=range] { flex: 1; accent-color: var(--gold); }
 #arranging label.tick { gap: 6px; }
-#arranging select { font: inherit; color: var(--ink); background: #17110d; border: 1px solid #7a5f41; border-radius: 6px; }
+#arranging select { font: inherit; color: var(--ink); background: var(--hollow); border: 1px solid var(--button-edge); border-radius: 6px; }
 #arranging .also { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 6px; }
 #arranging .also label { margin: 0; }
 #arranging .tool > .row:not(.head) { margin-top: 10px; }

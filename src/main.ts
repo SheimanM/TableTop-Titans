@@ -3,20 +3,26 @@ import { Group } from 'three';
 import { BUFFS, BUILDABLE, BUILDINGS, DT, POTIONS, RESOURCES, draftMercs, type BuildingKind, type SoldierKind } from './sim/balance';
 import { botCommands, type Skill } from './sim/bot';
 import { buildingById, createGame, flakProblem, sidesOf, gatherProblem, heroOf, isAlive, isUnclaimed, kitProblem, placementProblem, reaches, step, unitById, type Command, type GameState, type TeamSize } from './sim/game';
-import { CAMPS, HALF, NODES, dist, shopOf, type Point } from './sim/map';
+import { CAMPS, HALF, NODES, dist, shopOf, type Point, type Team } from './sim/map';
 import { joinRoom, openRoom, cleanCode, type Hosting } from './net/peer';
+import { cleanChat, type ChatTo } from './net/check';
 import { GuestRoom, HostRoom, type Loaded } from './net/room';
 import { loadTroops } from './view/troops';
-import { BUILD_KEYS, Hud, SPELL_KEYS, TRAIN_KEYS, ITEM_KEYS, raidTargets } from './view/hud';
+import { castOf, looksOf, newcomers } from './view/cast';
+import { Lane } from './view/lane';
+import { Hud, raidTargets } from './view/hud';
+import { BUILD_KEYS, ITEM_KEYS, JOB_KEYS, SPELL_KEYS, TRAIN_KEYS, actionFor, isHeld, type Action } from './view/keys';
+import { Keybinds } from './view/keybinds';
 import { arrangeHud, canArrange } from './view/arrange';
 import { manaFor } from './sim/spells';
 import { RULES, SLOTS, draft, wardenOf, type Slot, type WardenId } from './sim/wardens';
+import { paintAhead } from './view/painter';
 import { Loading } from './view/loading';
 import { loadout } from './view/loadout';
 import { Menu } from './view/menu';
 import { RES_COLOR } from './view/models';
 import { Rehearsal } from './view/rehearse';
-import { SceneView, type Pick } from './view/scene';
+import { SceneView, makeRenderer, type Pick } from './view/scene';
 import { TeamSight } from './view/sight';
 import { Terrain } from './view/terrain';
 import { Aim, altTap, attackRange, type Pointer } from './view/aim';
@@ -28,28 +34,39 @@ type Session =
   | { kind: 'guest'; room: GuestRoom; code: string; name: string };
 
 const freshGame = (warden: WardenId | null = null, size: TeamSize = 2) => createGame(sidesOf(size), draft([warden, ...Array(size * 2 - 1).fill(null)]), draftMercs([loadout(), ...Array(size * 2 - 1).fill(null)]));
-let state: GameState = freshGame();
+let state!: GameState;
 let session: Session | null = null;
 let ME = 0;
-let TEAM = state.players[ME].team;
+let TEAM: Team = 'good';
 const queue: Command[] = [];
 const send = (c: Command) => { queue.push(c); };
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
-const terrain = new Terrain();
-const sight = new TeamSight();
-sight.play(state, TEAM);
-await loadTroops();
-const view = new SceneView(canvas, terrain, sight);
-view.play(ME, TEAM);
+/** The board and everything around it. The first match builds them, see board(), so the menu doesn't wait for them. */
+let terrain!: Terrain;
+/** The ground of it, which is being painted while the menu is open. */
+let painted: ReturnType<typeof paintAhead> | null = null;
+let paint: Awaited<ReturnType<typeof paintAhead>> = null;
+let sight!: TeamSight;
+let view = undefined as unknown as SceneView;
+let hud!: Hud;
+let aim!: Aim;
+/** Opens and closes the tool that arranges the HUD, in a game on this computer. */
+let arrange: (() => void) | null = null;
+const panels = document.getElementById('hud')!;
+panels.hidden = true;
 let following = true;
 let started = false;
 /** A match that isn't on the screen yet, because this computer or someone else's is still getting ready. */
 let loading: Loading | null = null;
-/** Draws everything once while the menu is open. Whatever is left of it is done behind the loading screen. */
+/** Draws everyone in a match once, behind the loading screen. */
 let rehearsal: Rehearsal | null = null;
-/** Automated checks step the game by hand instead of running it in real time. */
-const byHand = location.hash === '#test';
+/** Everyone who has been through that. */
+const rehearsed = new Set<string>();
+/** The battle behind the menu. */
+let lane: Lane | null = null;
+/** Automated checks step the game by hand instead of running it in real time. Only on this computer, so that no link can open the published game that way. */
+const byHand = canArrange && location.hash === '#test';
 let owed = 0; // seconds of play not yet run
 let finished = false;
 let selected: number | null = null;
@@ -58,8 +75,6 @@ let placing: BuildingKind | null = null;
 let using = false;
 /** Your workers waiting for an order. The next right click is theirs, and after it your warden listens again. */
 const crew = new Set<number>();
-
-const aim = new Aim(view.board, (spell, at) => send({ player: ME, type: 'cast', spell, x: at.x, z: at.z }));
 
 const lookAt = (p: Point) => {
   following = false;
@@ -105,16 +120,32 @@ const useSlot = (slot: number) => {
   if (!state.players[ME].kits) hud.note('Nothing in this slot. The shop sells tower kits for gems');
   holdKit(!using);
 };
-const hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: (p) => (crew.size ? orderCrew({ kind: 'ground', ...p }) : walkTo(p)), place, use: (slot) => useSlot(slot) });
 
-/** Opens and closes the tool that arranges the HUD, in a game on this computer. */
-const arrange = canArrange ? arrangeHud((open) => hud.toggleShop(open)) : null;
+/** Sends what this player wrote. Alone it only comes back to them. */
+const say = (to: ChatTo, raw: string): string | null => {
+  const text = cleanChat(raw);
+  if (!text) return 'There is nothing in it to send';
+  if (session && session.kind !== 'solo') return session.room.say(to, text) ? null : 'That was a lot at once. Wait a moment';
+  hud.said({ from: ME, to, text });
+  return null;
+};
 
-/** Get a match ready behind the loading screen, and take control of one of its players. */
-function begin(next: GameState, me: number, names: string[] | null) {
-  state = next;
-  ME = me;
-  TEAM = state.players[ME].team;
+/** Builds the board and its panels, one after the other. Whatever is there already is left as it is. */
+function* board() {
+  lane?.free(); // the card has better things to do now
+  if (!terrain) { terrain = new Terrain(paint); paint = painted = null; yield; }
+  if (view) return;
+  sight = new TeamSight();
+  const made = new SceneView(canvas, terrain, sight, undefined, lane?.renderer);
+  yield;
+  aim = new Aim(made.board, (spell, at) => send({ player: ME, type: 'cast', spell, x: at.x, z: at.z }));
+  hud = new Hud(terrain.picture, sight, { send, look: lookAt, walk: (p) => (crew.size ? orderCrew({ kind: 'ground', ...p }) : walkTo(p)), place, use: (slot) => useSlot(slot), keys: () => keybinds.open(), say, typing: () => letGo() });
+  arrange = canArrange ? arrangeHud((open) => hud.toggleShop(open)) : null;
+  view = made;
+}
+
+/** Puts a match on the board, and forgets the one before. */
+function open(names: string[] | null) {
   queue.length = 0;
   selected = null;
   crew.clear();
@@ -123,27 +154,57 @@ function begin(next: GameState, me: number, names: string[] | null) {
   place(null);
   holdKit(false);
   following = true;
+  view.resize();
+  sight.play(state, TEAM);
+  view.play(ME, TEAM);
+  hud.play(state, ME, names);
+  view.sync(state);
+}
+
+/** Get a match ready behind the loading screen, and take control of one of its players. */
+function begin(next: GameState, me: number, names: string[] | null) {
+  state = next;
+  ME = me;
+  TEAM = state.players[ME].team;
   started = false;
   finished = false;
   owed = 0;
-  sight.play(state, TEAM);
-  view.play(ME, TEAM);
-  hud.play(ME, state.players[ME].warden, names);
   if (byHand) {
-    view.sync(state);
+    open(names);
     return enter();
   }
-  view.patient = true;
-  loading = new Loading(view, rehearsal, () => view.sync(state), () => draw(1, DT));
+  const cast = castOf(state);
+  loading = new Loading({
+    async models(told) {
+      await Promise.all([loadTroops(looksOf(cast), told), terrain ? null : (painted ??= paintAhead()).then((p) => { paint = p; })]);
+    },
+    board,
+    rehearsal() {
+      const fresh = newcomers(cast, rehearsed);
+      if (!fresh) return null;
+      // It borrows the colors of the ground, but the board itself stays where it is.
+      if (rehearsal) rehearsal.again(fresh);
+      else rehearsal = new Rehearsal(view.renderer, canvas, { group: new Group(), colorAt: (p) => terrain.colorAt(p) }, fresh);
+      return rehearsal;
+    },
+    open() {
+      for (const kind of [...cast.wardens, ...cast.soldiers, ...cast.monsters]) rehearsed.add(kind);
+      panels.hidden = false;
+      view.patient = true;
+      open(names);
+    },
+    draw: () => draw(1, DT),
+    view: () => view,
+  });
   menu.loading(state, ME, names);
 }
 
 /** Everything is ready, so show the match and let it run. */
 function enter() {
-  rehearsal?.stop();
-  rehearsal = null;
   loading = null;
   started = true;
+  panels.hidden = false;
+  canvas.classList.add('on');
   owed = 0;
   menu.hide();
 }
@@ -157,7 +218,8 @@ const progress = (mine: number): Loaded[] => {
 /** Loads a little more, and begins once nobody has to be waited for. */
 function load(dt: number) {
   loading!.work();
-  const { share } = loading!;
+  const { share, problem } = loading!;
+  if (problem) return leave(problem);
   if (session?.kind === 'host') session.room.wait(share, dt);
   if (session?.kind === 'guest') session.room.load(share);
   if (share === 1 && !(session && session.kind !== 'solo' && session.room.loading)) enter();
@@ -195,6 +257,7 @@ async function host(name: string) {
     if (mine !== attempt) return door.close();
     room = new HostRoom(door.code, name);
     room.chooseMercs(loadout());
+    room.onChat = (said) => { if (started) hud.said(said); };
     const open = room;
     session = { kind: 'host', room, door };
     room.onChange = () => {
@@ -217,6 +280,7 @@ async function join(code: string, name: string, tries = 0) {
     if (mine !== attempt) return link.close();
     const room = new GuestRoom(link, name, tokenFor(code));
     room.chooseMercs(loadout());
+    room.onChat = (said) => { if (started) hud.said(said); };
     session = { kind: 'guest', room, code, name };
     room.onChange = () => {
       if (!room.lobby!.playing) { started = back = false; loading = null; menu.room(room.lobby!, room.mySeat, false, null); }
@@ -236,7 +300,9 @@ async function join(code: string, name: string, tries = 0) {
   }
 }
 
+const keybinds = new Keybinds(() => letGo());
 const menu = new Menu({
+  keys: () => keybinds.open(),
   solo(skill, warden, size) { session = { kind: 'solo', skill }; begin(freshGame(warden, size), 0, null); },
   host: (name) => void host(name),
   join: (code, name) => void join(code, name),
@@ -377,68 +443,110 @@ canvas.addEventListener('wheel', (e) => {
   view.zoom = Math.max(28, Math.min(130, view.zoom * Math.exp(e.deltaY * 0.001)));
 }, { passive: false });
 
-/** Holding B this long starts the trip home. A shorter tap trains a worker. */
+/** Holding the worker key this long starts the trip home. A shorter tap trains a worker. */
 const HOLD_MS = 400;
-let holdB = 0;
+let homeward = 0;
+/** The key that is being held for it. */
+let homeKey = '';
+
+/** A tap opens the scoreboard until the next one. Held longer than this, it closes when the key goes up. */
+const PEEK_MS = 300;
+/** When the key opened it, while it is still down. */
+let peeking = 0;
+let peekKey = '';
 
 const held = new Set<string>();
+/** What a key does, by what the player chose for it. */
+const act = (action: Action, shift: boolean) => {
+  const nth = (keys: readonly Action[]) => keys.indexOf(action);
+  const spell = SLOTS[nth(SPELL_KEYS)];
+  const build = BUILDABLE[nth(BUILD_KEYS)];
+  const job = RESOURCES[nth(JOB_KEYS)];
+  const slot = nth(ITEM_KEYS);
+  const choice = nth(TRAIN_KEYS);
+  const site = selected === null ? undefined : buildingById(state, selected);
+  const me = state.players[ME];
+  if (spell) {
+    if (shift) send({ player: ME, type: 'learn', spell });
+    else press(spell);
+  }
+  else if (build) place(build);
+  else if (job) send({ player: ME, type: 'assignWorker', job });
+  else if (slot >= 0) useSlot(slot);
+  else if (action === 'shop') hud.toggleShop();
+  else if (action === 'auto' && RULES.asksToAttack) send({ player: ME, type: 'auto', on: !me.auto });
+  else if (action === 'hold') send({ player: ME, type: 'hold', on: !me.hold });
+  else if (action === 'stop') send({ player: ME, type: 'stop' });
+  else if (action === 'help') hud.toggleHelp();
+  else if (action === 'chat') hud.openChat(shift ? 'all' : 'team');
+  else if (action === 'range') attackRange.on = !attackRange.on;
+  else if (action === 'follow') following = true;
+  else if (site && action === 'lane' && (site.owner === ME || (site.kind === 'mercs' && site.team === TEAM))) hud.switchLane(site);
+  else if (action === 'improve' && site?.owner === ME && site.kind === 'barracks') send({ player: ME, type: 'improve', building: site.id });
+  else if (choice < 0 || !site) return;
+  else if (site.team === TEAM && site.kind === 'mercs' && me.mercs[choice]) send({ player: ME, type: 'hire', building: site.id, unit: me.mercs[choice], ...(shift ? { now: true } : {}) });
+  else if (site.team === TEAM && site.kind === 'raiders') {
+    const target = raidTargets(state, TEAM)[choice];
+    if (target) send({ player: ME, type: 'raid', building: site.id, target: target.id });
+  }
+  else if (site.owner === ME) {
+    const unit = (BUILDINGS[site.kind].trains as SoldierKind[])[choice];
+    if (unit) send({ player: ME, type: 'train', building: site.id, unit });
+  }
+};
 addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey || !started) return;
   // By itself Alt would open the browser's menu.
   if (!e.repeat) altTap.down(e.key);
   if (e.key === 'Alt') { e.preventDefault(); return; }
-  if (e.altKey) { if (!SPELL_KEYS.includes(e.code.replace('Key', ''))) return; e.preventDefault(); }
-  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
-  held.add(e.code);
+  const { code } = e;
+  const action = actionFor(code);
+  if (e.altKey && !SPELL_KEYS.some((k) => k === action)) return;
+  // On the result screen Tab goes from button to button as usual, and Enter presses them.
+  if (finished && (code === 'Tab' || code === 'Enter' || action === 'scores' || action === 'chat')) return;
+  if (action || code === 'Tab' || code === 'Space' || code.startsWith('Arrow')) e.preventDefault();
+  held.add(code);
   if (e.repeat) return;
-  const key = e.code.replace(/^(Digit|Key)/, '');
-  const job = RESOURCES[['1', '2', '3'].indexOf(key)];
-  const build = BUILDABLE[BUILD_KEYS.indexOf(key)];
-  const slot = ITEM_KEYS.indexOf(key);
-  const spell = SLOTS[SPELL_KEYS.indexOf(key)];
-  const site = selected === null ? undefined : buildingById(state, selected);
-  if (job) send({ player: ME, type: 'assignWorker', job });
-  else if (build) place(build);
-  else if (slot >= 0) useSlot(slot);
-  else if (key === 'F2' && arrange) arrange();
-  else if (key === 'P') hud.toggleShop();
-  else if (spell) {
-    if (e.shiftKey) send({ player: ME, type: 'learn', spell });
-    else press(spell);
-  } else if (key === 'B') {
-    holdB = window.setTimeout(() => { holdB = 0; send({ player: ME, type: 'recall' }); }, HOLD_MS);
+  if (action === 'scores') {
+    hud.showScores(!hud.scoring);
+    peeking = hud.scoring ? performance.now() : 0;
+    peekKey = code;
+  } else if (action === 'worker') {
+    clearTimeout(homeward);
+    homeKey = code;
+    homeward = window.setTimeout(() => { homeward = 0; send({ player: ME, type: 'recall' }); }, HOLD_MS);
   }
-  else if (key === 'A' && RULES.asksToAttack) send({ player: ME, type: 'auto', on: !state.players[ME].auto });
-  else if (key === 'N') send({ player: ME, type: 'hold', on: !state.players[ME].hold });
-  else if (key === 'S') send({ player: ME, type: 'stop' });
-  else if (key === 'H') hud.toggleHelp();
-  else if (key === 'Space') following = true;
-  else if (key === 'Escape') { aim.cancel(); place(null); holdKit(false); hud.toggleShop(false); endBox(); selected = null; crew.clear(); }
-  else if (site && key === 'L' && (site.owner === ME || (site.kind === 'mercs' && site.team === TEAM))) hud.switchLane(site);
-  else if (key === 'U' && site?.owner === ME && site.kind === 'barracks') send({ player: ME, type: 'improve', building: site.id });
-  else if (site?.team === TEAM && site.kind === 'mercs' && state.players[ME].mercs[TRAIN_KEYS.indexOf(key)]) send({ player: ME, type: 'hire', building: site.id, unit: state.players[ME].mercs[TRAIN_KEYS.indexOf(key)], ...(e.shiftKey ? { now: true } : {}) });
-  else if (site?.team === TEAM && site.kind === 'raiders' && TRAIN_KEYS.includes(key)) {
-    const target = raidTargets(state, TEAM)[TRAIN_KEYS.indexOf(key)];
-    if (target) send({ player: ME, type: 'raid', building: site.id, target: target.id });
-  }
-  else if (site?.owner === ME && TRAIN_KEYS.includes(key)) {
-    const unit = (BUILDINGS[site.kind].trains as SoldierKind[])[TRAIN_KEYS.indexOf(key)];
-    if (unit) send({ player: ME, type: 'train', building: site.id, unit });
-  }
+  else if (action) act(action, e.shiftKey);
+  else if (code === 'F2' && arrange) arrange();
+  else if (code === 'Escape') { aim.cancel(); place(null); holdKit(false); hud.toggleShop(false); hud.showScores(false); endBox(); selected = null; crew.clear(); }
 });
 addEventListener('keyup', (e) => {
   held.delete(e.code);
+  if (e.code === peekKey && peeking) { if (performance.now() - peeking > PEEK_MS) hud.showScores(false); peeking = 0; }
   if (e.key === 'Alt') e.preventDefault();
-  if (altTap.up(e.key) && started) attackRange.on = !attackRange.on;
-  const spell = SLOTS[SPELL_KEYS.indexOf(e.code.replace('Key', ''))];
+  if (altTap.up(e.key) && started && actionFor('Alt') === 'range') act('range', false);
+  const action = actionFor(e.code);
+  const spell = SLOTS[SPELL_KEYS.findIndex((k) => k === action)];
   if (spell && started) aim.release(spell, state, ME, pointer());
-  if (e.code !== 'KeyB' || !holdB) return;
-  clearTimeout(holdB);
-  holdB = 0;
+  if (e.code !== homeKey || !homeward) return;
+  clearTimeout(homeward);
+  homeward = 0;
   send({ player: ME, type: 'trainWorker' });
 });
-addEventListener('blur', () => { held.clear(); aim.cancel(); altTap.clean = false; endBox(); clearTimeout(holdB); holdB = 0; });
-addEventListener('resize', () => view.resize());
+/** As if every key and button had been let go, without doing what letting go does. */
+function letGo() {
+  held.clear();
+  if (!view) return;
+  if (peeking) hud.showScores(false);
+  peeking = 0;
+  aim.cancel();
+  altTap.clean = false;
+  endBox();
+  clearTimeout(homeward);
+  homeward = 0;
+}
+addEventListener('blur', letGo);
+addEventListener('resize', () => { if (started || loading) view?.resize(); else lane?.resize(); });
 
 // ---------------------------------------------------------------- loop
 
@@ -465,7 +573,7 @@ function afterStep() {
     if (e.type === 'gem' && e.team === TEAM) hud.float(`+${e.amount} gem${e.amount === 1 ? '' : 's'}`, 'gem', view.toScreen(e, 5));
     if (e.type === 'deliver' && e.team === TEAM && e.amount >= 1) hud.float(`+${Math.floor(e.amount)} ${e.res}`, e.res, view.toScreen(e, 3));
     if (e.type === 'refused' && e.player === ME) hud.note(e.reason);
-    if (e.type === 'buff' && e.player === ME) hud.note(`${BUFFS[e.buff].name}: ${BUFFS[e.buff].about}`);
+    if (e.type === 'buff' && e.player === ME) hud.note(`${BUFFS[e.buff].name}: ${BUFFS[e.buff].about}`, true);
     if (e.type === 'level' && e.player === ME) hud.note(`Level ${e.level}. Choose a spell to raise`);
     if (e.type === 'bought' && e.player === ME) hud.note(e.item === 'kit' ? 'Bought a tower kit' : `Bought: ${e.item}`);
     if (e.type === 'sold' && e.player === ME) hud.note(`Sold: ${e.item}, for ${e.back} gold`);
@@ -492,6 +600,7 @@ function afterStep() {
     aim.cancel();
     place(null);
     holdKit(false);
+    hud.showScores(false);
     const html = hud.result(state);
     if (session?.kind === 'host') {
       const { room } = session;
@@ -502,8 +611,8 @@ function afterStep() {
 }
 
 function draw(blend: number, dt: number) {
-  const dx = Number(held.has('ArrowRight')) - Number(held.has('ArrowLeft'));
-  const dz = Number(held.has('ArrowDown')) - Number(held.has('ArrowUp'));
+  const dx = Number(isHeld('right', held)) - Number(isHeld('left', held));
+  const dz = Number(isHeld('down', held)) - Number(isHeld('up', held));
   if (dx || dz) lookAt({ x: view.focus.x + dx * dt * view.zoom, z: view.focus.z + dz * dt * view.zoom });
   const hero = view.position(heroOf(state, ME).id);
   if (following && hero) {
@@ -526,8 +635,14 @@ function draw(blend: number, dt: number) {
   hud.update(state, view.focus, view.zoom, selected, placing, crew, using);
 }
 
-view.sync(state);
 if (byHand) {
+  await loadTroops();
+  for (const _ of board());
+  state = freshGame();
+  TEAM = state.players[ME].team;
+  open(null);
+  panels.hidden = false;
+  canvas.classList.add('on');
   Object.assign(window, { titans: { get state() { return state; }, view, tick, draw, send } });
   draw(1, 1);
 } else {
@@ -545,21 +660,46 @@ if (byHand) {
       tick();
     }
   };
+  /** Mistakes in a row. One is let go, because the next picture may well work, but a match that keeps failing is over. */
+  let trouble = 0;
+  let still = false;
+  const safely = (go: () => void) => {
+    try { go(); trouble = 0; } catch (e) {
+      reportError(e);
+      if (++trouble < 30) return;
+      trouble = 0;
+      // The battle behind the menu is only for show.
+      if (!started && !loading) still = true;
+      else leave('Something in this match went wrong, so it had to end');
+    }
+  };
   let drawn = performance.now();
-  // It borrows the colors of the ground, but the board itself stays where it is.
-  rehearsal = new Rehearsal(view.renderer, canvas, { group: new Group(), colorAt: (p) => terrain.colorAt(p) });
   const frame = () => {
+    requestAnimationFrame(frame);
+    safely(picture);
+  };
+  const picture = () => {
     pump();
     const now = performance.now();
-    if (loading) { drawn = now; return void requestAnimationFrame(frame); }
-    if (rehearsal && !rehearsal.next()) rehearsal = null;
-    view.patient = !!rehearsal;
-    draw(started ? Math.min(1, owed / DT) : 1, Math.min(0.1, (now - drawn) / 1000));
+    const dt = Math.min(0.1, (now - drawn) / 1000);
     drawn = now;
-    requestAnimationFrame(frame);
+    if (loading) return;
+    if (!started) {
+      panels.hidden = true;
+      if (!still) lane?.draw(dt);
+      return;
+    }
+    view.patient = false;
+    draw(Math.min(1, owed / DT), dt);
   };
   requestAnimationFrame(frame);
+  // The menu is on the screen before anything is asked of the graphics card.
+  requestAnimationFrame(() => setTimeout(() => {
+    painted ??= paintAhead();
+    if (view) return;
+    try { lane = new Lane(makeRenderer(canvas)); } catch { /* without a graphics card there is only the menu */ }
+  }, 30));
   // Browsers stop drawing hidden tabs. A worker's timer keeps an online match going for everyone else.
   const metronome = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 50)'], { type: 'text/javascript' })));
-  metronome.onmessage = () => { if (document.hidden && (loading || (session && session.kind !== 'solo'))) pump(); };
+  metronome.onmessage = () => { if (document.hidden && (loading || (session && session.kind !== 'solo'))) safely(pump); };
 }

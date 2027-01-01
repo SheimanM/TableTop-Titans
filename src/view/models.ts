@@ -10,7 +10,7 @@ import { buildingBody, buildingHeight, isBuilt } from './buildings';
 import { buildPet } from './figures';
 import { Pup } from './pack';
 import { fogged } from './sight';
-import { isGuard, soldierLook, Troop3D } from './troops';
+import { isGuard, soldierLook, Troop3D, workerLook, type LookId } from './troops';
 
 export const TEAM_COLOR: Record<Team, number> = { good: 0x3f78d8, evil: 0xb8323a };
 export const GEM_COLOR = 0x5ff0d0;
@@ -193,14 +193,19 @@ export interface UnitModel {
 interface Template { figure: THREE.Group; barWidth: number; barHeight: number }
 const templates = new Map<string, Template>();
 
-/** Units of one kind and team share their shapes, so large armies stay cheap to draw. */
 /** How high the health bar of a warden hangs. */
 export const HERO_TOP = 4.4 * HERO.scale;
 const HERO_BAR = { width: 5.6, high: 0.56, height: HERO_TOP + 0.3 };
 
-export function unitModel(u: Unit): UnitModel {
+/** Which of the real models someone has. Null for those who are put together from shapes. */
+export function lookOfUnit(u: Pick<Unit, 'kind' | 'team' | 'warden'>): LookId | null {
   const kind = u.kind === 'lookout' ? 'archer' : u.kind;
-  const look = u.kind === 'hero' ? u.warden : isBoss(kind) || isGuard(kind) ? kind : kind in SOLDIERS ? soldierLook(kind as SoldierKind, u.team) : null;
+  return u.kind === 'hero' ? u.warden : isBoss(kind) || isGuard(kind) ? kind : kind in SOLDIERS ? soldierLook(kind as SoldierKind, u.team) : kind === 'worker' ? workerLook(u.team) : null;
+}
+
+/** Units of one kind and team share their shapes, so large armies stay cheap to draw. */
+export function unitModel(u: Unit): UnitModel {
+  const look = lookOfUnit(u);
   if (look) {
     const hero = u.kind === 'hero';
     const troop = new Troop3D(look, u.team, u.id);
@@ -228,14 +233,12 @@ export function unitModel(u: Unit): UnitModel {
   const t = templateOf(u.kind, u.team);
   const root = new THREE.Group();
   const figure = t.figure.clone();
-  const sack = figure.getObjectByName('sack') as THREE.Mesh | undefined;
-  if (sack) sack.material = (sack.material as THREE.Material).clone();
   const bar = healthBar(t.barWidth, u.team === 'good' ? 0x5fd06c : u.team === 'evil' ? 0xe0524a : 0xe3a63a);
   bar.group.position.y = t.barHeight;
   root.add(figure, bar.group);
   const parts: THREE.Mesh[] = [];
   figure.traverse((o) => { if (o instanceof THREE.Mesh && o.material === MIXED[THREE.FrontSide]) { o.visible = false; parts.push(o); } });
-  return { root, figure, arm: figure.getObjectByName('arm') as THREE.Group, bar, sack, parts };
+  return { root, figure, arm: figure.getObjectByName('arm') as THREE.Group, bar, parts };
 }
 
 /** A warden standing still in the good side's blue, for pictures. */
@@ -257,30 +260,13 @@ function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
   const arm = new THREE.Group();
   arm.name = 'arm';
   figure.add(body, arm);
-  const evil = team === 'evil';
   const cloth = mat(team === 'neutral' ? 0x5a4030 : TEAM_COLOR[team]);
-  const skin = mat(evil ? 0x8aa06a : 0xe2b48c);
-  const wood = mat(0x7a5a36);
-  const steel = mat(evil ? 0x6d6a78 : 0xc9ced8, { metalness: 0.45, roughness: 0.4 });
-  const sack = (size: number, at: [number, number, number]) => {
-    part(figure, 'ball', new THREE.MeshStandardMaterial({ roughness: 0.8, flatShading: true }), [size, size, size], at).name = 'sack';
-  };
   const legs: THREE.Group[] = [];
   const models: THREE.Object3D[] = [];
   let barWidth = 1.5;
   let barHeight = 2.8;
 
-  if (kind === 'worker') {
-    part(body, 'body', cloth, [0.5, 0.9, 0.42], [0, 0.6, 0]);
-    part(body, 'ball', skin, [0.36, 0.36, 0.36], [0, 1.35, 0]);
-    part(body, 'cone', mat(evil ? 0x6a5a48 : 0xcdb26a), [0.62, 0.35, 0.62], [0, 1.68, 0]);
-    sack(0.42, [0, 1, -0.6]);
-    arm.position.set(-0.5, 0.95, 0.1);
-    part(arm, 'tube', wood, [0.06, 1.1, 0.06], [0, 0.25, 0.4], [0.9, 0, 0]);
-    part(arm, 'box', steel, [0.14, 0.22, 0.6], [0, 0.6, 0.85]);
-    barWidth = 1.3;
-    barHeight = 2.4;
-  } else if (kind in PETS) {
+  if (kind in PETS) {
     buildPet(kind as Exclude<PetKind, 'wolf'>, { body, arm, cloth, legs, models });
     barWidth = 1.4;
     barHeight = 2.9;
@@ -338,7 +324,18 @@ function largeNode(n: NodeSpot, full: THREE.Group, evilSide: boolean) {
 }
 
 /** A resource node with a full look and a spent look. */
-export function nodeModel(n: NodeSpot): { root: THREE.Group; full: THREE.Group; spent: THREE.Group } {
+interface NodeModel { root: THREE.Group; full: THREE.Group; spent: THREE.Group }
+const grown = new Map<NodeSpot, NodeModel>();
+/** The board of the match and the one of the rehearsal have the same ones, so the second time the shapes are there already. */
+export function nodeModel(n: NodeSpot): NodeModel {
+  const old = grown.get(n);
+  if (!old) { const made = makeNode(n); grown.set(n, made); return made; }
+  const root = old.root.clone();
+  const [full, spent] = root.children as THREE.Group[];
+  return { root, full, spent };
+}
+
+function makeNode(n: NodeSpot): NodeModel {
   const root = new THREE.Group();
   const full = new THREE.Group();
   const spent = new THREE.Group();

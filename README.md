@@ -8,7 +8,7 @@ Gather from small resources that run out and large ones that never do, build in 
 
 ## Play
 
-Open the published page, or double-click a built `index.html`. Nothing needs installing.
+Open the published page, or double-click the page that `npm run build:file` makes. Nothing needs installing.
 
 ## Play with friends
 
@@ -31,7 +31,9 @@ With [Node.js](https://nodejs.org) 22.12 or newer:
 
 - `npm install` once, then `npm run dev` to play while you edit
 - `npm test` checks the rules
-- `npm run build` makes a new playable `dist/index.html`.
+- `npm run build` makes the page to publish, `dist/index.html`, with the 3D models as files next to it, so browsers only fetch those they need. It doesn't work with a double-click
+- `npm run build:file` makes `one-file/index.html`, one large page with everything in it, for a double-click
+- After changing a model of a warden or mercenary, run `node tools/portraits.mjs` for their picture on the menu
 - Every push to `main` runs the tests and publishes the page with GitHub Pages
 
 ## Where things are
@@ -53,6 +55,10 @@ With [Node.js](https://nodejs.org) 22.12 or newer:
   - `game.ts`: what happens each tick
   - `bot.ts`: the computer players. They give the same orders a person can
 - `src/net/` connects friends: `room.ts` (seats, and keeping every copy of a match the same), `check.ts` (what is let in from other browsers) and `peer.ts` (finding and reaching each other)
-- `src/view/` draws the game: `models.ts` (shapes), `buildings.ts` (every building, put together from the pieces in `shapes.ts`), `knacks.ts` (what they throw, breathe and leave behind), `loadout.ts` (the box where you choose your three), `forts.ts` (the palisade forts), `troops.ts` (the real 3D models of the soldiers, mercenaries, camp monsters, bosses and wardens, and which moves they play), `fire.ts` (flames and burning bodies), `cracks.ts` (ground that splits open), `brawler.ts` (thrown axes, blood, slashes and red skin), `shop.ts` (the stall in each fountain), `items.ts` (pictures of the items), `terrain.ts` (the board), `scene.ts` (3D view), `hud.ts` (panels and minimap), `arrange.ts` (moves and scales the panels by hand, only in a game opened from this computer), `menu.ts` (start, room and loading screens), `rehearse.ts` (draws everything once, so nothing stutters later), `loading.ts` (what happens behind the loading screen)
+- `src/view/` draws the game: `models.ts` (shapes), `buildings.ts` (every building, put together from the pieces in `shapes.ts`), `knacks.ts` (what they throw, breathe and leave behind), `loadout.ts` (the box where you choose your three), `forts.ts` (the palisade forts), `troops.ts` (the real 3D models of the workers, soldiers, mercenaries, camp monsters, bosses and wardens, and which moves they play), `toil.ts` (the tools, loads and moves of the workers), `fire.ts` (flames and burning bodies), `cracks.ts` (ground that splits open), `brawler.ts` (thrown axes, blood, slashes and red skin), `shop.ts` (the stall in each fountain), `items.ts` (pictures of the items), `terrain.ts` (the board), `scene.ts` (3D view), `hud.ts` (panels and minimap), `arrange.ts` (moves and scales the panels by hand, only in a game opened from this computer), `menu.ts` (start, room and loading screens), `lane.ts` (the battle behind the menu), `assets.ts` (brings the 3D models, which aren't part of the script), `cast.ts` (who can turn up in a match: only they are loaded), `painter.ts` and `paint.ts` (the ground, painted in the background while the menu is open), `rehearse.ts` (draws everyone in the match once, so nothing stutters later), `loading.ts` (what happens behind the loading screen)
 - `src/main.ts` handles mouse, keyboard and the game loop
 - `stress/` is the stress test: far more wardens, soldiers and spells than a match can hold, with the minimum, maximum and average frame rate. `logs.ts` adds where each frame's time goes, what an online match sends, and a connection test between two computers. It is published at `/stress/` next to the game. `npm run build` puts it in `dist/stress/index.html`
+
+## Looks
+
+The colors, frames and fonts of the menus and the HUD come from one file in `src/view/looks/`. There are eleven; `src/view/look.css` names the one in use. To change it, put another file's name there and build again.

@@ -7,20 +7,26 @@ import { CODE_LENGTH, cleanCode } from '../net/peer';
 import { SLOTS, WARDEN_IDS, abilityFacts, fromAfar, wardenOf, type WardenId } from '../sim/wardens';
 import type { MercKind } from '../sim/balance';
 import { targeting, type Targeting } from './aim';
+import { SPELL_KEYS, kbd, keyText } from './keys';
 import { loadoutBox } from './loadout';
 import { portrait } from './portraits';
+import { paint } from './words';
 
-const TARGETING: Record<Targeting, [string, string]> = {
-  quick: ['Quick', 'Hold Q, W, E or R to see its range. Let go to use it at the pointer'],
-  regular: ['Regular', 'Press Q, W, E or R to see its range. Left-click to use it'],
+const abilityKeys = () => { const k = SPELL_KEYS.map(keyText); return `${k.slice(0, -1).join(', ')} or ${k.at(-1)}`; };
+const TARGETING: Record<Targeting, [string, () => string]> = {
+  quick: ['Quick', () => `Hold ${abilityKeys()} to see its range. Let go to use it at the pointer`],
+  regular: ['Regular', () => `Press ${abilityKeys()} to see its range. Left-click to use it`],
 };
-const targetingHtml = () => `<div class="choices" role="group" aria-label="Targeting">${(Object.keys(TARGETING) as Targeting[]).map((k) => `<button data-targeting="${k}" class="${k === targeting.now ? 'on' : ''}" aria-pressed="${k === targeting.now}"><strong>${TARGETING[k][0]} targeting</strong>${TARGETING[k][1]}</button>`).join('')}</div>`;
+const targetingHtml = () => `<div class="choices" role="group" aria-label="Targeting">${(Object.keys(TARGETING) as Targeting[]).map((k) => `<button data-targeting="${k}" class="${k === targeting.now ? 'on' : ''}" aria-pressed="${k === targeting.now}"><strong>${TARGETING[k][0]} targeting</strong>${TARGETING[k][1]()}</button>`).join('')}</div>
+  <button class="keys">Change keybinds</button>`;
 
 export interface MenuActions {
   solo(skill: Skill, warden: WardenId | null, size: TeamSize): void;
   host(name: string): void;
   join(code: string, name: string): void;
   leave(): void;
+  /** Opens the window for choosing keys. */
+  keys(): void;
   seat(seat: number): void;
   remove(seat: number): void;
   /** Null for a surprise. */
@@ -34,7 +40,7 @@ export interface MenuActions {
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export class Menu {
-  private el = document.getElementById('cover')!;
+  private el = (() => { const e = document.createElement('div'); e.id = 'cover'; document.body.append(e); return e; })();
   private lobbyHtml = '';
   /** The open warden screen, told when someone else takes one. */
   private picking: ((taken: Map<WardenId, string>) => void) | null = null;
@@ -43,14 +49,15 @@ export class Menu {
 
   constructor(private act: MenuActions) {}
 
-  hide() { this.el.hidden = true; this.el.classList.remove('loading'); this.lobbyHtml = ''; this.picking = null; }
+  hide() { this.el.hidden = true; this.el.className = ''; this.lobbyHtml = ''; this.picking = null; }
 
-  private show(html: string, wide = false) {
+  /** `aside` leaves most of the picture free, for the battle behind the menu. */
+  private show(html: string, where: '' | 'wide' | 'aside' | 'loading' = '') {
     this.lobbyHtml = '';
     this.picking = null;
     this.el.hidden = false;
-    this.el.classList.remove('loading');
-    this.el.innerHTML = `<div class="panel ${wide ? 'wide' : ''}">${html}</div>`;
+    this.el.className = where;
+    this.el.innerHTML = `<div class="panel ${where === 'wide' ? 'wide' : ''}">${html}</div>`;
   }
   private field = (q: string) => this.el.querySelector<HTMLInputElement>(q)!;
   private on(q: string, f: () => void) { this.el.querySelector(q)?.addEventListener('click', f); }
@@ -60,6 +67,7 @@ export class Menu {
 
   /** Your own way of aiming. It stays for the match and is remembered for the next one. */
   private listenTargeting() {
+    this.on('.keys', this.act.keys);
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-targeting]')) b.addEventListener('click', () => {
       targeting.now = b.dataset.targeting as Targeting;
       for (const o of this.el.querySelectorAll<HTMLElement>('[data-targeting]')) { o.classList.toggle('on', o === b); o.setAttribute('aria-pressed', String(o === b)); }
@@ -88,7 +96,7 @@ export class Menu {
       </div>
       <h2>Targeting</h2>
       ${targetingHtml()}
-      <div class="problem" role="alert">${esc(problem)}</div>`);
+      <div class="problem" role="alert">${esc(problem)}</div>`, 'aside');
     const who = () => {
       const n = this.field('#name').value.trim() || 'Player';
       localStorage.setItem('name', n);
@@ -119,7 +127,7 @@ export class Menu {
   }
 
   message(title: string, text: string, button = 'Cancel') {
-    this.show(`<h1>${esc(title)}</h1><p>${esc(text)}</p><button id="leave">${esc(button)}</button>`);
+    this.show(`<h1>${esc(title)}</h1><p>${esc(text)}</p><button id="leave">${esc(button)}</button>`, 'aside');
     this.on('#leave', this.act.leave);
   }
 
@@ -135,7 +143,7 @@ export class Menu {
           <button data-warden="" class="surprise"><b>?</b><span>Surprise me</span></button>
         </div>
         <div class="about"></div>
-      </div>`, true);
+      </div>`, 'wide');
     const draw = () => {
       for (const b of this.el.querySelectorAll<HTMLButtonElement>('[data-warden]')) {
         const id = b.dataset.warden as WardenId | '';
@@ -147,10 +155,10 @@ export class Menu {
       // The bars compare with the strongest of all wardens.
       const bar = (label: string, v: number, most: number) => `<span>${label}</span><div class="xp"><i style="transform:scaleX(${(v / most).toFixed(2)})"></i></div>`;
       this.el.querySelector('.about')!.innerHTML = `
-        ${w ? `<div class="who"><img alt="" src="${portrait(shown!)}"><div><h2>${esc(w.name)}</h2><div>${esc(w.title)}</div><div class="soft">${w.class ? `${w.class} damage` : ''}. ${w.role}, ${fromAfar(shown!) ? 'fights from afar. Has Flak, so abilities and attacks can hit what flies' : 'fights up close'}</div></div></div>
-        <p>${esc(w.about)}.</p>
+        ${w ? `<div class="who"><img alt="" src="${portrait(shown!)}"><div><h2>${esc(w.name)}</h2><div>${esc(w.title)}</div><div class="soft">${w.class ? paint(`${w.class} damage`) : ''}. ${w.role}, ${fromAfar(shown!) ? 'fights from afar. Has Flak, so abilities and attacks can hit what flies' : 'fights up close'}</div></div></div>
+        <p>${paint(w.about)}.</p>
         <div class="bars">${bar('Health', w.hp, 760)}${bar('Attack', w.damage / w.attackEvery, 60)}${bar('Reach', w.range, 13.5)}</div>
-        <dl>${SLOTS.map((k) => { const a = w.abilities[k]; return `<dt><kbd>${k.toUpperCase()}</kbd></dt><dd><strong>${esc(a.name)}</strong> ${esc(a.about)}.<div class="soft">${esc(abilityFacts(a))}</div></dd>`; }).join('')}</dl>`
+        <dl>${SLOTS.map((k, i) => { const a = w.abilities[k]; return `<dt>${kbd(SPELL_KEYS[i])}</dt><dd><strong>${esc(a.name)}</strong> ${paint(a.about)}.<div class="soft">${paint(abilityFacts(a))}</div></dd>`; }).join('')}</dl>`
     : '<h2>Surprise me</h2><p>You get a random warden that nobody else has when the match starts.</p>'}
         <button id="done" ${who ? 'disabled' : ''}>${who ? `${esc(who)} has this warden` : o.done}</button>`;
       this.on('#done', () => o.pick(shown));
@@ -194,7 +202,7 @@ export class Menu {
     if (html === this.lobbyHtml && !this.el.hidden) return;
     // And stay where they had scrolled to.
     const down = this.lobbyHtml ? this.el.firstElementChild!.scrollTop : 0;
-    this.show(html);
+    this.show(html, 'aside');
     this.lobbyHtml = html;
     this.listenTargeting();
     this.showMercs();
@@ -227,8 +235,7 @@ export class Menu {
     };
     const side = (team: 'good' | 'evil') => `<div class="side ${team}"><h2>${team === 'good' ? 'Good' : 'Evil'}</h2>${state.players.map((p) => (p.team === team ? seat(p) : '')).join('')}</div>`;
     this.show(`<h1>Getting the match ready</h1><div class="sides">${side('good')}${side('evil')}</div>
-      <div class="row"><span class="soft" id="wait" role="status"></span><button id="leave">Leave</button></div>`);
-    this.el.classList.add('loading');
+      <div class="row"><span class="soft" id="wait" role="status"></span><button id="leave">Leave</button></div>`, 'loading');
     this.on('#leave', this.act.leave);
   }
 

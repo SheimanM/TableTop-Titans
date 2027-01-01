@@ -4,7 +4,7 @@
 import './arrange.css';
 
 const PARTS = {
-  score: ['Score and clock', '#score'], stock: ['Resources', '#stock'], note: ['Messages', '#note'], map: ['Minimap', '#map'],
+  score: ['Score and clock', '#score'], stock: ['Resources', '#stock'], chat: ['Chat', '#chat'], note: ['Notices', '#notices'], map: ['Minimap', '#map'],
   spells: ['Abilities and potions', '#spells'], main: ['Warden, build and equipment', '#main'], site: ['Selected building', '#site, #picked'],
   help: ['Help', '#help'], shop: ['Shop', '#shop'],
 } as const;
@@ -38,6 +38,8 @@ function remembered(): Layout | null {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Layout | null;
     const fine = (p: Place | undefined) => !!p && SIDES.includes(p.side) && ENDS.includes(p.end) && Math.abs(p.x) < 1e4 && Math.abs(p.y) < 1e4 && p.size >= LEAST && p.size <= MOST && [p.w, p.h].every((n) => n === undefined || (n > 0 && n < 1e5));
+    // The chat took the place the messages had, and those went above the map.
+    if (raw?.note && !raw.chat) { raw.chat = raw.note; raw.note = { side: 'left', end: 'bottom', x: 14, y: 260, size: 1 }; }
     return raw && NAMES.every((k) => fine(raw[k])) ? raw : null;
   } catch { return null; }
 }
@@ -51,7 +53,7 @@ export function arrangeHud(openShop: (open: boolean) => void): () => void {
   let picked: Part = 'map';
   /** Sizes at 100%, for parts that are not on the screen now. */
   const plain = {} as Record<Part, { w: number; h: number }>;
-  const seen: Record<Part, boolean> = { score: true, stock: true, note: true, map: true, spells: true, main: true, site: false, help: true, shop: false };
+  const seen: Record<Part, boolean> = { score: true, stock: true, chat: true, note: true, map: true, spells: true, main: true, site: false, help: true, shop: false };
 
   const root = document.createElement('div');
   root.innerHTML = `<button id="arrange">Arrange HUD <kbd>F2</kbd></button>
@@ -69,7 +71,7 @@ export function arrangeHud(openShop: (open: boolean) => void): () => void {
         <div class="row"><button data-do="undo">Undo</button><button data-do="reset">Reset all</button><button data-do="copy">Copy layout</button></div>
         <p class="said" role="status"></p>
       </div></div>`;
-  hud.insertBefore(root, document.getElementById('cover'));
+  hud.append(root);
   const get = <T extends HTMLElement>(q: string) => root.querySelector<T>(q)!;
   const stage = get('#arranging');
   const say = (text: string) => { get('.said').textContent = text; };
@@ -164,7 +166,7 @@ export function arrangeHud(openShop: (open: boolean) => void): () => void {
       const b = boxOf(k);
       f.hidden = !seen[k];
       f.classList.toggle('picked', picked === k);
-      f.classList.toggle('stand-in', !all(k).some((o) => o.offsetWidth) || k === 'note');
+      f.classList.toggle('stand-in', !all(k).some((o) => o.offsetWidth) || k === 'note' || k === 'chat');
       Object.assign(f.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
     }
     const p = layout![picked];
