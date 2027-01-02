@@ -7,8 +7,9 @@ import { CAMPS, HALF, NODES, dist, shopOf, type Point, type Team } from './sim/m
 import { joinRoom, openRoom, cleanCode, type Hosting } from './net/peer';
 import { cleanChat, type ChatTo } from './net/check';
 import { GuestRoom, HostRoom, type Loaded } from './net/room';
-import { loadLand } from './view/land';
 import { loadTroops } from './view/troops';
+import { loadLand } from './view/land';
+import { loadBuildings } from './view/painted-buildings';
 import { castOf, looksOf, newcomers } from './view/cast';
 import { Lane } from './view/lane';
 import { Hud, raidTargets } from './view/hud';
@@ -177,7 +178,7 @@ function begin(next: GameState, me: number, names: string[] | null) {
   const cast = castOf(state);
   loading = new Loading({
     async models(told) {
-      await Promise.all([loadTroops(looksOf(cast), told), loadLand(), terrain ? null : (painted ??= paintAhead()).then((p) => { paint = p; })]);
+      await Promise.all([loadTroops(looksOf(cast), told), loadBuildings(), loadLand(), terrain ? null : (painted ??= paintAhead()).then((p) => { paint = p; })]);
     },
     board,
     rehearsal() {
@@ -551,14 +552,18 @@ addEventListener('resize', () => { if (started || loading) view?.resize(); else 
 
 // ---------------------------------------------------------------- loop
 
+/** The host's next step isn't here yet. Until it is everyone stays where they are, or they would jump back and walk the last step again. */
+let waits = false;
 function tick() {
+  waits = false;
   if (session?.kind === 'host') {
     session.room.tick(queue.splice(0));
     afterStep();
   } else if (session?.kind === 'guest') {
     const { room } = session;
     room.send(queue.splice(0));
-    room.advance(() => { state = room.match!.state; afterStep(); });
+    waits = true;
+    room.advance(() => { waits = false; state = room.match!.state; afterStep(); });
   } else {
     const skill = session?.skill ?? 'easy';
     const bots = state.players.filter((p) => p.id !== ME).flatMap((p) => botCommands(state, p.id, skill));
@@ -637,7 +642,7 @@ function draw(blend: number, dt: number) {
 }
 
 if (byHand) {
-  await Promise.all([loadTroops(), loadLand()]);
+  await Promise.all([loadTroops(), loadBuildings(), loadLand()]);
   for (const _ of board());
   state = freshGame();
   TEAM = state.players[ME].team;
@@ -691,7 +696,7 @@ if (byHand) {
       return;
     }
     view.patient = false;
-    draw(Math.min(1, owed / DT), dt);
+    draw(waits ? 1 : Math.min(1, owed / DT), dt);
   };
   requestAnimationFrame(frame);
   // The menu is on the screen before anything is asked of the graphics card.

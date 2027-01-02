@@ -188,10 +188,19 @@ export const slab = once('slab', (outline: Array<[number, number]>, thick: numbe
   return tidy(g.translate(0, 0, -thick / 2 + cut));
 });
 
+/** The painted buildings, each with a picture of its own. They have to be here before the first one is put together. */
+export const handmade = new Map<string, THREE.BufferGeometry>();
+export const fresh = () => fogged(new THREE.MeshStandardMaterial({ roughness: 0.9 }));
+type Joined = (name: string, side: Side, g: THREE.BufferGeometry, kinds: Array<{ paint: string; points: number }>) => void;
+let joined: Joined | null = null;
+export const whenJoined = (f: Joined) => { joined = f; };
+
 /** Collects pieces and turns them into a single shape. */
 export class Kit {
   private pieces: THREE.BufferGeometry[] = [];
   private place = new THREE.Matrix4();
+  /** What each piece is made of, for the painter. */
+  readonly kinds: Array<{ paint: string; points: number }> = [];
   readonly evil: boolean;
   readonly free: boolean;
   constructor(readonly side: Side) { this.evil = side === 'evil'; this.free = side === 'neutral'; }
@@ -209,6 +218,7 @@ export class Kit {
     for (let i = 0; i < p.count; i++) c.lerpColors(a, b, (p.getY(i) - low) / Math.max(0.001, high - low)).toArray(color, i * 3);
     g.setAttribute('color', new THREE.BufferAttribute(color, 3));
     g.setAttribute('shine', new THREE.BufferAttribute(new Float32Array(p.count).fill(glow), 1));
+    this.kinds.push({ paint, points: p.count });
     this.pieces.push(g);
   }
 
@@ -221,16 +231,19 @@ export class Kit {
   }
 
   /** All of it as one shape. The pieces are gone afterwards. */
-  join(): THREE.BufferGeometry {
+  join(name = ''): THREE.BufferGeometry {
+    const own = handmade.get(name);
+    if (own) { for (const g of this.pieces) g.dispose(); this.pieces = []; return own; }
     const all = mergeGeometries(this.pieces);
     for (const g of this.pieces) g.dispose();
     this.pieces = [];
+    joined?.(name, this.side, all, this.kinds);
     return all;
   }
 }
 
 export function softMesh(g: THREE.BufferGeometry) {
-  const m = new THREE.Mesh(g, SOFT);
+  const m = new THREE.Mesh(g, (g.userData.byHand as THREE.Material | undefined) ?? SOFT);
   m.castShadow = m.receiveShadow = true;
   return m;
 }

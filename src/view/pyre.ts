@@ -1,5 +1,6 @@
 // Ignara: hair that sheds flames when she casts, seams that glow slowly like breathing coals, and a fire that goes out and leaves her armor in a heap of embers.
 import * as THREE from 'three';
+import { alsoPainted } from './handpaint';
 import { Motes } from './seraph';
 import { corners, pose as bonesOf } from './skin';
 
@@ -124,6 +125,7 @@ function study(skin: THREE.SkinnedMesh): Armor {
   });
   const shape = new THREE.BufferGeometry();
   shape.setAttribute('uv', new THREE.Float32BufferAttribute(from.flatMap((i) => [uv.getX(i), uv.getY(i)]), 2));
+  alsoPainted(geo, shape, from);
   shape.setIndex(index);
   const armor = { shape, from, parts, tips };
   armors.set(geo, armor);

@@ -263,7 +263,7 @@ let whole: { root: THREE.Group; paint: THREE.Material } | null = null;
 export async function loadPups(glb: ArrayBuffer, paint: THREE.Material) {
   const { scene } = await new GLTFLoader().parseAsync(glb, '');
   scene.updateMatrixWorld(true);
-  const [bones, at, out, map, on, much]: [THREE.Bone[], number[], number[], number[], number[], number[]] = [[], [], [], [], [], []];
+  const [bones, at, out, map, on, much, map1]: [THREE.Bone[], number[], number[], number[], number[], number[], number[]] = [[], [], [], [], [], [], []];
   const root = new THREE.Group();
   const grow = (from: THREE.Object3D, to: THREE.Object3D) => {
     for (const o of from.children) {
@@ -289,6 +289,8 @@ export async function loadPups(glb: ArrayBuffer, paint: THREE.Material) {
         at.push(spot.x, spot.y, spot.z);
         out.push(normal.getX(v), normal.getY(v), normal.getZ(v));
         map.push(uv.getX(v), uv.getY(v));
+        const { uv1 } = o.geometry.attributes;
+        if (uv1) map1.push(uv1.getX(v), uv1.getY(v));
         on.push(bones.length, 0, 0, 0);
         much.push(1, 0, 0, 0);
       }
@@ -301,6 +303,7 @@ export async function loadPups(glb: ArrayBuffer, paint: THREE.Material) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(out, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(map, 2));
+  if (map1.length) geo.setAttribute('uv1', new THREE.Float32BufferAttribute(map1, 2));
   geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(on, 4));
   geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(much, 4));
   const skin = new THREE.SkinnedMesh(geo, paint);

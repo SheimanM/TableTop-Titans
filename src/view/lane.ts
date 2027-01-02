@@ -12,11 +12,12 @@ import { HALF } from '../sim/map';
 import { LAND, crown, groundPaint, loadLand, wrap } from './land';
 import { buildingModel } from './models';
 import { PLAN } from './paint';
+import { loadBuildings } from './painted-buildings';
 import { seeAll } from './sight';
 import { SIDES, Skirmish, WIDE, bend, type Fighter, type Foe, type Kind, type Side } from './skirmish';
 import { Smooth } from './smooth';
 import { SUN } from './terrain';
-import { Troop3D, isGuard, loadTroops, soldierLook, type LookId } from './troops';
+import { Troop3D, crowd, isGuard, loadTroops, soldierLook, type LookId } from './troops';
 
 /** Who can turn up on either side. All of them fight up close, or with a bow. */
 const POOLS: Record<Side, readonly Kind[]> = {
@@ -79,12 +80,6 @@ export class Lane {
     this.sun.shadow.normalBias = 0.05;
     Object.assign(this.sun.shadow.camera, { left: -48, right: 48, top: 34, bottom: -34, near: 10, far: 190 });
     this.home.add(ground(), woods());
-    for (const [team, x] of [['good', -33], ['evil', 33]] as const) {
-      const { root, bar } = buildingModel('tower', team);
-      bar.group.visible = false;
-      root.position.set(x, 0, bend(x) - WIDE - 3.5);
-      this.home.add(root);
-    }
     this.resize();
     void this.fill();
   }
@@ -110,7 +105,13 @@ export class Lane {
   }
 
   private async begin() {
-    await loadLand();
+    await Promise.all([loadLand(), loadBuildings(['b-tower-good', 'b-tower-evil'])]);
+    for (const [team, x] of [['good', -33], ['evil', 33]] as const) {
+      const { root, bar } = buildingModel('tower', team);
+      bar.group.visible = false;
+      root.position.set(x, 0, bend(x) - WIDE - 3.5);
+      this.home.add(root);
+    }
     this.rules.begin();
     seeAll();
     this.step(0.01);
@@ -204,6 +205,7 @@ export class Lane {
     this.step(Math.max(0.001, Math.min(1 / TICK_RATE, dt)));
     this.settle();
     const level = innerHeight * renderer.getPixelRatio() > 1300 ? 0 : 1;
+    crowd.count = this.troops.size;
     for (const t of this.troops.values()) { t.simplify(level); t.enlist(this.army); }
     this.army.done(true);
     renderer.shadowMap.autoUpdate = true;
