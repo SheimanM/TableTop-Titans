@@ -8,7 +8,10 @@ import { Army } from './army';
 import { Bout } from './bout';
 import { STAGE } from './duel';
 import { arrow } from './ranger';
-import { buildingModel, mat } from './models';
+import { HALF } from '../sim/map';
+import { LAND, crown, groundPaint, loadLand, wrap } from './land';
+import { buildingModel } from './models';
+import { PLAN } from './paint';
 import { seeAll } from './sight';
 import { SIDES, Skirmish, WIDE, bend, type Fighter, type Foe, type Kind, type Side } from './skirmish';
 import { Smooth } from './smooth';
@@ -107,6 +110,7 @@ export class Lane {
   }
 
   private async begin() {
+    await loadLand();
     this.rules.begin();
     seeAll();
     this.step(0.01);
@@ -251,27 +255,38 @@ const breathe = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 function ground(): THREE.Mesh {
   const geo = new THREE.PlaneGeometry(GROUND_X, GROUND_Z, GROUND_X / 1.5, GROUND_Z / 1.5).rotateX(-Math.PI / 2);
   const at = geo.attributes.position;
-  const colors = new Float32Array(at.count * 3);
-  const [c, other] = [new THREE.Color(), new THREE.Color()];
   for (let i = 0; i < at.count; i++) {
     const [x, z] = [at.getX(i) + (hash(i) - 0.5) * 0.7, at.getZ(i) + (hash(i + 0.5) - 0.5) * 0.7];
     at.setXYZ(i, x, height(x, z) + hash(i + 0.2) * 0.12, z);
-    const evil = THREE.MathUtils.smoothstep(x, -9, 9);
-    const wild = THREE.MathUtils.smoothstep(Math.abs(z - bend(x)), WIDE - 2.5, WIDE + 1.5);
-    c.set(0xa98d5f).lerp(other.set(0x77626a), evil);
-    c.lerp(other.set(0x5d8a3c).lerp(new THREE.Color(0x58465f), evil), wild).multiplyScalar(0.86 + hash(i + 0.8) * 0.24);
-    c.toArray(colors, i * 3);
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const m = new THREE.Mesh(geo, mat(0xffffff, { vertexColors: true }));
+  const m = new THREE.Mesh(geo, groundPaint(plan()));
   m.receiveShadow = true;
   return m;
 }
 
+/** What lies where on it, in the way of planGround(). */
+function plan(): Uint8Array<ArrayBuffer> {
+  const lay = new Uint8Array(PLAN * PLAN * 8);
+  const spot = (v: number, stage: number) => Math.round(((v + stage + HALF) / (HALF * 2)) * PLAN);
+  for (let j = spot(-GROUND_Z / 2 - 2, STAGE.z); j < spot(GROUND_Z / 2 + 2, STAGE.z); j++) {
+    for (let i = spot(-GROUND_X / 2 - 2, STAGE.x); i < spot(GROUND_X / 2 + 2, STAGE.x); i++) {
+      const [x, z] = [((i + 0.5) / PLAN) * HALF * 2 - HALF - STAGE.x, ((j + 0.5) / PLAN) * HALF * 2 - HALF - STAGE.z];
+      const wobble = Math.sin(x * 0.55 + Math.sin(z * 0.4) * 2) + Math.sin(z * 0.7 + x * 0.23);
+      const off = Math.abs(z - bend(x)) + wobble * 0.6;
+      const k = (j * PLAN + i) * 4;
+      lay[k] = 255 * (1 - THREE.MathUtils.smoothstep(off, WIDE - 2, WIDE + 1));
+      lay[k + 3] = 255 * THREE.MathUtils.smoothstep(off, WIDE + 3, WIDE + 7);
+      lay.set([255, 255 * THREE.MathUtils.smoothstep(x + wobble, -5, 5), 0, 128 + wobble * 8], PLAN * PLAN * 4 + k);
+    }
+  }
+  return lay;
+}
+
 /** The dark thickets of the board on both slopes. */
-function woods(): THREE.InstancedMesh {
+function woods(): THREE.Group {
   const [all, at, turn, size] = [[] as THREE.Matrix4[], new THREE.Vector3(), new THREE.Quaternion(), new THREE.Vector3()];
+  const evils: boolean[] = [];
   const tints: THREE.Color[] = [];
   for (let z = -GROUND_Z / 2, n = 0; z < GROUND_Z / 2; z += 3.4) {
     for (let x = -GROUND_X / 2; x < GROUND_X / 2; x += 3.4, n++) {
@@ -279,12 +294,19 @@ function woods(): THREE.InstancedMesh {
       // None between the camera and the fight.
       if (wildness(px, pz) < 0.55 || pz > 17 || hash(n + 0.75) < 0.15) continue;
       const big = (1.3 + hash(n + 0.25) * 1.4) * (pz > 0 ? 0.62 : 1); // those in front look large enough as it is
-      all.push(new THREE.Matrix4().compose(at.set(px, height(px, pz) + big * 0.35, pz), turn.setFromEuler(new THREE.Euler(n, n * 1.7, 0)), size.setScalar(big)));
-      tints.push(new THREE.Color(px > (hash(n + 0.6) - 0.5) * 14 ? 0x4a3753 : 0x2f5a30).multiplyScalar(0.8 + hash(n + 0.1) * 0.45));
+      all.push(new THREE.Matrix4().compose(at.set(px, height(px, pz) + big * 0.35, pz), turn.setFromEuler(new THREE.Euler(0, n * 1.7, 0)), size.setScalar(big)));
+      const evil = px > (hash(n + 0.6) - 0.5) * 14;
+      evils.push(evil);
+      tints.push(new THREE.Color(evil ? 0xb0a0c0 : 0x98b898).multiplyScalar(0.8 + hash(n + 0.1) * 0.45));
     }
   }
-  const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), mat(0xffffff), all.length);
-  all.forEach((m, i) => { mesh.setMatrixAt(i, m); mesh.setColorAt(i, tints[i]); });
-  mesh.castShadow = mesh.receiveShadow = true;
-  return mesh;
+  const group = new THREE.Group();
+  for (const side of [false, true]) {
+    const some = all.map((_, i) => i).filter((i) => evils[i] === side);
+    const mesh = new THREE.InstancedMesh(wrap(crown(side ? 5 : 2), 2.4), LAND.leaves[+side], some.length);
+    some.forEach((k, i) => { mesh.setMatrixAt(i, all[k]); mesh.setColorAt(i, tints[k]); });
+    mesh.castShadow = mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return group;
 }

@@ -14,8 +14,10 @@ function files(): Map<string, Buffer> {
   const all = new Map<string, Buffer>();
   for (const f of readdirSync(FOLDER)) if (f.endsWith('.glb.gz')) all.set(f.slice(0, -3), readFileSync(FOLDER + f));
   for (const [name, piece] of splitSimpler(gunzipSync(readFileSync(`${FOLDER}simpler.bin.gz`)))) all.set(`${name}.lod`, gzipSync(piece, { level: 9 }));
+  // The pictures of the ground and the scenery.
+  for (const f of readdirSync(`${FOLDER}land`)) all.set(f, gzipSync(readFileSync(`${FOLDER}land/${f}`), { level: 9 }));
   const rank = (name: string) => { const i = FIRST.indexOf(name.split('.')[0]); return i < 0 ? FIRST.length : i; };
-  const whole = (name: string) => all.get(`${name.split('.')[0]}.glb`)!.length;
+  const whole = (name: string) => all.get(`${name.split('.')[0]}.glb`)?.length ?? 0;
   return new Map([...all].sort(([a], [b]) => rank(a) - rank(b) || whole(a) - whole(b) || a.localeCompare(b)));
 }
 

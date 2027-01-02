@@ -7,6 +7,7 @@ import { CAMPS, HALF, NODES, dist, shopOf, type Point, type Team } from './sim/m
 import { joinRoom, openRoom, cleanCode, type Hosting } from './net/peer';
 import { cleanChat, type ChatTo } from './net/check';
 import { GuestRoom, HostRoom, type Loaded } from './net/room';
+import { loadLand } from './view/land';
 import { loadTroops } from './view/troops';
 import { castOf, looksOf, newcomers } from './view/cast';
 import { Lane } from './view/lane';
@@ -176,7 +177,7 @@ function begin(next: GameState, me: number, names: string[] | null) {
   const cast = castOf(state);
   loading = new Loading({
     async models(told) {
-      await Promise.all([loadTroops(looksOf(cast), told), terrain ? null : (painted ??= paintAhead()).then((p) => { paint = p; })]);
+      await Promise.all([loadTroops(looksOf(cast), told), loadLand(), terrain ? null : (painted ??= paintAhead()).then((p) => { paint = p; })]);
     },
     board,
     rehearsal() {
@@ -636,7 +637,7 @@ function draw(blend: number, dt: number) {
 }
 
 if (byHand) {
-  await loadTroops();
+  await Promise.all([loadTroops(), loadLand()]);
   for (const _ of board());
   state = freshGame();
   TEAM = state.players[ME].team;

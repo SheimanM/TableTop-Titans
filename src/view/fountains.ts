@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { FOUNTAIN } from '../sim/balance';
 import type { Team } from '../sim/map';
+import { LAND, slabs, wrap } from './land';
 import { bake, mat, part } from './models';
 import { fogged } from './sight';
 
@@ -83,14 +84,11 @@ function floor(c: CanvasRenderingContext2D, evil: boolean) {
   const roll = dice(evil ? 666 : 777);
   c.fillStyle = evil ? '#2a2026' : '#e9e2d0';
   c.fillRect(-size, -size, size * 2, size * 2);
-  // Flagstones, each a little lighter or darker.
-  const step = size / 6;
-  for (let x = -size; x < size; x += step) {
-    for (let y = -size; y < size; y += step) {
-      c.fillStyle = `rgba(${evil ? '90,60,72' : '176,158,118'},${roll() * (evil ? 0.3 : 0.2)})`;
-      c.fillRect(x + 0.06, y + 0.06, step - 0.12, step - 0.12);
-    }
-  }
+  // Flagstones, the same as in the base around it.
+  const stone = c.createPattern(slabs[+evil], 'repeat')!;
+  stone.setTransform(new DOMMatrix().scale(16 / 512));
+  c.fillStyle = stone;
+  c.fillRect(-size, -size, size * 2, size * 2);
   if (evil) {
     // Cracks with embers in them.
     for (let i = 0; i < 26; i++) {
@@ -114,7 +112,7 @@ function floor(c: CanvasRenderingContext2D, evil: boolean) {
   c.lineWidth = 0.35;
   circle(c, EDGE - 0.2);
   const disc = c.createRadialGradient(0, 0, 0, 0, 0, RING);
-  for (const [stop, color] of evil ? [[0, '#5a1518e0'], [0.5, '#210d12d0'], [1, '#130b0fd0']] as const : [[0, '#ffffffff'], [0.6, '#fbf3dcd0'], [1, '#f1dfaad0']] as const) disc.addColorStop(stop, color);
+  for (const [stop, color] of evil ? [[0, '#5a1518a8'], [0.5, '#210d1290'], [1, '#130b0f90']] as const : [[0, '#ffffffb0'], [0.6, '#fbf3dc80'], [1, '#f1dfaa60']] as const) disc.addColorStop(stop, color);
   c.fillStyle = disc;
   c.beginPath(); c.arc(0, 0, RING, 0, TAU); c.fill();
 }
@@ -276,7 +274,7 @@ function curb(evil: boolean): THREE.Mesh {
   const side = [[r - 0.25, 0], [r - 0.25, 0.85], [r - 0.05, 1.05], [r + 0.6, 1.05], [r + 0.6, 0]].map(([x, y]) => new THREE.Vector2(x, y));
   const geo = new THREE.LatheGeometry(side, 72, -Math.PI, Math.PI * 1.48).toNonIndexed();
   geo.computeVertexNormals();
-  const m = new THREE.Mesh(geo, mat(evil ? 0x3a2c33 : 0xe6dcc2, { side: THREE.DoubleSide }));
+  const m = new THREE.Mesh(wrap(geo, 7), LAND.rock[+evil]);
   m.castShadow = m.receiveShadow = true;
   return m;
 }

@@ -8,6 +8,7 @@ import type { NodeSpot, Team } from '../sim/map';
 import { PETS, type PetKind, type WardenId } from '../sim/wardens';
 import { buildingBody, buildingHeight, isBuilt } from './buildings';
 import { buildPet } from './figures';
+import { LAND, crown, skirt, wrap } from './land';
 import { Pup } from './pack';
 import { fogged } from './sight';
 import { isGuard, soldierLook, Troop3D, workerLook, type LookId } from './troops';
@@ -35,6 +36,8 @@ const G = {
   cone: new THREE.ConeGeometry(1, 1, 7),
   tube: new THREE.CylinderGeometry(1, 1, 1, 8),
   body: new THREE.CylinderGeometry(0.65, 1, 1, 8),
+  // For the painted scenery
+  crown: crown(3), crown2: crown(8), skirt: skirt(1), skirt2: skirt(5), trunk: new THREE.CylinderGeometry(0.7, 1.25, 1, 9),
 };
 
 export function part(
@@ -99,6 +102,7 @@ export function bake(group: THREE.Group) {
     const geo = (child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone()).applyMatrix4(child.matrix);
     let m = child.material as THREE.Material;
     if (simple(m)) { dip(geo, m); m = MIXED[m.side]; }
+    if (m.userData.across) wrap(geo, m.userData.across);
     byMaterial.set(m, [...(byMaterial.get(m) ?? []), geo]);
     group.remove(child);
   }
@@ -278,47 +282,48 @@ function buildTemplate(kind: Unit['kind'], team: Unit['team']): Template {
   return { figure, barWidth, barHeight };
 }
 
+/** Berries on a bush, or nuggets in a rock: small things in rows around it. */
+const berry = () => mat(RES_COLOR.food, { emissive: RES_COLOR.food, emissiveIntensity: 0.3, flatShading: false, roughness: 0.35 });
+const nugget = () => mat(RES_COLOR.gold, { metalness: 0.35, roughness: 0.35, emissive: 0x8a5c00, emissiveIntensity: 0.6 });
+
 /** A large node never runs out, so it only has a full look. Pale stones around its foot tell it apart. */
 function largeNode(n: NodeSpot, full: THREE.Group, evilSide: boolean) {
-  const pale = mat(evilSide ? 0x9a8fa6 : 0xd8d2bf);
+  const rock = LAND.rock[+evilSide];
   for (let i = 0; i < 9; i++) {
     const a = (i / 9) * Math.PI * 2;
-    part(full, 'rock', pale, [0.5, 0.45 + (i % 3) * 0.2, 0.5], [Math.cos(a) * n.radius, 0.25, Math.sin(a) * n.radius], [0, a, 0]);
+    part(full, 'rock', rock, [0.6, 0.5 + (i % 3) * 0.22, 0.6], [Math.cos(a) * n.radius, 0.25, Math.sin(a) * n.radius], [0, a, 0]);
   }
   if (n.res === 'wood') {
-    const bark = mat(0x6b4a2f);
-    const leaves = [mat(evilSide ? 0x5d4a6b : 0x2f7a3d), mat(evilSide ? 0x72587f : 0x3b9149)];
-    part(full, 'body', bark, [1.25, 6, 1.25], [0, 3, 0]);
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
-      part(full, 'cone', bark, [0.5, 2.6, 0.5], [Math.cos(a) * 1.4, 0.5, Math.sin(a) * 1.4], [Math.sin(a) * 1.1, 0, -Math.cos(a) * 1.1]);
-      part(full, 'ball', leaves[i % 2], [1.9, 1.5, 1.9], [Math.cos(a) * 1.9, 6.2 + (i % 2) * 0.7, Math.sin(a) * 1.9]);
-    }
-    part(full, 'ball', leaves[1], [2.3, 2, 2.3], [0, 8, 0]);
-  } else if (n.res === 'food') {
-    const bush = mat(evilSide ? 0x4d5a3a : 0x4c9a3f);
-    const berry = mat(RES_COLOR.food, { emissive: RES_COLOR.food, emissiveIntensity: 0.25 });
-    part(full, 'ball', bush, [1.9, 2.4, 1.9], [0, 1.6, 0]);
+    const leaves = LAND.leaves[+evilSide];
+    part(full, 'trunk', LAND.bark, [1.15, 6.4, 1.15], [0, 3, 0]);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      part(full, 'ball', bush, [1.3, 1.25, 1.3], [Math.cos(a) * 1.6, 1, Math.sin(a) * 1.6]);
+      part(full, 'cone', LAND.bark, [0.55, 3, 0.55], [Math.cos(a) * 1.5, 0.45, Math.sin(a) * 1.5], [Math.sin(a) * 1.15, 0, -Math.cos(a) * 1.15]);
+      part(full, i % 2 ? 'crown' : 'crown2', leaves, [2.2, 1.7, 2.2], [Math.cos(a) * 2.2, 6.1 + (i % 2) * 0.8, Math.sin(a) * 2.2], [0, a * 2, 0]);
+    }
+    part(full, 'crown', leaves, [2.7, 2.3, 2.7], [0, 8.2, 0]);
+  } else if (n.res === 'food') {
+    const bush = LAND.bush[+evilSide];
+    part(full, 'crown', bush, [2.1, 2.6, 2.1], [0, 1.6, 0]);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      part(full, i % 2 ? 'crown' : 'crown2', bush, [1.5, 1.35, 1.5], [Math.cos(a) * 1.6, 1, Math.sin(a) * 1.6], [0, a * 3, 0]);
     }
     for (let i = 0; i < 26; i++) {
       const a = i * 2.4;
       const up = (i % 5) / 5;
       const r = 2.75 - up * 1.5;
-      part(full, 'ball', berry, [0.32, 0.32, 0.32], [Math.cos(a) * r, 1.1 + up * 2.6, Math.sin(a) * r]);
+      part(full, 'ball', berry(), [0.32, 0.32, 0.32], [Math.cos(a) * r, 1.1 + up * 2.6, Math.sin(a) * r]);
     }
   } else {
-    const gold = mat(RES_COLOR.gold, { metalness: 0.5, roughness: 0.35, emissive: 0x7a5200, emissiveIntensity: 0.5 });
-    part(full, 'rock', mat(0x77716c), [2.7, 3, 2.7], [0, 1.5, 0]);
-    part(full, 'rock', mat(0x68635f), [1.8, 1.7, 1.8], [1.6, 0.8, 0.8]);
-    part(full, 'rock', mat(0x68635f), [1.6, 2.1, 1.6], [-1.5, 1, -0.7]);
+    part(full, 'rock', rock, [2.7, 3, 2.7], [0, 1.5, 0]);
+    part(full, 'rock', rock, [1.8, 1.7, 1.8], [1.6, 0.8, 0.8]);
+    part(full, 'rock', rock, [1.6, 2.1, 1.6], [-1.5, 1, -0.7]);
     for (let i = 0; i < 16; i++) {
       const a = i * 2.4;
       const up = (i % 4) / 4;
       const r = 2.7 - up * 1.4;
-      part(full, 'rock', gold, [0.6, 0.85, 0.6], [Math.cos(a) * r, 1 + up * 3, Math.sin(a) * r], [a, a, 0]);
+      part(full, 'rock', nugget(), [0.6, 0.85, 0.6], [Math.cos(a) * r, 1 + up * 3, Math.sin(a) * r], [a, a, 0]);
     }
   }
 }
@@ -345,38 +350,39 @@ function makeNode(n: NodeSpot): NodeModel {
   const evilSide = n.x > n.z;
   if (n.endless) { largeNode(n, full, evilSide); bake(full); return { root, full, spent }; }
   if (n.res === 'wood') {
-    const leaf = mat(evilSide ? 0x5d4a6b : 0x2f7a3d);
-    const leaf2 = mat(evilSide ? 0x72587f : 0x3b9149);
+    // A fir in ragged layers.
+    const leaf = LAND.fir[+evilSide];
     const tall = 1 + (n.id % 3) * 0.12;
-    part(full, 'tube', mat(0x6b4a2f), [0.3, 1.6, 0.3], [0, 0.8, 0]);
-    part(full, 'cone', leaf, [1.7, 2.3 * tall, 1.7], [0, 2.3, 0]);
-    part(full, 'cone', leaf2, [1.25, 2 * tall, 1.25], [0, 3.6, 0]);
-    part(full, 'cone', leaf, [0.8, 1.6 * tall, 0.8], [0, 4.8, 0]);
-    part(spent, 'tube', mat(0x8a6440), [0.38, 0.5, 0.38], [0, 0.25, 0]);
+    part(full, 'trunk', LAND.bark, [0.34, 1.7, 0.34], [0, 0.8, 0]);
+    part(full, 'skirt', leaf, [2, 2.3 * tall, 2], [0, 2.5, 0]);
+    part(full, 'skirt2', leaf, [1.6, 2.1 * tall, 1.6], [0, 3.6, 0], [0, 0.5, 0]);
+    part(full, 'skirt', leaf, [1.2, 1.9 * tall, 1.2], [0, 4.6, 0], [0, 1, 0]);
+    part(full, 'skirt2', leaf, [0.75, 1.6 * tall, 0.75], [0, 5.5, 0], [0, 1.4, 0]);
+    part(spent, 'trunk', LAND.bark, [0.42, 0.55, 0.42], [0, 0.25, 0]);
+    part(spent, 'tube', mat(0xd8b077), [0.3, 0.06, 0.3], [0, 0.53, 0]);
   } else if (n.res === 'food') {
-    const bush = mat(evilSide ? 0x4d5a3a : 0x4c9a3f);
-    const berry = mat(RES_COLOR.food, { emissive: RES_COLOR.food, emissiveIntensity: 0.25 });
+    const bush = LAND.bush[+evilSide];
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2;
       const at: [number, number, number] = [Math.cos(a) * 0.9, 0.7, Math.sin(a) * 0.9];
-      part(full, 'ball', bush, [0.95, 0.85, 0.95], at);
-      part(spent, 'ball', mat(0x6b6040), [0.5, 0.3, 0.5], [at[0], 0.2, at[2]]);
+      part(full, i % 2 ? 'crown' : 'crown2', bush, [1.15, 0.95, 1.15], at, [0, a, 0]);
+      part(spent, 'crown', LAND.dry, [0.6, 0.35, 0.6], [at[0], 0.2, at[2]]);
       for (let k = 0; k < 4; k++) {
         const b = a + (k - 1.5) * 0.6;
-        part(full, 'ball', berry, [0.2, 0.2, 0.2], [Math.cos(b) * 1.6, 0.7 + (k % 2) * 0.55, Math.sin(b) * 1.6]);
+        part(full, 'ball', berry(), [0.2, 0.2, 0.2], [Math.cos(b) * 1.65, 0.75 + (k % 2) * 0.55, Math.sin(b) * 1.65]);
       }
     }
   } else {
-    const gold = mat(RES_COLOR.gold, { metalness: 0.5, roughness: 0.35, emissive: 0x7a5200, emissiveIntensity: 0.5 });
+    const rock = LAND.rock[+evilSide];
     const size = n.radius;
     for (const g of [full, spent]) {
-      part(g, 'rock', mat(0x77716c), [size, size * 0.8, size], [0, size * 0.4, 0]);
-      part(g, 'rock', mat(0x68635f), [size * 0.6, size * 0.5, size * 0.6], [size * 0.7, 0.4, size * 0.3]);
+      part(g, 'rock', rock, [size, size * 0.8, size], [0, size * 0.4, 0]);
+      part(g, 'rock', rock, [size * 0.6, size * 0.5, size * 0.6], [size * 0.7, 0.4, size * 0.3]);
     }
     for (let i = 0; i < 5; i++) {
       const a = i * 2.4;
       const r = size * (0.5 + (i % 3) * 0.2);
-      part(full, 'rock', gold, [0.45, 0.6, 0.45], [Math.cos(a) * r, size * (1.15 - (i % 3) * 0.25), Math.sin(a) * r]);
+      part(full, 'rock', nugget(), [0.45, 0.6, 0.45], [Math.cos(a) * r, size * (1.15 - (i % 3) * 0.25), Math.sin(a) * r]);
     }
   }
   bake(full);

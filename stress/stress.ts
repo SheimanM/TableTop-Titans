@@ -11,6 +11,7 @@ import { Rehearsal } from '../src/view/rehearse';
 import { QUALITY, SceneView } from '../src/view/scene';
 import { TeamSight } from '../src/view/sight';
 import { Terrain } from '../src/view/terrain';
+import { loadLand } from '../src/view/land';
 import { loadTroops } from '../src/view/troops';
 import { breathe, CardTimer, drift, fingerprint, heap, machine, online, share, stutters, suspects, traffic, type Frame, type Online } from './logs';
 
@@ -63,7 +64,7 @@ addEventListener('error', (e) => note(e.message));
 addEventListener('unhandledrejection', (e) => note(e.reason));
 canvas.addEventListener('webglcontextlost', () => note('The graphics card gave up and dropped the picture'));
 
-await loadTroops();
+await Promise.all([loadTroops(), loadLand()]);
 const sight = new TeamSight();
 sight.play(createGame(['good', 'good', 'evil', 'evil']), 'good');
 const terrain = new Terrain();
