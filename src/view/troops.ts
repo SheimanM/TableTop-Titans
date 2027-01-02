@@ -114,6 +114,8 @@ interface Look {
   snorts?: boolean;
   /** Burnt footsteps, a flame in the lantern and spells made of specks. See fallen.ts. */
   blights?: boolean;
+  /** Seconds to get from whatever they are doing into an ability, if theirs begin with a sudden turn. */
+  eases?: number;
   /** Shoots real arrows from a bow that can glow, and steps to any side. See ranger.ts. */
   hunts?: boolean;
   /** A bomb in each hand and a bag full of them, with fuses that spark. See bomber.ts, which also picks the attack: these are all there are. */
@@ -395,7 +397,7 @@ export const LOOKS = {
   },
   marrow: {
     // Moves of his own. When things leave the staff has to fit `bites`, `windup` and `after` in wardens.ts, and voodoo.ts.
-    scale: 2.05, stand: 'Idle', hexes: true, falls: 'Crumple', lies: 2.6, strides: { clip: 'Lope', speed: 2.93 }, strikes: ['Skull_Bolt'],
+    scale: 2.05, stand: 'Idle', eases: 0.2, hexes: true, falls: 'Crumple', lies: 2.6, strides: { clip: 'Lope', speed: 2.93 }, strikes: ['Skull_Bolt'],
     spells: {
       q: { clip: 'Swirl', from: 0, speed: 1, lasts: 1.05 },
       w: { clip: 'Raise_Totem', from: 0, speed: 1, lasts: 1.35 },
@@ -450,6 +452,34 @@ const itemsOf = (clip: THREE.AnimationClip) => {
   return tracks.length ? new THREE.AnimationClip(`${clip.name} items`, clip.duration, tracks) : null;
 };
 
+/** How much of a move that goes round and round leads back to its start, where its last picture doesn't fit its first. */
+const SEAM = 0.25;
+function rounded(clip: THREE.AnimationClip) {
+  for (const t of clip.tracks) {
+    const size = t.getValueSize(), last = t.times.length - 1;
+    if (last < 2) continue;
+    const start = t.values.slice(0, size), end = t.values.slice(last * size);
+    const turns = t instanceof THREE.QuaternionKeyframeTrack;
+    const [a, b, q, none] = [0, 1, 2, 3].map(() => new THREE.Quaternion());
+    let off: number[] | THREE.Quaternion;
+    if (turns) {
+      a.fromArray(start); b.fromArray(end);
+      if (a.angleTo(b) < 0.002) continue;
+      off = a.multiply(b.invert());
+      if (off.w < 0) off.set(-off.x, -off.y, -off.z, -off.w);
+    } else {
+      off = [...start].map((v, k) => v - end[k]);
+      if (off.every((v) => Math.abs(v) < 1e-4)) continue;
+    }
+    for (let i = 1; i <= last; i++) {
+      const k = Math.max(0, (t.times[i] / clip.duration - 1 + SEAM) / SEAM), part = k * k * (3 - 2 * k);
+      if (!part) continue;
+      if (off instanceof THREE.Quaternion) q.copy(none).slerp(off, part).multiply(b.fromArray(t.values, i * size)).normalize().toArray(t.values, i * size);
+      else for (let n = 0; n < size; n++) t.values[i * size + n] += off[n] * part;
+    }
+  }
+}
+
 interface Loaded { detail: Detail | null; scene: THREE.Group; clips: Map<string, Record<Half, THREE.AnimationClip> & { items: THREE.AnimationClip | null }> }
 const models = {} as Record<LookId, Loaded>;
 /** Soldiers wear the colors of their team. There is only one of each warden, so a warden looks the same on either side. */
@@ -502,29 +532,57 @@ async function read(id: LookId): Promise<Loaded> {
     const known = simpler?.get(id);
     if (known && known.points === o.geometry.attributes.position.count) detail = new Detail(o.geometry, known.lists);
   });
+  const look = LOOKS[id] as Look;
+  const round = new Set([look.stand, look.strides?.clip, look.walks, look.floats?.clip, look.lingers?.clip, look.wild?.stand, RUN]);
+  for (const a of gltf.animations) if (round.has(a.name)) rounded(a);
   return { detail, scene: gltf.scene, clips: new Map(gltf.animations.map((a) => [a.name, { upper: halve(a, false), legs: halve(a, true), items: itemsOf(a) }])) };
 }
 
 const turns = (clip: THREE.AnimationClip) =>
   new THREE.AnimationClip(clip.name, clip.duration, clip.tracks.filter((t) => t.name.endsWith('.quaternion') || /^(root|hips)\./.test(t.name)));
 
-/** Archers who aren't shooting carry the bow low, pointed at the ground, with its ends to the front and back and the string away from the arm. */
+/**
+ * Archers who aren't shooting carry the bow low: its front end dips to the ground, the side the arrow leaves from looks down
+ * and the string on top, outside the arm. The hand turns with every move, so the bow is turned against it in each picture of the move.
+ */
 function lowered(model: Loaded) {
-  const bone = model.scene.getObjectByName('handslotl')!;
-  const built = bone.getWorldQuaternion(new THREE.Quaternion());
-  const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), BOW.out)
-    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), BOW.up))
-    .multiply(new THREE.Quaternion(0.5, 0.5, 0.5, 0.5)); // up becomes ahead, and ahead becomes down in the hand
-  const held = bone.quaternion.clone().multiply(built.clone().invert()).multiply(turn).multiply(built);
+  const hand = model.scene.getObjectByName('handslotl')!;
+  // In the hand the bow's ends lie along z and its string towards y.
+  const string = new THREE.Vector3(Math.sin(BOW.out), Math.cos(BOW.out), 0);
+  const ahead = new THREE.Vector3(0, -Math.sin(BOW.dip), Math.cos(BOW.dip));
+  const side = new THREE.Vector3().crossVectors(string, ahead).normalize();
+  const held = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(side, new THREE.Vector3().crossVectors(ahead, side), ahead));
+  const mixer = new THREE.AnimationMixer(model.scene);
+  const arm = new THREE.Quaternion();
+  const rest = new Map<THREE.Object3D, [THREE.Vector3, THREE.Quaternion, THREE.Vector3]>();
+  model.scene.traverse((o) => rest.set(o, [o.position.clone(), o.quaternion.clone(), o.scale.clone()]));
   for (const name of ['Idle', RUN]) {
     const all = model.clips.get(name)!;
     const upper = all.upper.clone();
     upper.tracks = upper.tracks.filter((t) => t.name !== 'handslotl.quaternion');
-    upper.tracks.push(new THREE.QuaternionKeyframeTrack('handslotl.quaternion', [0], held.toArray()));
-    model.clips.set(name, { ...all, upper });
+    const moves = [mixer.clipAction(upper).play(), mixer.clipAction(all.legs).play()];
+    const pictures = Math.ceil(upper.duration * 15);
+    const times: number[] = [], turns: number[] = [];
+    for (let i = 0; i <= pictures; i++) {
+      // The very end would already be the start of the next round.
+      const at = (upper.duration * i) / pictures;
+      mixer.setTime(Math.min(at, upper.duration - 1e-4));
+      model.scene.updateMatrixWorld(true);
+      times.push(at);
+      turns.push(...hand.parent!.getWorldQuaternion(arm).invert().multiply(held).toArray());
+    }
+    for (const m of moves) m.stop();
+    const turned = upper.clone();
+    turned.tracks.push(new THREE.QuaternionKeyframeTrack('handslotl.quaternion', times, turns));
+    model.clips.set(name, { ...all, upper: turned });
   }
+  mixer.uncacheRoot(model.scene);
+  // Everyone is a copy of this body, so it goes back to how it was built.
+  for (const [o, [p, q, s]] of rest) { o.position.copy(p); o.quaternion.copy(q); o.scale.copy(s); }
+  model.scene.updateMatrixWorld(true);
 }
-const BOW = { out: Math.PI - 0.6, up: -0.3 };
+/** How far the string leans out from the arm, and how far the front end dips. */
+const BOW = { out: 0.35, dip: 0.85 };
 
 /** What everyone needs. */
 async function readSkins() {
@@ -570,6 +628,83 @@ function loadTroop(id: LookId): Promise<void> {
 export async function loadTroops(ids: readonly LookId[] = Object.keys(LOOKS) as LookId[], told?: (share: number) => void) {
   let done = 0;
   await Promise.all(ids.map((id) => loadTroop(id).then(() => told?.(++done / ids.length))));
+}
+
+/** How many of them are on the screen. Whoever draws them counts. */
+export const crowd = { count: 0 };
+const CROWDED = 80;
+
+/** The joints that any move of theirs turns, by half. */
+const turning = new Map<string, string[]>();
+function jointsOf(id: LookId, half: Half): string[] {
+  const key = `${id} ${half}`;
+  let names = turning.get(key);
+  if (!names) turning.set(key, (names = [...new Set([...models[id].clips.values()].flatMap((c) => c[half].tracks.map((t) => t.name.slice(0, t.name.lastIndexOf('.')))))]));
+  return names;
+}
+interface Pose { turn: THREE.Quaternion; at: THREE.Vector3; size: THREE.Vector3 }
+const poseOf = (o: THREE.Object3D): Pose => ({ turn: o.quaternion.clone(), at: o.position.clone(), size: o.scale.clone() });
+const keep = (p: Pose, o: THREE.Object3D) => { p.turn.copy(o.quaternion); p.at.copy(o.position); p.size.copy(o.scale); };
+const put = (o: THREE.Object3D, p: Pose) => { o.quaternion.copy(p.turn); o.position.copy(p.at); o.scale.copy(p.size); };
+
+/**
+ * Leads one half of a body from the pose it is in to the next move. three.js fades between two moves, but jumps when the second is cut
+ * short by a third, or when a move starts over. Here it always sets out from what was on the screen.
+ */
+class Change {
+  private joints: Array<{ bone: THREE.Object3D; from: Pose; /** As the move alone has it. */ own: Pose; /** As it was shown. */ seen: Pose }> = [];
+  private lasts = 0;
+  private age = 0;
+  /** `watches`: others turn these joints too after the move has, so what the move itself did has to be kept in every picture. */
+  constructor(body: THREE.Object3D, id: LookId, half: Half, private watches: boolean) {
+    for (const name of jointsOf(id, half)) {
+      const bone = body.getObjectByName(name);
+      if (bone) this.joints.push({ bone, from: poseOf(bone), own: poseOf(bone), seen: poseOf(bone) });
+    }
+    this.fresh = true;
+  }
+  /** Nothing has been kept yet. */
+  private fresh: boolean;
+  private get on() { return this.age < this.lasts; }
+
+  /** Before the move is exchanged: the joints go back to how the old one left them, because the mixer counts on that. */
+  leave() {
+    const kept = !this.fresh && (this.on || this.watches);
+    for (const j of this.joints) {
+      if (!kept) { keep(j.own, j.bone); keep(j.seen, j.bone); }
+      j.from.turn.copy(j.seen.turn); j.from.at.copy(j.seen.at); j.from.size.copy(j.seen.size);
+      put(j.bone, j.own);
+    }
+    this.fresh = false;
+  }
+
+  start(lasts: number) {
+    this.lasts = lasts;
+    this.age = 0;
+    for (const j of this.joints) { keep(j.own, j.bone); put(j.bone, j.seen); }
+  }
+
+  end() { this.age = this.lasts = 0; this.fresh = true; }
+
+  before() { if (this.on || (this.watches && !this.fresh)) for (const j of this.joints) put(j.bone, j.own); }
+
+  after(dt: number) {
+    const was = this.on;
+    if (!was && !this.watches) return;
+    this.age += dt;
+    const t = was ? Math.min(1, this.age / this.lasts) : 1;
+    const k = t * t * (3 - 2 * t);
+    for (const { bone, from, own, seen } of this.joints) {
+      keep(own, bone);
+      if (k < 1) {
+        bone.quaternion.slerpQuaternions(from.turn, own.turn, k);
+        bone.position.lerpVectors(from.at, own.at, k);
+        bone.scale.lerpVectors(from.size, own.size, k);
+      }
+      keep(seen, bone);
+    }
+    this.fresh = false;
+  }
 }
 
 /** A throw starts a little into its windup and is quick, because the damage is already on its way. */
@@ -783,20 +918,28 @@ export class Troop3D {
   }
 
   private items: THREE.AnimationAction | null = null;
+  private readonly change = { upper: null, legs: null } as Record<Half, Change | null>;
   private play(name: string, fade: number, speed = 1, once = false, from = 0, halves: readonly Half[] = HALVES) {
+    const clips = models[this.id].clips.get(name)!;
     for (const half of halves) {
-      const next = this.mixer.clipAction(models[this.id].clips.get(name)![half]);
+      const next = this.mixer.clipAction(clips[half]);
       const old = this.now[half];
       if (next === old && !once) continue;
+      // Arms that join legs already on their way swing in step with them, and the other way around.
+      const other = this.now[half === 'upper' ? 'legs' : 'upper'];
+      const along = !once && other?.getClip() === clips[half === 'upper' ? 'legs' : 'upper'] && other.loop === THREE.LoopRepeat ? other : null;
+      const fades = !!old && fade > 0;
+      if (fades || !this.look.bar) this.change[half] ??= new Change(this.body, this.id, half, !this.look.bar);
+      const change = this.change[half];
+      if (fades) change!.leave();
       next.reset().setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, Infinity);
       next.clampWhenFinished = once;
-      next.timeScale = speed;
-      next.time = from;
-      if (old && old !== next) {
-        old.fadeOut(fade);
-        next.fadeIn(fade);
-      }
+      next.timeScale = along?.timeScale ?? speed;
+      next.time = along?.time ?? from;
       next.play();
+      if (old !== next) old?.stop();
+      if (fades) change!.start(fade);
+      else change?.end();
       this.now[half] = next;
     }
     const { items } = models[this.id].clips.get(name)!;
@@ -942,7 +1085,7 @@ export class Troop3D {
     const hurry = (m.hurries ? m.hurries / a.takes : 1) * (a.haste ?? 1);
     // Someone on the move goes on walking, and only the upper body does it.
     const strides = this.walks && RULES.standStill && a.kind === 'instant';
-    this.play((slot === 'e' && this.ranger?.step(to)) || m.clip, 0.08, (m.speed ?? 1.3) * hurry, !m.loop, m.from, m.upper || strides ? ['upper'] : HALVES);
+    this.play((slot === 'e' && this.ranger?.step(to)) || m.clip, this.look.eases ?? 0.12, (m.speed ?? 1.3) * hurry, !m.loop, m.from, m.upper || strides ? ['upper'] : HALVES);
     this.casting = a.takes;
     this.haste = a.haste ?? 1;
     this.striking = m.lasts ? m.lasts / hurry : this.casting;
@@ -1100,7 +1243,8 @@ export class Troop3D {
     if (this.wolfman?.lands) {
       // He hit someone before the end of the leap: on to the landing.
       this.wolfman.lands = false;
-      for (const half of HALVES) if (this.now[half]?.getClip().name.startsWith('Pounce')) this.now[half]!.time = Math.max(this.now[half]!.time, 0.45);
+      const leap = this.now.upper!;
+      if (leap.getClip().name.startsWith('Pounce') && leap.time < 0.45) this.play('Pounce', 0.1, leap.timeScale, true, 0.45);
     }
     if (this.brawler) this.brawler.whirls = this.whirls && this.casting > 0;
     // Walking off cuts a swing short, but standing still lets it finish.
@@ -1162,13 +1306,15 @@ export class Troop3D {
   private late = 0;
   private flag: Flag | null = null;
   private small = false;
-  /** Bends the body. Soldiers who are small on screen only change their pose in every other picture, as long as there are plenty of them a second. */
+  /** Bends the body. Soldiers who are small on screen only change their pose in every other picture, as long as that is still often enough to look smooth, or there are so many that nobody can tell. */
   private pose(dt: number) {
     this.late += dt;
-    const waits = this.small && this.late === dt && dt < 1 / 45;
+    const waits = this.small && this.late === dt && dt < (crowd.count > CROWDED ? 1 / 45 : 1 / 90);
     if (this.look.bar) for (const b of this.skin?.skeleton.bones ?? []) b.matrixAutoUpdate = !waits;
     if (waits) return;
+    for (const half of HALVES) this.change[half]?.before();
     this.mixer.update(this.late);
+    for (const half of HALVES) this.change[half]?.after(this.late);
     this.late = 0;
     this.flag?.hang();
   }

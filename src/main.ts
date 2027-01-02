@@ -550,14 +550,18 @@ addEventListener('resize', () => { if (started || loading) view?.resize(); else 
 
 // ---------------------------------------------------------------- loop
 
+/** The host's next step isn't here yet. Until it is everyone stays where they are, or they would jump back and walk the last step again. */
+let waits = false;
 function tick() {
+  waits = false;
   if (session?.kind === 'host') {
     session.room.tick(queue.splice(0));
     afterStep();
   } else if (session?.kind === 'guest') {
     const { room } = session;
     room.send(queue.splice(0));
-    room.advance(() => { state = room.match!.state; afterStep(); });
+    waits = true;
+    room.advance(() => { waits = false; state = room.match!.state; afterStep(); });
   } else {
     const skill = session?.skill ?? 'easy';
     const bots = state.players.filter((p) => p.id !== ME).flatMap((p) => botCommands(state, p.id, skill));
@@ -690,7 +694,7 @@ if (byHand) {
       return;
     }
     view.patient = false;
-    draw(Math.min(1, owed / DT), dt);
+    draw(waits ? 1 : Math.min(1, owed / DT), dt);
   };
   requestAnimationFrame(frame);
   // The menu is on the screen before anything is asked of the graphics card.

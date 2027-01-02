@@ -28,7 +28,7 @@ import { Magic, glass, meteorModel } from './magic';
 import { Marks } from './marks';
 import type { TeamSight } from './sight';
 import { FLIGHT, Knacks, MISSILES, THUDS, type Breath, type Missile } from './knacks';
-import { FALL_SECONDS, isGuard, type Holder, type Troop3D } from './troops';
+import { crowd, FALL_SECONDS, isGuard, type Holder, type Troop3D } from './troops';
 import type { Around } from './extras';
 import { SUN, type Terrain } from './terrain';
 import { Smooth } from './smooth';
@@ -1182,8 +1182,10 @@ export class SceneView {
       d.troop?.simplify(this.borrowed ? (this.frames % 3) as 0 | 1 | 2 : high > near ? 0 : high > middle ? 1 : 2);
     };
     for (const f of this.fallen) simplify(f.d);
+    crowd.count = this.fallen.length;
     for (const d of this.units.values()) {
       if (!d.root.visible || !near(d)) continue;
+      crowd.count++;
       simplify(d);
       if (!d.ghost) d.troop?.enlist(this.army);
       if (!d.ghost) for (const m of d.parts) this.crowd.add(m);
