@@ -75,7 +75,7 @@ export function shopModel(team: Team): THREE.Group {
     k.put(box(0.3, 0.4, 0.3, 0.05), 'light', [x * 2.9, 3.4, 1.6]);
     for (const y of [3.17, 3.63]) k.put(box(0.38, 0.1, 0.38, 0.03), 'metal', [x * 2.9, y, 1.6]);
   }
-  root.add(softMesh(k.join(`b-shop-${team}`)));
+  root.add(softMesh(k.join()));
   const at = shopOf(team);
   root.position.set(at.x, 0.07, at.z);
   root.rotation.y = LOOKS[team];

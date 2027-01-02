@@ -1,6 +1,5 @@
 // How wardens end who do more than fall: dragged under, blown away, shattered, dissolved or taken into the sky. What is left behind falls as loose pieces.
 import * as THREE from 'three';
-import { alsoPainted } from './handpaint';
 import { jungleFrom } from '../sim/map';
 import { batModel } from './blood';
 import { rift } from './captain';
@@ -257,7 +256,6 @@ class Rubble {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(spots, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(maps, 2));
-    alsoPainted(skin.geometry, geo, which);
     geo.setAttribute('place', new THREE.BufferAttribute(places, 3));
     geo.setAttribute('skinIndex', new THREE.BufferAttribute(owners, 4));
     geo.setAttribute('skinWeight', new THREE.BufferAttribute(weights, 4, true));

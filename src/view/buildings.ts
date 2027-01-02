@@ -100,6 +100,21 @@ function pane(k: Kit, w: number, h: number) {
   k.put(slab(shape(1), 0.2, 0.02), 'light', [0, 0, 0.05]);
 }
 
+/** A pointed roof like the spearmen's hats: a rim of steel, cloth in the color of the team, and something at the top. */
+function hat(k: Kit, r: number, h: number, seg = 14) {
+  k.put(round([[r * 1.12, 0], [r * 1.16, 0.12], [r * 1.02, 0.3], [r * 0.7, 0.32]], seg), 'metal');
+  const rows: P2[] = [[r * 1.02, 0.24], [r * 0.7, h * 0.3], [r * 0.38, h * 0.62], [0.12, h * 0.98]];
+  k.put(round(rows, seg), 'team');
+  k.put(round([[r * 0.76, 0], [r * 0.79, h * 0.03], [r * 0.7, h * 0.09], [r * 0.6, h * 0.09]], seg), 'trim', [0, h * 0.28, 0]);
+  if (k.evil) {
+    spike(k, 0, h * 0.9, 0, 0.24, h * 0.34, 'metalL');
+    both((s) => horn(k, s, s * r * 0.8, 0.28, 0, r * 0.62));
+  } else {
+    k.put(round([[0.24, 0], [0.15, 0.24]], 8), 'metal', [0, h * 0.9, 0]);
+    knob(k, 0, h * 0.98 + 0.28, 0, Math.max(0.24, r * 0.17));
+  }
+}
+
 /** The footmen's helmet as a roof, or that of the dreadsworn with its horns. */
 function helmet(k: Kit, r: number) {
   const dome: P2[] = [[r, 0], [r * 1.0, r * 0.3], [r * 0.88, r * 0.62], [r * 0.6, r * 0.9], [r * 0.24, r * 1.04], [0, r * 1.07]];
@@ -203,192 +218,63 @@ function skull(k: Kit, size: number) {
   }, size);
 }
 
-// ---------------------------------------------------------------- Towers, a cathedral and a summoning pit
-
-/** A tall pointed roof of slates on a ledge of stone, without a brim. */
-function spire(k: Kit, r: number, h: number, seg = 8, cross = false) {
-  k.put(round([[r * 1.02, 0], [r * 1.14, 0.1], [r * 1.14, 0.24], [r * 0.96, 0.3]], seg), 'stoneL');
-  k.put(round([[r * 1.06, 0.22], [r * 0.8, h * 0.17], [r * 0.52, h * 0.44], [r * 0.25, h * 0.73], [0.05, h]], seg), 'team');
-  k.put(round([[r * 0.2, 0], [r * 0.25, 0.09], [r * 0.15, 0.2]], seg), 'trim', [0, h * 0.8, 0]);
-  if (!cross) { k.put(round([[0.07, 0], [0.05, 0.7]], 6), 'trim', [0, h - 0.1, 0]); knob(k, 0, h + 0.12, 0, 0.17); return; }
-  k.put(box(0.13, 1.05, 0.13, 0.03), 'trim', [0, h + 0.4, 0]);
-  k.put(box(0.62, 0.13, 0.13, 0.03), 'trim', [0, h + 0.55, 0]);
-}
-/** A narrow window with a pointed arch and a bar down its middle. */
-function lancet(k: Kit, w: number, h: number) {
-  const arch = (x: number, y: number): P2[] => [[-x, -y * 0.5], [x, -y * 0.5], [x, y * 0.16], [x * 0.66, y * 0.36], [0, y * 0.5], [-x * 0.66, y * 0.36], [-x, y * 0.16]];
-  k.put(slab(arch(w * 0.5 + 0.13, h + 0.28), 0.2, 0.05), 'stoneL');
-  k.put(slab(arch(w * 0.5, h), 0.2, 0.02), 'light', [0, 0, 0.05]);
-  k.put(box(0.06, h * 0.86, 0.1, 0.01), 'stoneD', [0, -h * 0.05, 0.13]);
-  k.put(box(w, 0.06, 0.1, 0.01), 'stoneD', [0, h * 0.08, 0.13]);
-}
-/** A little pointed stone on a post. */
-const pinnacle = (k: Kit, x: number, y: number, z: number, s = 1) => {
-  k.put(box(0.42 * s, 0.9 * s, 0.42 * s, 0.05), 'stone', [x, y + 0.45 * s, z]);
-  k.put(round([[0.34 * s, 0], [0.1 * s, 0.75 * s], [0, 1.1 * s]], 4), 'stoneL', [x, y + 0.88 * s, z]);
-};
-/** A curved fang of rock that leans over what is inside. It stands at z 0 and bends towards the back. */
-const fang = (k: Kit, h: number, lean: number, r: number, paint: PaintName) =>
-  k.put(tube([[0, -0.1, 0], [0, h * 0.34, r * 0.75], [0, h * 0.7, r * 0.2], [0, h, -lean]], [r, r * 0.82, r * 0.5, 0.02], 7), paint);
-
-function cathedral(k: Kit) {
-  plinth(k, 6.3, 0.5, 20, true);
-  for (let i = 0; i < 3; i++) k.put(box(3.9 - i * 0.45, 0.26, 0.9, 0.06), i % 2 ? 'stone' : 'stoneL', [0, 0.13 + i * 0.2, 6.3 - i * 0.42]);
-  // The nave from the front to the back, and the two arms across it.
-  k.put(box(3.5, 4.6, 8.2, 0.1), 'stone', [0, 2.7, 0.2]);
-  k.at(0, 0, 0.1, 0, () => gable(k, 2.1, 2.7, 4.75, 8.3));
-  k.put(slab([[-1.75, 0], [1.75, 0], [0, 2.4]], 8.0, 0.05), 'stone', [0, 4.95, 0.2]);
-  k.at(0, 0, -0.9, Math.PI / 2, () => {
-    k.put(box(2.9, 4.4, 8.6, 0.1), 'stone', [0, 2.6, 0]);
-    k.put(slab([[-1.45, 0], [1.45, 0], [0, 2.1]], 8.4, 0.05), 'stone', [0, 4.75, 0]);
-    gable(k, 1.8, 2.3, 4.55, 8.5);
-    both((e) => k.at(0, 0, e * 4.32, e > 0 ? 0 : Math.PI, () => { k.at(0, 3.5, 0, 0, () => lancet(k, 0.72, 2.3)); both((s) => { k.put(box(0.5, 4.7, 0.5, 0.08), 'stoneL', [s * 1.45, 2.6, -0.05]); pinnacle(k, s * 1.45, 4.9, -0.05); }); }));
-  });
-  // The rounded end behind the altar.
-  k.put(round([[1.8, 0.4], [1.72, 0.9], [1.72, 4.3], [1.9, 4.5]], 10), 'stone', [0, 0, -3.9]);
-  k.put(round([[1.98, 0], [1.1, 1.3], [0.06, 2.3]], 10), 'team', [0, 4.5, -3.9]);
-  for (const t of [Math.PI - 0.8, Math.PI, Math.PI + 0.8]) { k.at(Math.sin(t) * 1.72, 2.8, -3.9 + Math.cos(t) * 1.72, t, () => lancet(k, 0.5, 1.8)); }
-  // Side windows, and buttresses that lean against the walls.
-  both((s) => {
-    for (const z of [1.35, 2.75]) {
-      k.at(s * 1.76, 3.1, z - 0.7, s * Math.PI / 2, () => lancet(k, 0.5, 2));
-      k.put(box(0.55, 3.0, 0.5, 0.08, 0.86), 'stoneL', [s * 3.0, 1.95, z]);
-      pinnacle(k, s * 3.0, 3.35, z, 0.8);
-      k.put(tube([[s * 2.95, 3.1, z], [s * 2.5, 3.95, z], [s * 1.75, 4.35, z]], [0.2, 0.18, 0.2], 6), 'stoneL');
-    }
-  });
-  // The front: a deep door under a round window, between two bell towers.
-  k.put(box(2.6, 6.2, 0.7, 0.1), 'stone', [0, 3.5, 4.35]);
-  k.put(slab([[-1.35, 0], [1.35, 0], [0, 1.9]], 0.7, 0.08), 'stoneL', [0, 6.55, 4.35]);
-  k.at(0, 0.55, 4.72, 0, () => door(k, 1.25, 2.3));
-  k.put(slab([[-1.15, 0], [1.15, 0], [0, 1.25]], 0.42, 0.08), 'stoneL', [0, 2.95, 4.8]);
-  k.at(0, 5.3, 4.68, 0, () => {
-    k.put(round([[1.02, 0], [1.02, 0.14], [0.86, 0.2]], 16), 'stoneL', [0, 0, 0], [Math.PI / 2, 0, 0]);
-    k.put(round([[0.84, 0], [0.84, 0.22]], 16), 'rune', [0, 0, 0], [Math.PI / 2, 0, 0]);
-    for (let i = 0; i < 4; i++) k.put(box(1.66, 0.09, 0.1, 0.02), 'stoneL', [0, 0, 0.24], [0, 0, (i * Math.PI) / 4]);
-    k.put(round([[0.3, 0], [0.3, 0.1], [0.2, 0.14]], 10), 'trim', [0, 0, 0.2], [Math.PI / 2, 0, 0]);
-  });
-  k.put(box(0.13, 0.9, 0.13, 0.03), 'trim', [0, 8.75, 4.35]);
-  k.put(box(0.54, 0.13, 0.13, 0.03), 'trim', [0, 8.9, 4.35]);
-  both((s) => k.at(s * 2.2, 0, 4.0, 0, () => {
-    k.put(box(1.85, 1.1, 1.85, 0.1), 'stoneD', [0, 0.95, 0]);
-    k.put(box(1.66, 6.6, 1.66, 0.1), 'stone', [0, 4.0, 0]);
-    for (const y of [3.6, 6.0]) k.put(box(1.84, 0.22, 1.84, 0.06), 'stoneL', [0, y, 0]);
-    both((e) => both((f) => { k.put(box(0.34, 7.0, 0.34, 0.06), 'stoneL', [e * 0.8, 4.0, f * 0.8]); pinnacle(k, e * 0.8, 7.45, f * 0.8, 0.62); }));
-    k.at(0, 2.5, 0.84, 0, () => lancet(k, 0.42, 1.4));
-    around(4, 0, (a) => k.at(Math.sin(a) * 0.84, 6.9, Math.cos(a) * 0.84, a, () => { k.put(slab([[-0.3, -0.5], [0.3, -0.5], [0.3, 0.2], [0, 0.55], [-0.3, 0.2]], 0.12, 0.02), 'black'); }));
-    k.at(0, 4.7, 0.84, 0, () => lancet(k, 0.42, 1.5));
-    k.at(0, 7.3, 0, 0, () => spire(k, 0.98, 4.1, 8, true));
-  }));
-  // The slender spire where the arms meet.
-  k.put(round([[1.05, 6.2], [1.0, 7.9], [1.1, 8.0]], 8), 'stone', [0, 0, -0.9]);
-  around(4, Math.PI / 4, (a) => k.at(Math.sin(a) * 0.98, 7.35, -0.9 + Math.cos(a) * 0.98, a, () => lancet(k, 0.3, 0.8)));
-  k.at(0, 7.9, -0.9, 0, () => spire(k, 1.08, 3.7, 8, true));
-}
-
-function summoningPit(k: Kit) {
-  // A ring of steps that go down to the circle. Nothing can be dug into the board, so the rim is built up around it.
-  k.put(round([[6.35, 0], [6.1, 0.9], [5.75, 1.5], [5.0, 1.5], [5.0, 1.0], [4.35, 1.0], [4.35, 0.55], [3.75, 0.55], [3.75, 0.16], [0, 0.16]], 24), 'stoneD');
-  around(22, 0.14, (a, i) => {
-    if (Math.cos(a) > 0.95) return;
-    k.put(box(1.45, i % 3 ? 0.62 : 0.85, 0.95, 0.12), i % 3 ? 'stone' : 'stoneL', [Math.sin(a) * 5.55, 1.55, Math.cos(a) * 5.55], [(i % 2 - 0.5) * 0.08, a, (i % 3 - 1) * 0.06]);
-    k.put(box(1.5, 0.75, 0.6, 0.12), i % 2 ? 'stone' : 'stoneD', [Math.sin(a + 0.1) * 6.15, 0.42, Math.cos(a + 0.1) * 6.15], [0, a + 0.1, 0]);
-  });
-  // The circle: two glowing rings, a star and signs, on black ground.
-  k.put(round([[3.72, 0], [3.72, 0.06]], 24), 'black', [0, 0.16, 0]);
-  const ring = (r: number, w: number, n: number) => around(n, 0, (a) => k.put(box(TAU * r / n + 0.03, 0.08, w, 0.01), 'rune', [Math.sin(a) * r, 0.25, Math.cos(a) * r], [0, a, 0]));
-  ring(3.45, 0.2, 24); ring(2.55, 0.14, 20);
-  for (let i = 0; i < 5; i++) { const a = (i / 5) * TAU + Math.PI; const d = 2.55 * Math.cos(Math.PI / 5 * 2); k.put(box(2.55 * 2 * Math.sin(Math.PI / 5 * 2), 0.07, 0.15, 0.01), 'rune', [Math.sin(a) * d, 0.25, Math.cos(a) * d], [0, a, 0]); }
-  around(10, 0.3, (a, i) => k.put(slab(i % 2 ? [[0, 0.28], [0.2, -0.2], [-0.2, -0.2]] : [[0, 0.3], [0.16, 0], [0, -0.3], [-0.16, 0]], 0.06, 0.01), 'rune', [Math.sin(a) * 3.0, 0.25, Math.cos(a) * 3.0], [-Math.PI / 2, 0, a]));
-  // What comes through: a horned thing of bones that climbs out of a pool of light, with flames around it.
-  k.put(round([[2.0, 0], [1.9, 0.14], [0, 0.2]], 18), 'rune', [0, 0.18, 0]);
-  around(9, 0.2, (a, i) => { const h = 1.1 + (i % 3) * 0.55; k.put(tube([[Math.sin(a) * 1.75, 0.2, Math.cos(a) * 1.75], [Math.sin(a + 0.22) * 1.85, h * 0.5, Math.cos(a + 0.22) * 1.85], [Math.sin(a + 0.1) * 1.6, h, Math.cos(a + 0.1) * 1.6]], [0.26, 0.2, 0.01], 5), 'fire'); });
-  k.put(tube([[0, 0.2, -0.5], [0, 1.8, -0.55], [0, 3.3, -0.25], [0, 4.3, 0.1]], [0.3, 0.27, 0.24, 0.2], 7), 'bone');
-  for (let i = 0; i < 4; i++) { const w = 0.95 + Math.sin((i + 1) * 0.8) * 0.3, y = 1.45 + i * 0.5; both((s) => k.put(tube([[0, y + 0.1, -0.45 + i * 0.06], [s * w, y + 0.12, -0.15], [s * w * 0.9, y - 0.12, 0.55], [s * 0.16, y - 0.2, 0.75]], [0.13, 0.14, 0.12, 0.05], 5), 'bone')); }
-  both((s) => {
-    k.put(tube([[s * 0.2, 3.55, -0.2], [s * 1.3, 3.75, -0.1], [s * 2.15, 2.6, 0.55], [s * 2.5, 1.0, 1.35]], [0.24, 0.27, 0.19, 0.2], 7), 'bone');
-    k.put(lump(0.3, 0.26, 0.3), 'bone', [s * 1.3, 3.75, -0.1]);
-    k.put(box(0.66, 0.3, 0.6, 0.1), 'bone', [s * 2.55, 0.82, 1.5], [0.25, s * 0.5, 0]);
-    for (let f = -1; f < 2; f++) k.put(tube([[s * 2.55 + f * 0.24, 0.85, 1.65], [s * 2.68 + f * 0.34, 0.85, 2.1], [s * 2.74 + f * 0.38, 0.28, 2.42]], [0.14, 0.11, 0.01], 5), 'bone');
-  });
-  k.at(0, 4.75, 0.5, 0, () => skull(k, 1.5));
-  both((s) => k.put(ball(0.17, 0.17, 0.1, 7), 'fire', [s * 0.36, 4.66, 1.32]));
-  // Fangs of rock bend over it all around, and chains hold what is in the middle.
-  around(6, TAU / 12, (a, i) => {
-    const front = Math.cos(a) > 0.5;
-    k.at(0, 0, 0, a, () => k.at(0, 0.9, 5.35, 0, () => {
-      fang(k, front ? 3.1 : 8.4 + (i % 2) * 0.9, front ? 0.6 : 2.5, front ? 0.75 : 0.95, 'stoneL');
-      if (!front) for (const [y, z] of [[1.9, 1.1], [3.4, 0.85]] as P2[]) k.put(round([[0.3, 0], [0, 1.15]], 5), 'bone', [0, y, z * 0.55], [1.0, 0, 0]);
-      k.put(round([[0.9, 0], [0.95, 0.1], [0.95, 0.36], [0.86, 0.44]], 9), 'metal', [0, 1.5, 0.42]);
-      k.put(slab([[0, 0.5], [0.24, 0], [0, -0.5], [-0.24, 0]], 0.18, 0.04), 'rune', [0, 0.85, 1.1], [-0.2, 0, 0]);
-    }));
-    if (front) return;
-    const [x, z] = [Math.sin(a), Math.cos(a)];
-    for (let n = 0; n < 9; n++) { const t = (n + 0.5) / 9, r = 4.95 - t * 4.1; k.put(box(0.3, 0.13, 0.52, 0.04), 'metalD', [x * r, 5.2 - Math.sin(t * Math.PI) * 0.75 - t * 1.5, z * r], [0, a, n % 2 ? 0.8 : -0.8]); }
-  });
-  // The way in: steps between two tusks, with fires beside them.
-  for (let i = 0; i < 4; i++) k.put(box(2.5 - i * 0.14, 0.34, 0.66, 0.07), i % 2 ? 'stone' : 'stoneL', [0, 0.2 + i * 0.36, 6.7 - i * 0.42]);
-  both((s) => {
-    k.put(tube([[s * 1.65, 0.4, 5.9], [s * 2.1, 2.4, 6.0], [s * 1.5, 4.3, 5.95], [s * 0.35, 5.0, 5.9]], [0.46, 0.4, 0.26, 0.02], 8), 'bone');
-    k.put(round([[0.55, 0], [0.58, 0.1], [0.56, 0.4], [0.48, 0.46]], 9), 'metal', [s * 1.72, 0.7, 5.92]);
-    brazier(k, s * 2.75, 6.25, 1.5, 0.75);
-  });
-}
-
-/** Where archers stand: a ledge on stone brackets with teeth around it. */
-function battlement(k: Kit, r: number, y: number, n: number) {
-  around(n, 0, (a) => k.put(box(0.3, 0.75, 0.55, 0.07), 'stoneL', [Math.sin(a) * (r - 0.3), y - 0.3, Math.cos(a) * (r - 0.3)], [0.32, a, 0]));
-  k.put(round([[r - 0.1, 0], [r + 0.06, 0.1], [r + 0.06, 0.55], [r - 0.3, 0.55], [r - 0.3, 0.3], [0, 0.3]], n * 2), 'stone', [0, y, 0]);
-  around(n, 0, (a) => k.put(box(TAU * r / n * 0.58, 0.72, 0.38, 0.07), 'stoneL', [Math.sin(a) * (r - 0.12), y + 0.85, Math.cos(a) * (r - 0.12)], [0, a, 0]));
-}
-function watchtower(k: Kit) {
-  plinth(k, 2.6, 0.6);
-  const r = (y: number) => 1.98 - y * 0.085;
-  if (k.evil) {
-    // A dark watchtower with a jagged ledge, fires on it, and a crooked roof over a narrow turret.
-    k.put(round([[2.25, 0.4], [1.95, 1.1], [1.5, 4.6], [1.4, 7.2]], 7), 'stone');
-    stones(k, [[0.6, 1.6], [-0.9, 2.2], [1.4, 2.9], [-1.5, 3.6], [2.3, 2.4], [-2.4, 4.3], [3, 3.4], [0.9, 4.4]], (y) => 1.95 - y * 0.1);
-    around(4, Math.PI / 4, (a) => k.at(0, 0, 0, a, () => {
-      k.put(tube([[0, 0.4, 2.35], [0, 2.4, 2.05], [0, 5.0, 1.62], [0, 7.0, 1.85]], [0.4, 0.3, 0.22, 0.1], 6), 'metalD');
-      for (const y of [2.6, 4.5]) k.put(round([[0.2, 0], [0, 0.8]], 5), 'bone', [0, y, 2.15 - y * 0.1], [1.0, 0, 0]);
-    }));
-    k.put(round([[1.3, 6.6], [2.0, 7.3], [2.1, 7.45], [2.1, 7.9], [1.8, 7.9], [1.8, 7.6], [0, 7.6]], 14), 'stone');
-    around(7, Math.PI / 7, (a, i) => {
-      k.put(box(0.95, 0.75, 0.42, 0.08, 0.8), 'stoneL', [Math.sin(a) * 1.96, 8.15, Math.cos(a) * 1.96], [0, a, (i % 2 - 0.5) * 0.12]);
-      k.at(0, 0, 0, a, () => k.put(tube([[0, 7.75, 1.95], [0, 8.6, 2.3], [0, 9.3 + (i % 2) * 0.35, 2.2]], [0.24, 0.18, 0.01], 6), 'metalD'));
-    });
-    both((s) => { k.put(round([[0.1, 0], [0.36, 0.35], [0.3, 0.36]], 7), 'metal', [s * 1.35, 8.0, 0.85]); fire(k, s * 1.35, 8.3, 0.85, 0.5); });
-    k.put(round([[1.08, 7.5], [0.92, 9.9], [1.1, 10.1]], 7), 'stone');
-    around(4, 0, (a) => k.at(Math.sin(a) * 0.98, 9.0, Math.cos(a) * 0.98, a, () => k.put(slab([[-0.17, -0.55], [0.17, -0.55], [0.17, 0.25], [0, 0.6], [-0.17, 0.25]], 0.16, 0.02), 'light')));
-    k.put(round([[1.12, 0], [1.32, 0.12], [1.3, 0.3], [1.0, 0.36]], 7), 'metalD', [0, 9.95, 0]);
-    k.put(tube([[0, 10.15, 0], [0.02, 11.2, 0], [0.16, 12.3, -0.05], [0.5, 13.5, -0.1]], [1.2, 0.74, 0.36, 0.02], 8), 'team');
-    around(7, 0, (a) => k.put(round([[0.13, 0], [0, 0.62]], 5), 'bone', [Math.sin(a) * 1.18, 10.05, Math.cos(a) * 1.18], [Math.cos(a) * 1.05, 0, -Math.sin(a) * 1.05]));
-    around(7, 0, (a, i) => k.at(Math.sin(a) * 1.36, 5.9 - (i % 2) * 0.5, Math.cos(a) * 1.36, a, () => k.put(slab([[-0.13, -0.5], [0.13, -0.5], [0.13, 0.3], [0, 0.6], [-0.13, 0.3]], 0.2, 0.02), i % 2 ? 'black' : 'light')));
-    k.at(0, 4.95, 1.66, 0, () => banner(k, 1.15, 2.2, 'skull'));
-    k.at(0, 0.5, 1.8, 0, () => door(k, 0.9, 1.5));
-    return;
-  }
-  k.put(round([[2.2, 0.4], [1.95, 1.0], [r(4), 4.0], [r(7), 7.3]], 12), 'stone');
-  stones(k, [[0.6, 1.5], [-0.7, 2.1], [1.3, 2.6], [-1.4, 3.2], [0.95, 3.9], [2.2, 2.2], [-2.3, 4.2], [1.7, 4.6], [-1.0, 5.2], [3, 3.2]], r);
-  k.put(round([[r(4.4) + 0.02, 0], [r(4.4) + 0.14, 0.08], [r(4.4) + 0.12, 0.28], [r(4.7), 0.34]], 12), 'stoneL', [0, 4.9, 0]);
-  battlement(k, 1.98, 7.2, 10);
-  // A turret behind the ledge, with a steep roof of slates.
-  k.put(round([[1.12, 7.4], [1.06, 9.6], [1.16, 9.75]], 10), 'stone');
-  around(4, 0, (a) => k.at(Math.sin(a) * 1.07, 8.85, Math.cos(a) * 1.07, a, () => lancet(k, 0.36, 0.95)));
-  k.at(0, 9.6, 0, 0, () => spire(k, 1.24, 3.3, 10));
-  k.at(0, 6.35, 1.56, 0, () => banner(k, 1.15, 2.4));
-  both((s) => k.at(Math.sin(s * 1.15) * r(6.1), 6.1, Math.cos(1.15) * r(6.1), s * 1.15, () => k.put(slab([[-0.11, -0.5], [0.11, -0.5], [0.11, 0.5], [-0.11, 0.5]], 0.14, 0.02), 'black')));
-  k.at(0, 0.5, 1.72, 0, () => door(k, 0.9, 1.5));
-}
-
 // ---------------------------------------------------------------- the buildings
 
 type Build = (k: Kit, holds: Resource | null) => void;
 
 const LOOKS: Record<BuildingKind, { high: number; build: Build }> = {
-  keep: { high: 18.5, build(k) { if (k.evil) summoningPit(k); else cathedral(k); } },
+  keep: { high: 17, build(k) {
+    plinth(k, 6, 0.8, 20, true);
+    // Steps up to the gate.
+    for (let i = 0; i < 3; i++) k.put(box(3.4 - i * 0.3, 0.32, 0.8, 0.08), i % 2 ? 'stone' : 'stoneL', [0, 0.16 + i * 0.26, 6.1 - i * 0.5]);
+    const spot = 3.75;
+    // Walls between four corner towers.
+    around(4, 0, (a, i) => k.at(0, 0, 0, a, () => {
+      k.put(box(spot * 2 - 1, 3.2, 1.0, 0.12), 'stone', [0, 2.2, spot]);
+      k.put(box(spot * 2 - 1, 0.32, 1.3, 0.1), 'stoneL', [0, 3.7, spot]);
+      for (const x of [-2.1, -1.05, 0, 1.05, 2.1]) if (k.evil) spike(k, x, 3.8, spot + 0.3, 0.32, x ? 1.0 : 1.3, x ? 'metalD' : 'metal'); else k.put(box(0.68, 0.72, 0.5, 0.1), 'stoneL', [x, 4.15, spot + 0.32]);
+      if (i) { k.at(0, 3.4, spot + 0.6, 0, () => banner(k, 1.3, 2)); }
+    }));
+    // The gate, in a tower of its own.
+    k.put(box(3.1, 4.3, 1.7, 0.16, 0.94), 'stone', [0, 2.5, spot + 0.35]);
+    k.put(box(3.3, 0.36, 1.9, 0.1), 'stoneL', [0, 4.75, spot + 0.35]);
+    if (k.evil) for (const x of [-1.2, 0, 1.2]) spike(k, x, 4.9, spot + 0.9, 0.3, 1.1); else for (const x of [-1.25, 0, 1.25]) k.put(box(0.66, 0.66, 0.5, 0.1), 'stoneL', [x, 5.2, spot + 0.95]);
+    k.at(0, 0.8, spot + 1.15, 0, () => door(k, 1.6, 2.5));
+    k.at(0, 4.15, spot + 1.4, 0, () => k.evil ? k.at(0, 0, 0.1, 0, () => skull(k, 0.62)) : shield(k, 0.55));
+    both((s) => k.evil ? brazier(k, s * 2.25, 5.35, 2, 0.8) : k.at(s * 2.35, 3.5, spot + 0.68, 0, () => banner(k, 0.95, 1.9)));
+    around(4, Math.PI / 4, (a) => k.at(Math.sin(a) * spot * 1.32, 0, Math.cos(a) * spot * 1.32, 0, () => {
+      k.put(round([[1.22, 0.3], [1.02, 1.1], [0.98, 4.5], [1.22, 4.9], [1.22, 5.3]], 12), 'stone');
+      stones(k, [[0.4, 1.7], [-0.5, 2.6], [0.9, 3.4], [-1.1, 1.9], [0.1, 3.9]], () => 0.96, 0.6, 0.36);
+      k.put(round([[1.27, 0], [1.29, 0.1], [1.2, 0.2]], 12), 'trim', [0, 4.95, 0]);
+      k.at(0, 5.2, 0, 0, () => hat(k, 1.22, k.evil ? 2.5 : 2.2, 12));
+    }));
+    // The great tower in the middle, under a helmet.
+    k.put(round([[3.0, 0.6], [2.75, 1.6], [2.5, 6.1], [2.75, 6.6], [2.75, 7.1]], 18), 'stone');
+    k.put(round([[2.82, 0], [2.86, 0.14], [2.76, 0.28]], 18), 'trim', [0, 6.55, 0]);
+    stones(k, [[0.75, 4.8], [-0.75, 5.0], [1.5, 5.4], [-1.6, 4.6], [2.4, 5.1], [-2.5, 5.3], [0.35, 4.1], [-0.3, 4.3]], (y) => 2.78 - y * 0.05);
+    both((s) => k.at(s * 0.95, k.evil ? 5.75 : 5.6, k.evil ? 2.42 : 2.38, s * 0.38, () => pane(k, k.evil ? 0.9 : 0.55, k.evil ? 0.6 : 1.1)));
+    k.at(0, 7.05, 0, 0, () => helmet(k, 2.45));
+  } },
 
-  tower: { high: 14, build(k) { watchtower(k); } },
+  tower: { high: 12.4, build(k) {
+    plinth(k, 2.6, 0.6);
+    const r = (y: number) => 2.02 - y * 0.085;
+    k.put(round([[2.2, 0.4], [1.95, 1], [r(6), 6], [2.0, 6.75], [2.0, 7.2], [1.6, 7.2]], 14), 'stone');
+    stones(k, [[0.6, 1.5], [-0.7, 2.1], [0.15, 1.9], [1.3, 2.6], [-1.4, 3.2], [0.85, 3.7], [-0.5, 3.0], [2.2, 2.2], [-2.3, 4.2], [1.7, 4.6], [-1.0, 4.8], [3, 3.2]], r);
+    k.put(round([[1.62, 0], [1.67, 0.08], [1.67, 0.36], [1.6, 0.44]], 14), 'metal', [0, 5.55, 0]);
+    k.put(round([[2.05, 0], [2.08, 0.1], [2.0, 0.2]], 14), 'trim', [0, 6.8, 0]);
+    around(8, 0, (a, i) => {
+      const [x, z] = [Math.sin(a), Math.cos(a)];
+      if (k.evil) k.put(round([[0.34, 0], [0.24, 0.6], [0, i % 2 ? 1.1 : 1.6]], 7), i % 2 ? 'metal' : 'bone', [x * 1.78, 7.05, z * 1.78], [z * 0.24, 0, -x * 0.24]);
+      else k.put(box(0.82, 0.82, 0.44, 0.1), 'stoneL', [x * 1.76, 7.52, z * 1.76], [0, a, 0]);
+    });
+    // Where the shots come from: a small lit room below the roof.
+    k.put(round([[1.16, 7.1], [1.08, 8.6]], 12), k.evil ? 'metalD' : 'plaster');
+    around(4, 0, (a) => k.at(Math.sin(a) * 1.06, 8.02, Math.cos(a) * 1.06, a, () => pane(k, 0.5, 0.7)));
+    k.at(0, 8.5, 0, 0, () => hat(k, 1.5, k.evil ? 2.4 : 2.1));
+    k.at(0, 5.7, 1.74, 0, () => banner(k, 1.3, 2.5));
+    k.at(0, 0.5, 1.72, 0, () => door(k, 0.9, 1.5));
+  } },
 
   wizard: { high: 14.6, build(k) {
     plinth(k, 3, 0.7, 14);
@@ -717,9 +603,8 @@ export function buildingShape(kind: BuildingKind, side: Building['team'], holds:
     const k = new Kit(side);
     LOOKS[kind].build(k, holds);
     if (level && (kind === 'tower' || kind === 'wizard')) fitted(k, kind, level);
-    const name = `b-${kind}-${side}${kind === 'supplies' ? `-${holds}` : ''}${level ? `-${level}` : ''}`;
-    g = k.join(name);
-    if (kind === 'keep' && !g.userData.byHand) g.scale(BUILDINGS.keep.radius / 6, BUILDINGS.keep.radius / 6, BUILDINGS.keep.radius / 6);
+    g = k.join();
+    if (kind === 'keep') g.scale(BUILDINGS.keep.radius / 6, BUILDINGS.keep.radius / 6, BUILDINGS.keep.radius / 6);
     g.userData.kept = true;
     built.set(key, g);
   }
@@ -728,7 +613,7 @@ export function buildingShape(kind: BuildingKind, side: Building['team'], holds:
 export const buildingBody = (...a: Parameters<typeof buildingShape>) => softMesh(buildingShape(...a));
 
 /** Puts all of them together ahead of time, a few with each call, so that nobody waits for one in the middle of a match. */
-export const ahead = (Object.keys(LOOKS) as BuildingKind[]).flatMap((kind) => (['good', 'evil', 'neutral'] as const).flatMap((side) =>
+const ahead = (Object.keys(LOOKS) as BuildingKind[]).flatMap((kind) => (['good', 'evil', 'neutral'] as const).flatMap((side) =>
   (kind === 'supplies' ? ['food', 'wood', 'gold'] as const : [null]).flatMap((holds) => (kind === 'tower' || kind === 'wizard' ? [0, 1, 2] : [0]).map((level) => [kind, side, holds, level] as const))))
   .filter(([kind, side, , level]) => (side !== 'neutral' || (!level && ['wizard', 'mercs', 'raiders', 'supplies', 'guardhouse'].includes(kind))));
 export function buildAhead(most: number) { for (const a of ahead.splice(0, most)) buildingShape(...a); }

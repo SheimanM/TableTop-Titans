@@ -10,23 +10,12 @@ const FOLDER = fileURLToPath(new URL('../src/assets/', import.meta.url));
 /** Those who march on the menu come first, and the large wardens last, because the page is read from front to back. */
 const FIRST = ['footman', 'dreadsworn', 'spearman', 'spearorc', 'archer', 'archorc', 'cavalry', 'cavalorc', 'goblin', 'brute'];
 
-/** Whose file it is: archer.glb and archer-good.webp are both the archer's. */
-const owner = (name: string) => name.split(/[.-]/)[0];
-
 function files(): Map<string, Buffer> {
   const all = new Map<string, Buffer>();
   for (const f of readdirSync(FOLDER)) if (f.endsWith('.glb.gz')) all.set(f.slice(0, -3), readFileSync(FOLDER + f));
   for (const [name, piece] of splitSimpler(gunzipSync(readFileSync(`${FOLDER}simpler.bin.gz`)))) all.set(`${name}.lod`, gzipSync(piece, { level: 9 }));
-  // The pictures of the ground and the scenery.
-  for (const f of readdirSync(`${FOLDER}land`)) all.set(f, gzipSync(readFileSync(`${FOLDER}land/${f}`), { level: 9 }));
-  // The hand-painted looks of everyone, and the buildings with theirs.
-  for (const f of readdirSync(`${FOLDER}painted`)) all.set(f, gzipSync(readFileSync(`${FOLDER}painted/${f}`), { level: 9 }));
-  for (const f of readdirSync(`${FOLDER}buildings`)) {
-    const data = readFileSync(`${FOLDER}buildings/${f}`);
-    all.set(f.replace(/\.gz$/, ''), f.endsWith('.gz') ? data : gzipSync(data, { level: 9 }));
-  }
-  const rank = (name: string) => { const i = FIRST.indexOf(owner(name)); return i < 0 ? FIRST.length : i; };
-  const whole = (name: string) => all.get(`${owner(name)}.glb`)?.length ?? 0;
+  const rank = (name: string) => { const i = FIRST.indexOf(name.split('.')[0]); return i < 0 ? FIRST.length : i; };
+  const whole = (name: string) => all.get(`${name.split('.')[0]}.glb`)!.length;
   return new Map([...all].sort(([a], [b]) => rank(a) - rank(b) || whole(a) - whole(b) || a.localeCompare(b)));
 }
 
@@ -42,7 +31,7 @@ interface Options {
 }
 
 export function models({ inside, from = 'models/', brings = true, only }: Options): Plugin {
-  const wanted = () => [...files()].filter(([name]) => !only || only.includes(owner(name)));
+  const wanted = () => [...files()].filter(([name]) => !only || only.includes(name.split('.')[0]));
   const list = (at: string) => `<script type="application/json" id="models">${JSON.stringify({ from: at, files: Object.fromEntries(wanted().map(([name, data]) => [name, createHash('sha256').update(data).digest('hex').slice(0, 10)])) })}</script>`;
   return {
     name: 'models',

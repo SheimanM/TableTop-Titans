@@ -8,11 +8,8 @@ export const SIZE = HALF * 2;
 /** How many pixels the picture has along each side. */
 export const PICTURE = 2816;
 
-/** How many dots the lists of what lies where have along each side. */
-export const PLAN = 1024;
-
 /** Paved circles: where the bases, towers and plots stand. The fountains bring their own floor. */
-export const DISCS = [
+const DISCS = [
   ...Object.values(BASES).map((p) => ({ ...p, radius: 26, spokes: 24 })),
   ...TOWER_SITES.map((p) => ({ ...p, radius: 12.5, spokes: 12 })),
   ...[...GATE_SITES, ...HALFWAY_SITES].map((p) => ({ ...p, radius: 12, spokes: 12 })),
@@ -120,42 +117,6 @@ export function paintGround(size = PICTURE): Uint8ClampedArray<ArrayBuffer> {
       const k = (j * size + i) * 4;
       for (let n = 0; n < 3; n++) data[k + n] = c[n] + grain;
       data[k + 3] = 255;
-    }
-  }
-  return data;
-}
-
-/** For the hand-painted ground: what lies where, as two pictures after each other. First lane, base, water and tall grass,
- *  then how open it is, whose side it is, bare earth, and how light it is. */
-export function planGround(size = PLAN): Uint8Array<ArrayBuffer> {
-  const openAt = new Field(openness);
-  const [lane, water, base, grass] = (['lane', 'water', 'base', 'grass'] as const).map((k) => new Field(share(k)));
-  const data = new Uint8Array(size * size * 8);
-  const inner = FORT.radius * Math.cos(Math.PI / 6);
-  for (let j = 0, k = 0; j < size; j++) {
-    for (let i = 0; i < size; i++, k += 4) {
-      const x = ((i + 0.5) / size) * SIZE - HALF;
-      const z = ((j + 0.5) / size) * SIZE - HALF;
-      const wobble = Math.sin(x * 0.55 + Math.sin(z * 0.4) * 2) * 0.5 + Math.sin(z * 0.7 + x * 0.23) * 0.5;
-      const large = Math.sin(x * 0.083 + Math.sin(z * 0.061) * 2.1) * 0.5 + Math.sin(z * 0.097 + Math.sin(x * 0.047) * 1.7) * 0.5;
-      data[k] = 255 * lane.at(x, z);
-      data[k + 1] = 255 * base.at(x, z);
-      data[k + 2] = 255 * water.at(x, z);
-      data[k + 3] = 255 * grass.at(x, z);
-      const b = k + size * size * 4;
-      data[b] = 255 * Math.max(0, Math.min(1, (openAt.at(x, z) + 3) / 8));
-      data[b + 1] = 255 * smooth(-7, 7, (x - z) / Math.SQRT2 + wobble * 2);
-      // Patches worn bare along the trails, and trampled ground inside the palisades.
-      let earth = smooth(0.25, 0.95, large + wobble * 0.3) * 0.75;
-      const fort = FORTS.find((f) => Math.abs(f.x - x) < FORT.radius + 2 && Math.abs(f.z - z) < FORT.radius + 2);
-      let light = 0.5 + large * 0.12 + wobble * 0.05;
-      if (fort) {
-        const out = Math.max(...[0, 1, 2, 3, 4, 5].map((n) => (x - fort.x) * Math.cos(fort.facing + (n * Math.PI) / 3) + (z - fort.z) * Math.sin(fort.facing + (n * Math.PI) / 3)));
-        earth = Math.max(earth, smooth(inner + 0.9, inner - 1.4, out + wobble * 0.5));
-        light -= 0.2 * smooth(2, 0.5, Math.min(...fort.walls.map(([p, q]) => distToLine({ x, z }, p, q))));
-      }
-      data[b + 2] = 255 * earth;
-      data[b + 3] = 255 * light;
     }
   }
   return data;

@@ -57,7 +57,7 @@ export function fortModel(f: Fort): THREE.Group {
       for (const x of [-2.4, 0, 2.4]) k.put(box(0.4, 1.3, 0.8, 0.08), 'metal', [x, 7.0, 0]);
     });
   }
-  root.add(softMesh(k.join(`b-fort-${Math.round(f.x)}-${Math.round(f.z)}`)), cave(f, evil));
+  root.add(softMesh(k.join()), cave(f, evil));
   return root;
 }
 
@@ -92,6 +92,6 @@ function cave(f: Fort, evil: boolean): THREE.Group {
   for (const z of [-0.8, 0.8]) k.put(box(1.62, 0.96, 0.2, 0.05), 'metal', [0, 0.95, r + 1 + z]);
   for (const s of [-1, 1]) for (const z of [-0.55, 0.55]) k.put(round([[0.34, -0.09], [0.34, 0.09]], 9), 'metalD', [s * 0.75, 0.42, r + 1 + z], [0, 0, Math.PI / 2]);
   for (const [x, z] of [[-0.35, 1.5], [0.35, 2], [-0.2, 2.5], [0.3, 1.4]]) k.put(lump(0.45, 0.45, 0.45), 'nugget', [x, 1.5, r - 1 + z], [x, z, 0]);
-  g.add(softMesh(k.join(`b-cave-${evil ? 'evil' : 'neutral'}-${Math.round(f.facing * 10)}`)));
+  g.add(softMesh(k.join()));
   return g;
 }

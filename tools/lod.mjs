@@ -10,18 +10,12 @@ await S.ready;
 const root = process.argv[2];
 const soldiers = ['footman', 'dreadsworn', 'spearman', 'spearorc', 'archer', 'archorc', 'cavalry', 'cavalorc', 'ram', 'raider', 'wolfrider', 'axethrower', 'mauler', 'bogwitch', 'frostmage', 'sapper', 'hurler', 'golem', 'stalker', 'drummer', 'shieldbearer', 'drake', 'goblin', 'brute', 'worker', 'peon'];
 const names = [...soldiers, 'bram', 'brannoc', 'caelia', 'edric', 'ellewyn', 'fenra', 'grusk', 'hookmaw', 'ignara', 'isolde', 'kiru', 'lyris', 'marrow', 'morwen', 'pim', 'sythar', 'torrgar', 'vesper', 'vorgath', 'zephon'];
-if (process.argv[3]) names.splice(0, names.length, ...process.argv[3].split(','));
 const WINGED = ['caelia', 'sythar'];
 const png = (f) => PNG.sync.read(readFileSync(`${root}/src/assets/${f}.png`));
 const charts = { wardens: png('wardens'), soldiers: png('soldiers-blue') };
 const TYPES = { 5120: [Int8Array, 127], 5121: [Uint8Array, 255], 5122: [Int16Array, 32767], 5123: [Uint16Array, 65535], 5125: [Uint32Array, 1], 5126: [Float32Array, 1] };
 const WIDE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
 
-/** What nobody ever sees is left out, or it pokes through where the shape gets simpler. hidden.py finds it. */
-function shown(name, idx) {
-  let hid; try { hid = new Set(JSON.parse(readFileSync(`${process.env.HIDDEN}/${name}.json`))); } catch { return idx; }
-  return idx.filter((_, i) => !hid.has(Math.floor(i / 3)));
-}
 function read(name) {
   const b = gunzipSync(readFileSync(`${root}/src/assets/${name}.glb.gz`));
   const l = b.readUInt32LE(12);
@@ -36,7 +30,7 @@ function read(name) {
     return out;
   };
   const p = j.meshes[0].primitives[0];
-  return { pos: get(p.attributes.POSITION), nor: get(p.attributes.NORMAL), uv: get(p.attributes.TEXCOORD_0), uv1: p.attributes.TEXCOORD_1 === undefined ? (['footman', 'spearman'].includes(name) ? get(p.attributes.TEXCOORD_0) : null) : get(p.attributes.TEXCOORD_1), idx: shown(name, Uint32Array.from(get(p.indices))) };
+  return { pos: get(p.attributes.POSITION), nor: get(p.attributes.NORMAL), uv: get(p.attributes.TEXCOORD_0), idx: Uint32Array.from(get(p.indices)) };
 }
 
 const tri = (pos, a, b, c) => {
@@ -45,42 +39,7 @@ const tri = (pos, a, b, c) => {
   return n.map((x) => x / l);
 };
 
-function islands(pos, uv1, idx) {
-  const n = pos.length / 3, up = Int32Array.from({ length: n }, (_, i) => i), at = new Map();
-  const top = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
-  for (let i = 0; i < n; i++) {
-    const k = [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]].map((x) => Math.round(x * 20000)).join() + '|' + Math.round(uv1[i * 2] * 8000) + ',' + Math.round(uv1[i * 2 + 1] * 8000);
-    if (at.has(k)) up[top(i)] = top(at.get(k)); else at.set(k, i);
-  }
-  for (let t = 0; t < idx.length; t += 3) { up[top(idx[t + 1])] = top(idx[t]); up[top(idx[t + 2])] = top(idx[t]); }
-  const of = Int32Array.from({ length: n }, (_, i) => top(i));
-  return (i) => of[i];
-}
-
-/** For painted models. Where the picture is cut, both sides of the cut stay together and the cut keeps its course, so each triangle still shows its own part of the picture. */
-function whole({ pos, nor, uv1, idx }, goal, most, loose) {
-  const n = pos.length / 3, known = new Map(), to = new Uint32Array(n), kin = [], spots = [], extra = [];
-  for (let i = 0; i < n; i++) {
-    const key = [0, 1, 2].map((k) => Math.round(pos[i * 3 + k] * 20000)).join() + '|' + Math.round(uv1[i * 2] * 16000) + ',' + Math.round(uv1[i * 2 + 1] * 16000);
-    let at = known.get(key);
-    if (at === undefined) { known.set(key, (at = kin.length)); kin.push([]); spots.push(...pos.subarray(i * 3, i * 3 + 3)); extra.push(uv1[i * 2], uv1[i * 2 + 1]); }
-    kin[at].push(i); to[i] = at;
-  }
-  const [out, error] = S.simplifyWithAttributes(idx.map((i) => to[i]), Float32Array.from(spots), 3, Float32Array.from(extra), 2, [loose, loose], null, goal, most, ['Prune']);
-  const full = new Uint32Array(out.length);
-  for (let t = 0; t < out.length; t += 3) {
-    const f = tri(pos, ...[0, 1, 2].map((k) => kin[out[t + k]][0]));
-    for (let k = 0; k < 3; k++) { let top = -2; for (const i of kin[out[t + k]]) { const d = nor[i * 3] * f[0] + nor[i * 3 + 1] * f[1] + nor[i * 3 + 2] * f[2]; if (d > top) [full[t + k], top] = [i, d]; } }
-  }
-  return [full, error];
-}
-
-function simpler({ pos, nor, uv, uv1, idx }, chart, share, colored, most) {
-  if (uv1) {
-    const goal = Math.floor((idx.length / 3) * share) * 3, kept = whole({ pos, nor, uv1, idx }, goal, Math.min(most, share < 0.25 && colored ? 0.035 : most), 0.5);
-    console.log('   whole', kept[0].length / 3, 'of', goal / 3);
-    if (kept[0].length < goal * (process.env.SLACK ?? 2.5)) return kept;
-  }
+function simpler({ pos, nor, uv, idx }, chart, share, colored, most) {
   const n = pos.length / 3;
   const color = (i) => {
     const wrap = (x) => x - Math.floor(x);
@@ -106,8 +65,7 @@ function simpler({ pos, nor, uv, uv1, idx }, chart, share, colored, most) {
     : S.simplify(welded, ...args, goal, most, ['Permissive', 'Prune']);
   // Of the points in one place, take the one that faces the way the new triangle does. All three have to have the same color:
   // between two colors a triangle would show everything that lies between them on the chart.
-  // By hand painted models have many islands in their picture, and a triangle has to stay within one of them.
-  const cell = uv1 ? islands(pos, uv1, idx) : (i) => Math.floor(uv[i * 2] * 32) + 32 * Math.floor(uv[i * 2 + 1] * 4);
+  const cell = (i) => Math.floor(uv[i * 2] * 32) + 32 * Math.floor(uv[i * 2 + 1] * 4);
   const spot = (i) => [0, 1, 2].map((k) => Math.round(pos[i * 3 + k] * 20000)).join();
   const placed = new Map(), painted = new Map();
   for (let i = 0; i < n; i++) { const [a, c] = [spot(i), cell(i)]; (placed.get(a) ?? placed.set(a, []).get(a)).push(i); (painted.get(c) ?? painted.set(c, []).get(c)).push(i); }
@@ -152,7 +110,7 @@ for (const name of names) {
   const levels = [
     simpler(m, chart, warden ? (total > 10000 ? 0.36 : 0.7) : 0.42, true, 0.02),
     // Wings are hundreds of thin feathers, which fall apart with too few triangles.
-    simpler(m, chart, warden ? share(WINGED.includes(name) ? 8000 : ['bram', 'ellewyn', 'pim'].includes(name) ? 8000 : total > 10000 ? 5000 : 3000) : share(1100), true, 0.06),
+    simpler(m, chart, warden ? share(WINGED.includes(name) ? 8000 : total > 10000 ? 4000 : 3000) : share(1100), true, 0.06),
     simpler(m, chart, warden ? share(2600) : share(700), false, 0.08),
   ];
   console.log(name, total, levels.map(([l, e]) => `${l.length / 3} (${(e * 100).toFixed(1)}%)`).join('  '));

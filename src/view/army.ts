@@ -21,7 +21,7 @@ const POSE = /* glsl */`
 `;
 
 /** Makes a paint bend whoever wears it by the row of `poses` that is theirs. */
-function posed<T extends THREE.Material>(paint: T, poses: { value: THREE.DataTexture }, key = ''): T {
+function posed<T extends THREE.Material>(paint: T, poses: { value: THREE.DataTexture }): T {
   const before = paint.onBeforeCompile;
   paint.onBeforeCompile = (shader, renderer) => {
     before.call(paint, shader, renderer);
@@ -32,7 +32,7 @@ function posed<T extends THREE.Material>(paint: T, poses: { value: THREE.DataTex
       .replace('#include <skinnormal_vertex>', 'objectNormal = mat3(pose) * objectNormal;')
       .replace('#include <skinning_vertex>', 'transformed = (pose * vec4(transformed, 1.0)).xyz;');
   };
-  paint.customProgramCacheKey = () => `posed ${key} ${before}`;
+  paint.customProgramCacheKey = () => `posed ${before}`;
   return paint;
 }
 
@@ -61,7 +61,7 @@ class Rank {
     const paint = like.material as THREE.Material;
     const mine = paint.clone();
     mine.onBeforeCompile = paint.onBeforeCompile;
-    this.mesh = new THREE.Mesh(this.geo, posed(mine, this.poses, paint.customProgramCacheKey()));
+    this.mesh = new THREE.Mesh(this.geo, posed(mine, this.poses));
     this.mesh.customDepthMaterial = posed(new THREE.MeshDepthMaterial(), this.poses);
     this.mesh.castShadow = this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;

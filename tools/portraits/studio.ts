@@ -31,11 +31,7 @@ function picture(make: () => THREE.Group): string {
   for (const m of [...figure.getObjectsByProperty('isMesh', true)] as THREE.Mesh[]) {
     if (m.name === 'sack' || m.name === 'clicks') m.removeFromParent();
     // The glow of an orb has paint of another kind, which stays as it is.
-    else if (m.material instanceof THREE.MeshStandardMaterial) {
-      const { repaint } = m.material.userData;
-      m.material = new THREE.MeshStandardMaterial().copy(m.material);
-      repaint?.(m.material);
-    }
+    else if (m.material instanceof THREE.MeshStandardMaterial) m.material = new THREE.MeshStandardMaterial().copy(m.material);
   }
   // Everyone fills the picture, large or small.
   // Sparks and lights around them don't count, or they would look tiny among them.

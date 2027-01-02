@@ -3,9 +3,9 @@
 
 import * as THREE from 'three';
 import { HALF, NODES, dist, groundAt, openness, type Point } from '../sim/map';
-import { LAND, circleStones, crown, flow, groundPaint, sprite, wrap } from './land';
-import { Field, PICTURE, SIZE, hash, paintGround, planGround, smooth } from './paint';
-import type { Painted } from './painter';
+import { mat } from './models';
+import { Field, PICTURE, SIZE, hash, paintGround, smooth } from './paint';
+import { fogged } from './sight';
 
 /** The board is drawn in square tiles this wide. */
 const TILE = 50;
@@ -14,18 +14,18 @@ export const SUN = new THREE.Vector3(-45, 85, 30);
 const SHADOW_ONLY = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 
 export class Terrain {
-  /** The board from above, for the minimap and for the color of a place. */
+  /** The painted board. The minimap uses it too. */
   readonly picture: HTMLCanvasElement;
   readonly group = new THREE.Group();
   private pen: CanvasRenderingContext2D | null = null;
   private open = new Field(openness);
 
   /** `painted` is what paintGround() made of it, if someone did that already. It takes a while. */
-  constructor(painted: Painted | null = null) {
+  constructor(painted: Uint8ClampedArray<ArrayBuffer> | null = null) {
     this.picture = document.createElement('canvas');
     this.picture.width = this.picture.height = PICTURE;
-    this.picture.getContext('2d')!.putImageData(new ImageData(painted?.picture ?? paintGround(), PICTURE, PICTURE), 0, 0);
-    this.group.add(this.ground(painted?.plan ?? planGround()), circleStones(), this.woods(), this.grass(), this.scatter());
+    this.picture.getContext('2d')!.putImageData(new ImageData(painted ?? paintGround(), PICTURE, PICTURE), 0, 0);
+    this.group.add(this.ground(), this.woods(), this.grass(), this.scatter());
   }
 
   /** The color of the ground at a place. */
@@ -43,28 +43,28 @@ export class Terrain {
   }
 
   /** The board in square tiles, so only the ones in view are drawn. */
-  private ground(plan: Uint8Array<ArrayBuffer>): THREE.Group {
-    const material = groundPaint(plan);
+  private ground(): THREE.Group {
+    const map = new THREE.CanvasTexture(this.picture);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 8;
+    const material = fogged(new THREE.MeshStandardMaterial({ map, roughness: 1, flatShading: true }));
     const group = new THREE.Group();
     // Only slopes that face away from the sun cast a shadow, and most of the board is flat. Those few are one shape.
     const dark: number[] = [];
-    const up = new THREE.Vector3();
     const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     for (let tz = -HALF; tz < HALF; tz += TILE) {
       for (let tx = -HALF; tx < HALF; tx += TILE) {
         const geo = new THREE.PlaneGeometry(TILE, TILE, TILE, TILE).rotateX(-Math.PI / 2).translate(tx + TILE / 2, 0, tz + TILE / 2);
         const p = geo.attributes.position;
-        const normal = geo.attributes.normal;
+        const uv = geo.attributes.uv;
         for (let i = 0; i < p.count; i++) {
           const [x, z] = [p.getX(i), p.getZ(i)];
           p.setY(i, this.height(x, z));
-          up.set(this.height(x - 0.5, z) - this.height(x + 0.5, z), 1, this.height(x, z - 0.5) - this.height(x, z + 0.5)).normalize();
-          normal.setXYZ(i, up.x, up.y, up.z);
+          uv.setXY(i, (x + HALF) / SIZE, 1 - (z + HALF) / SIZE);
         }
         geo.computeBoundingSphere();
         const mesh = new THREE.Mesh(geo, material);
         mesh.receiveShadow = true;
-        mesh.onBeforeRender = flow;
         const { array } = geo.index!;
         for (let i = 0; i < array.length; i += 3) {
           // Flat ground faces the sun.
@@ -98,12 +98,12 @@ export class Terrain {
         if (this.open.at(x, z) > -2.2 - size || Math.max(Math.abs(x), Math.abs(z)) > HALF - 2) continue;
         if (hash(n + 0.75) < 0.15 || NODES.some((k) => dist(k, { x, z }) < k.radius + 2)) continue;
         props.push({
-          x, z, y: this.height(x, z) + size * 0.35, size, turn: [0, n * 1.7, 0],
-          color: shade(x > z ? 0xb0a0c0 : 0x98b898, 0.75 + hash(n + 0.1) * 0.5), evil: x > z,
+          x, z, y: this.height(x, z) + size * 0.35, size, turn: [n, n * 1.7, 0],
+          color: shade(x > z ? 0x4a3753 : 0x2f5a30, 0.8 + hash(n + 0.1) * 0.45),
         });
       }
     }
-    return bySide(props, (evil, some) => scatterTiles(wrap(crown(evil ? 5 : 2, 1), 2.4), some, true, LAND.leaves[+evil]));
+    return scatterTiles(new THREE.IcosahedronGeometry(1, 0), props, true);
   }
 
   /** Tufts of tall grass. Units walk through them. */
@@ -115,16 +115,12 @@ export class Terrain {
         if (hash(n + 0.2) < 0.25 || groundAt(p.x, p.z) !== 'grass' || openness(p) < 0.3) continue;
         const size = 0.85 + hash(n + 0.7) * 0.6;
         props.push({
-          ...p, y: 0, size, turn: [-0.35, (hash(n + 0.3) - 0.5) * 0.9, (hash(n + 0.6) - 0.5) * 0.25],
-          color: shade(p.x > p.z ? 0xffe0ff : 0xe4ffa0, 1.05 + hash(n + 0.9) * 0.5), evil: p.x > p.z,
+          ...p, y: 0.7 * size, size, turn: [(hash(n + 0.3) - 0.5) * 0.5, n, (hash(n + 0.6) - 0.5) * 0.5],
+          color: shade(p.x > p.z ? 0x8a5f9c : 0x6fae3e, 0.8 + hash(n + 0.9) * 0.4),
         });
       }
     }
-    return bySide(props, (evil, some) => {
-      const group = new THREE.Group();
-      for (let k = 0; k < 3; k++) group.add(scatterTiles(sprite(k, +evil, 2, 2.5), some.filter((p) => (Math.floor(p.x / TILE) + Math.floor(p.z / TILE) + 30) % 3 === k), false, LAND.sprites));
-      return group;
-    });
+    return scatterTiles(new THREE.ConeGeometry(0.42, 1.7, 4), props, false);
   }
 
   /** Pebbles and small flowers that break up the open trails. Nothing here blocks anyone. */
@@ -142,36 +138,31 @@ export class Terrain {
         const evil = x > z;
         if (kind === 'water' || hash(n + 0.4) < 0.4) {
           const size = 0.2 + hash(n + 0.3) * 0.4;
-          stones.push({ x, z, y: size * 0.3, size, turn: [n, n * 2, 0], color: shade(0xffffff, 1 + hash(n + 0.6) * 0.5), evil });
+          stones.push({ x, z, y: size * 0.3, size, turn: [n, n * 2, 0], color: shade(evil ? 0x7d6f7a : 0xa09c8c, 0.8 + hash(n + 0.6) * 0.4) });
         } else {
           const color = evil ? [0xc46ad0, 0x7ad0c0, 0xe06a7a][n % 3] : [0xf2e27a, 0xf0f0e6, 0xf09ab0][n % 3];
           for (let k = 0; k < 4; k++) {
             const a = hash(n + k * 0.13) * Math.PI * 2;
             const r = 0.3 + hash(n + k * 0.31) * 0.7;
-            flowers.push({ x: x + Math.cos(a) * r, z: z + Math.sin(a) * r, y: 0.16 + k * 0.02, size: 0.5 + hash(n + k) * 0.25, turn: [0.35, hash(n + k * 0.7) * 6, 0], color: shade(color, 1), evil });
+            flowers.push({ x: x + Math.cos(a) * r, z: z + Math.sin(a) * r, y: 0.22, size: 0.17 + hash(n + k) * 0.1, turn: [0, k, 0], color: shade(color, 1) });
           }
         }
       }
     }
     const group = new THREE.Group();
     group.add(
-      bySide(stones, (evil, some) => scatterTiles(wrap(new THREE.DodecahedronGeometry(1, 0), 3), some, false, LAND.rock[+evil])),
-      scatterTiles(sprite(3, 0, 1, 1, true), flowers, false, LAND.sprites),
+      scatterTiles(new THREE.DodecahedronGeometry(1, 0), stones, false),
+      scatterTiles(new THREE.OctahedronGeometry(1, 0), flowers, false),
     );
     return group;
   }
 }
 
-interface Prop extends Point { y: number; size: number; turn: [number, number, number]; color: THREE.Color; evil: boolean }
-const bySide = (props: Prop[], make: (evil: boolean, some: Prop[]) => THREE.Object3D) => {
-  const group = new THREE.Group();
-  for (const evil of [false, true]) group.add(make(evil, props.filter((p) => p.evil === evil)));
-  return group;
-};
+interface Prop extends Point { y: number; size: number; turn: [number, number, number]; color: THREE.Color }
 const shade = (hex: number, by: number) => new THREE.Color(hex).multiplyScalar(by);
 
 /** Draws many copies of one shape, grouped by tile so that only those in view are drawn. */
-function scatterTiles(geo: THREE.BufferGeometry, props: Prop[], castShadow: boolean, material: THREE.Material): THREE.Group {
+function scatterTiles(geo: THREE.BufferGeometry, props: Prop[], castShadow: boolean): THREE.Group {
   const tiles = new Map<string, Prop[]>();
   for (const p of props) {
     const key = `${Math.floor(p.x / TILE)},${Math.floor(p.z / TILE)}`;
@@ -183,7 +174,7 @@ function scatterTiles(geo: THREE.BufferGeometry, props: Prop[], castShadow: bool
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   for (const tile of tiles.values()) {
-    const mesh = new THREE.InstancedMesh(geo, material, tile.length);
+    const mesh = new THREE.InstancedMesh(geo, mat(0xffffff), tile.length);
     tile.forEach((p, i) => {
       q.setFromEuler(new THREE.Euler(...p.turn));
       m.compose(new THREE.Vector3(p.x, p.y, p.z), q, new THREE.Vector3(p.size, p.size, p.size));

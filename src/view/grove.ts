@@ -412,11 +412,9 @@ export class Hop {
     const carry = this.carries * this.scale;
     const [dx, dz] = [vx / fast, vz / fast];
     if (step !== this.step || (this.flies && part < this.stands)) {
-      // The first step sets out from where she stood, not from where she would have slid to by now.
-      const slid = this.step < 0 ? dt : 0;
-      this.at = { x: x - vx * slid + this.off.x, z: z - vz * slid + this.off.z };
       this.step = step;
       this.flies = part >= this.stands;
+      this.at = { x: x + this.off.x, z: z + this.off.z };
     }
     if (part < this.stands) {
       const gone = (part / this.stands) * carry;

@@ -1,6 +1,5 @@
 // Grusk: axes that can leave the hand, blades that drip, skin that reddens, and slashes that follow the blades along the ground.
 import * as THREE from 'three';
-import { alsoPainted } from './handpaint';
 import { light } from './orb';
 import { grow, sendFirst } from './swarm';
 
@@ -127,7 +126,7 @@ export function cutOut(skin: THREE.SkinnedMesh, name: string): Axe {
   const place = skin.skeleton.boneInverses[bone].clone().multiply(skin.bindMatrix);
   const turn = new THREE.Matrix3().getNormalMatrix(place);
   const on = (v: number) => [0, 1, 2, 3].some((k) => skinIndex.getComponent(v, k) === bone && skinWeight.getComponent(v, k) > 0.5);
-  const [at, out, map, wet, from]: number[][] = [[], [], [], [], []];
+  const [at, out, map, wet]: number[][] = [[], [], [], []];
   // How bloody each spot can get: the blades all over, the iron behind them in patches.
   const all = (skin.geometry.attributes.wet ?? new THREE.BufferAttribute(new Float32Array(position.count), 1)) as THREE.BufferAttribute;
   skin.geometry.setAttribute('wet', all);
@@ -143,7 +142,6 @@ export function cutOut(skin: THREE.SkinnedMesh, name: string): Axe {
       const n = new THREE.Vector3().fromBufferAttribute(normal, v).applyMatrix3(turn).normalize();
       out.push(n.x, n.y, n.z);
       map.push(uv.getX(v), uv.getY(v));
-      from.push(v);
       const column = uv.getY(v) < 0.25 ? Math.floor(uv.getX(v) * 32) : -1;
       if (column === BLADE) edge.push(p);
       all.setX(v, column === BLADE ? 1 : column === IRON ? 0.2 + 0.6 * Math.abs(Math.sin(p.x * 91 + p.y * 57 + p.z * 73)) : 0);
@@ -154,7 +152,6 @@ export function cutOut(skin: THREE.SkinnedMesh, name: string): Axe {
   shape.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
   shape.setAttribute('normal', new THREE.Float32BufferAttribute(out, 3));
   shape.setAttribute('uv', new THREE.Float32BufferAttribute(map, 2));
-  alsoPainted(skin.geometry, shape, from);
   shape.setAttribute('wet', new THREE.Float32BufferAttribute(wet, 1));
   const head = edge.reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(edge.length || 1);
   return (known[name] = { shape, edge, head });
