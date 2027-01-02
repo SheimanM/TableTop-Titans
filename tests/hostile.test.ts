@@ -1,7 +1,7 @@
 // What a stranger with a changed copy of the game can send, and what must come of it: nothing.
 
 import '../src/sim/today';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { cleanCommand, isGameState, isSameMatch, thin } from '../src/net/check';
 import { GuestRoom, HostRoom, VERSION, type Link } from '../src/net/room';
 import { botCommands } from '../src/sim/bot';
@@ -31,6 +31,8 @@ describe('a stranger', () => {
     expect(thin(kept)).toEqual(kept);
   });
   it('gets only so many walks a second, and everything else still works', () => {
+    // All of it in one moment. On a slow computer more time would pass, and more walks would rightly be let through.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     const host = new HostRoom('ABCDEF', 'Ann');
     const eve = link();
     host.addLink(eve);
@@ -47,6 +49,7 @@ describe('a stranger', () => {
     }
     expect(walks * ids.length).toBeLessThanOrEqual(70);
     expect(walks).toBeGreaterThan(10);
+    clock.mockRestore();
     say(eve, { t: 'cmd', list: [{ type: 'hold', on: true }] });
     host.tick([]);
     expect(host.match!.state.players[me].hold).toBe(true);
